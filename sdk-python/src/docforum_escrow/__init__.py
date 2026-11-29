@@ -10,11 +10,19 @@
 """
 
 from .client import TESTNET_PASSPHRASE, TESTNET_RPC_URL, EscrowClient
+from .contract_version import SUPPORTED_CONTRACT_VERSION_MAX, SUPPORTED_CONTRACT_VERSION_MIN
 from .errors import *  # noqa: F403 - the error classes are part of the public API
 from .errors import __all__ as _errors_all
-from .types import CreateEscrowResult, Escrow, EscrowStatus, PayeeShare, TxResult
+from .types import (
+    CreateEscrowResult,
+    Escrow,
+    EscrowStatus,
+    PayeeShare,
+    SolvencyReport,
+    TxResult,
+)
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "EscrowClient",
@@ -24,6 +32,9 @@ __all__ = [
     "Escrow",
     "EscrowStatus",
     "PayeeShare",
+    "SolvencyReport",
+    "SUPPORTED_CONTRACT_VERSION_MIN",
+    "SUPPORTED_CONTRACT_VERSION_MAX",
     "TxResult",
     "__version__",
     *_errors_all,

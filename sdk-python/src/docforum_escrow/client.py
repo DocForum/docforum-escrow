@@ -23,6 +23,7 @@ passphrase (``ARCHITECTURE_ESSENTIALS.md`` hard rule 4).
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -50,6 +51,11 @@ from stellar_sdk.soroban_rpc import (
 )
 
 from . import scval as sv
+from .contract_version import (
+    CONTRACT_VERSION_CHECK_MODES,
+    MISSING_FUNCTION_PATTERN,
+    is_supported_contract_version,
+)
 from .errors import (
     EscrowError,
     InvalidArgumentError,
@@ -60,10 +66,12 @@ from .errors import (
     SubmissionFailure,
     ThresholdNotMetError,
     UnsupportedAuthorizationError,
+    UnsupportedContractVersionError,
+    VersionUnavailableError,
     contract_error,
     to_escrow_error,
 )
-from .types import CreateEscrowResult, Escrow, EscrowStatus, TxResult
+from .types import CreateEscrowResult, Escrow, EscrowStatus, SolvencyReport, TxResult
 
 __all__ = ["EscrowClient", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
 
@@ -97,6 +105,15 @@ class EscrowClient:
         one second apart) before raising ``RequestTimeoutError``.
     :param approval_expiration_ledgers: how many ledgers past the latest one a
         signed approver auth entry stays valid (1–1000).
+    :param contract_version_check: ``"off"`` (default), ``"auto"`` or
+        ``"required"``. Before the first write the client reads ``version()``
+        and rejects a contract outside the supported range
+        (:class:`~docforum_escrow.errors.UnsupportedContractVersionError`).
+        A deployment without ``version()`` is tolerated under ``auto`` and
+        raises :class:`~docforum_escrow.errors.VersionUnavailableError` under
+        ``required``. Under ``auto`` a failed lookup (say, a flaky RPC) is not
+        remembered, so the next write checks again. Same semantics as the Go
+        SDK's ``Config.ContractVersionCheck``.
     """
 
     def __init__(
@@ -111,6 +128,7 @@ class EscrowClient:
         tx_timeout: int = 300,
         poll_attempts: int = 60,
         approval_expiration_ledgers: int = 100,
+        contract_version_check: str = "off",
     ) -> None:
         if not isinstance(contract_id, str) or not StrKey.is_valid_contract(contract_id):
             raise InvalidArgumentError(
@@ -130,6 +148,14 @@ class EscrowClient:
                 "approval_expiration_ledgers must be between 1 and "
                 f"{MAX_APPROVAL_EXPIRATION_LEDGERS}"
             )
+        if contract_version_check not in CONTRACT_VERSION_CHECK_MODES:
+            raise InvalidArgumentError(
+                f"contract_version_check must be one of {CONTRACT_VERSION_CHECK_MODES}, "
+                f"got {contract_version_check!r}"
+            )
+        self.contract_version_check = contract_version_check
+        self._version_lock = threading.Lock()
+        self._version_checked = False
         self.contract_id = contract_id
         self.network_passphrase = network_passphrase
         self.signer = signer
@@ -394,7 +420,84 @@ class EscrowClient:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
 
+    def version(self) -> str:
+        """The contract's semantic version, e.g. ``"3.1.0"``.
+
+        A deployment with no ``version()`` entry point raises
+        :class:`~docforum_escrow.errors.VersionUnavailableError` instead of a
+        generic simulation failure.
+        """
+        try:
+            return sv.decode_string(self._read("version", []))
+        except EscrowError as exc:
+            if MISSING_FUNCTION_PATTERN.search(str(exc)):
+                raise VersionUnavailableError(self.contract_id) from exc
+            raise
+
+    def is_paused(self) -> bool:
+        """Whether the contract is paused; deposits and top-ups revert while it is."""
+        return sv.decode_bool(self._read("is_paused", []))
+
+    def get_pause_admin(self) -> str | None:
+        """The address allowed to pause/unpause, or ``None`` if there is none."""
+        return sv.decode_option_address(self._read("get_pause_admin", []))
+
+    def get_allowed_tokens(self) -> list[str]:
+        """The token allowlist. An empty list means any token is accepted."""
+        return sv.decode_address_list(self._read("get_allowed_tokens", []))
+
+    def solvency(self, token: str) -> SolvencyReport:
+        """The contract's balance and liabilities for ``token``.
+
+        ``solvent`` is ``balance >= liabilities``.
+        """
+        return sv.decode_solvency(self._read("solvency", [sv.address("token", token)]))
+
+    def verify_contract_version(self) -> None:
+        """Read ``version()`` and reject a missing or unsupported one.
+
+        Unlike the lazy ``contract_version_check`` gate, calling this is an
+        explicit request, so a deployment without ``version()`` is an error.
+        """
+        version = self._contract_version()
+        if version is None:
+            raise VersionUnavailableError(self.contract_id)
+        if not is_supported_contract_version(version):
+            raise UnsupportedContractVersionError(self.contract_id, version)
+
     # ── internals ──
+
+    def _contract_version(self) -> str | None:
+        """``version()``, or ``None`` when the deployment has no such function."""
+        try:
+            return self.version()
+        except VersionUnavailableError:
+            return None
+
+    def _ensure_contract_version_checked(self) -> None:
+        """Run the configured version gate once, before the first write.
+
+        Mirrors ``ensureContractVersionChecked`` in ``sdk-go``: ``required``
+        verifies and caches only a success; ``auto`` ignores a missing
+        ``version()`` and any lookup failure (not cached, so the next write
+        retries) but rejects an out-of-range version.
+        """
+        if self.contract_version_check == "off":
+            return
+        with self._version_lock:
+            if self._version_checked:
+                return
+            if self.contract_version_check == "required":
+                self.verify_contract_version()
+                self._version_checked = True
+                return
+            try:
+                version = self._contract_version()
+            except EscrowError:
+                return  # transient failure: don't cache, check again next write
+            if version is not None and not is_supported_contract_version(version):
+                raise UnsupportedContractVersionError(self.contract_id, version)
+            self._version_checked = True
 
     def _require_signer(self) -> Keypair:
         if self.signer is None:
@@ -524,6 +627,7 @@ class EscrowClient:
         extra_signers: Sequence[Keypair] = (),
     ) -> tuple[GetTransactionResponse, xdr.SCVal]:
         signer = self._require_signer()
+        self._ensure_contract_version_checked()
         try:
             account = self.server.load_account(signer.public_key)
             prepared = self.server.prepare_transaction(self._build(account, function, args))
