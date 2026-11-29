@@ -20,6 +20,11 @@ from __future__ import annotations
 
 import re
 
+from .contract_version import (
+    SUPPORTED_CONTRACT_VERSION_MAX,
+    SUPPORTED_CONTRACT_VERSION_MIN,
+)
+
 __all__ = [
     "CONTRACT_ERROR_NAMES",
     "EscrowError",
@@ -31,6 +36,8 @@ __all__ = [
     "SimulationFailure",
     "SubmissionFailure",
     "RequestTimeoutError",
+    "VersionUnavailableError",
+    "UnsupportedContractVersionError",
     "contract_error",
     "contract_error_name",
     "find_contract_code",
@@ -190,6 +197,30 @@ class UnsupportedAuthorizationError(EscrowError):
     For ``create_escrow`` this normally means ``notify_payee=True`` with a payee
     other than the signer: the contract would need the payee's signature too.
     """
+
+
+class VersionUnavailableError(EscrowError):
+    """The deployment has no ``version()`` entry point (an older contract).
+
+    Raised by :meth:`EscrowClient.version` and, in ``required`` mode, by the
+    version gate. ``auto`` mode tolerates it (Go: ``VersionUnavailableError``).
+    """
+
+    def __init__(self, contract_id: str, message: str | None = None) -> None:
+        self.contract_id = contract_id
+        super().__init__(message or f"contract {contract_id} does not expose version()")
+
+
+class UnsupportedContractVersionError(EscrowError):
+    """``version()`` is outside the range this SDK supports (Go: same name)."""
+
+    def __init__(self, contract_id: str, version: str) -> None:
+        self.contract_id = contract_id
+        self.version = version
+        super().__init__(
+            f"contract {contract_id} is version {version}; this SDK supports "
+            f">={SUPPORTED_CONTRACT_VERSION_MIN} <{SUPPORTED_CONTRACT_VERSION_MAX}"
+        )
 
 
 class SimulationFailure(EscrowError):
