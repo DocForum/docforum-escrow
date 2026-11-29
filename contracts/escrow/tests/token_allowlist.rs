@@ -7,7 +7,7 @@ use soroban_sdk::{
     Address, Env, String, Vec,
 };
 
-fn create_token<'a>(env: &'a Env) -> (Address, TokenClient<'a>, StellarAssetClient<'a>) {
+fn create_token(env: &Env) -> (Address, TokenClient<'_>, StellarAssetClient<'_>) {
     let admin = Address::generate(env);
     let contract_id = env.register_stellar_asset_contract_v2(admin);
     (
@@ -80,10 +80,7 @@ fn get_allowed_tokens_returns_the_configured_list_in_order() {
     allowlist.push_back(allowed_a.clone());
     allowlist.push_back(allowed_b.clone());
 
-    let contract_id = env.register(
-        EscrowContract,
-        (allowlist.clone(), Address::generate(&env)),
-    );
+    let contract_id = env.register(EscrowContract, (allowlist.clone(), Address::generate(&env)));
     let client = EscrowContractClient::new(&env, &contract_id);
 
     // Integrators read this on-chain instead of trusting deployment notes;

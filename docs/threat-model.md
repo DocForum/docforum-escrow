@@ -154,6 +154,8 @@ pause custodian.
   cannot change itself after deployment (no setter, no upgrade,
   constructor-only).
 - **Residual, accepted:** the pause is not time-bounded. An auto-expiring
+- Operational runbook: [`docs/runbooks/emergency-pause.md`](runbooks/emergency-pause.md)
+  details custodian signing, operational triggers, verification, and unpause criteria.
   pause was considered in ADR 0011 (option 3) and rejected because a pause
   that silently lapses during an incident is worse than the bounded
   griefing it prevents. Detection is the mitigation: the `Paused` event,
@@ -191,8 +193,8 @@ pause custodian.
      time lock, acceptance, pooled rules); handle it on its own path.
   4. Escrows with an opted-in payee callback (`notify_payee`): a failing
      callback aborts the **whole** batch (the transfer already happened,
-     so it can't be reported per-op). Put those in their own batch, or
-     release them singly.
+     so it can't be reported per-op) and the payee controls it. Release
+     those one per transaction; refunds never call the payee (see T11).
   - A batch never widens the key's reach: each op is checked against that
     escrow's own stored releaser set, exactly like `release`/`refund`, and
     funds still only go to the stored `payee`/`refund_to` (I1).
@@ -345,6 +347,19 @@ pause custodian.
   for a contract address implementing `on_escrow_released(u64, i128)`; a
   consenting address without the method cannot complete release. See ADR 0005.
 - When `transfer_payee` reassigns payout rights to a new payee, `notify_payee` is automatically reset to `false` (issue #286). This ensures that transferring an escrow to a plain account or a contract without the callback hook cannot leave the escrow permanently unreleasable with `CallbackFailed`.
+- **Batch amplification (issue #367):** a failing callback aborts the whole
+  `settle_many` invocation, so one consenting payee contract that fails
+  `on_escrow_released` on demand can revert every otherwise valid release in
+  a batch. That is a cheap denial of service against other payees in the
+  same batch, and during a T1 race-to-settle it costs the defender a round.
+  The contract cannot report it per-op (the transfer and the `Released` write
+  already happened); the mitigation is operational — settle `notify_payee`
+  **release** ops one per transaction and keep them out of shared batches
+  (docs/adr/0012, `docs/runbooks/releaser-compromise.md`). Refund ops never
+  invoke the callback, so only releases need isolating.
+  Tests: `tests/settle_many.rs::hostile_callback_payee_reverts_a_batch_of_valid_releases`,
+  `::isolating_the_callback_escrow_lets_the_valid_releases_settle`,
+  `::refund_ops_never_invoke_the_payee_callback`.
 
 ### T5 — Malicious or non-standard `token` · **Medium**
 `token` is any address the payer supplies. The contract trusts it to
@@ -718,6 +733,13 @@ escrow.
 - **Accepted trade-off:** the funding target and deadline are immutable
   creator choices; a payee must read them via `get_escrow` + `get_pooled`
   before relying on a pooled escrow (same advice as T8 for `refundAfter`).
+- **Release deadline recovery (issue #288 / ADR 0011):** pooled escrows may be
+  created with an optional `release_deadline` (via `create_pooled_release_deadline`)
+  strictly after `funding_deadline` (`InvalidReleaseDeadline`). When the release
+  deadline passes on a fully funded pool without release, contributors can pull
+  their contributions back with `claim_refund`, preventing a lost releaser key
+  from locking pool funds forever. Release and claims at the boundary are mutually
+  exclusive: once any claim has paid out, release is blocked (`FundingIncomplete`).
 
 ### T19 — Contributor-list exhaustion / refund resource exhaustion · **Low (design choice)**
 - **Unbounded refund loops are structurally absent:** no pooled entry
@@ -769,11 +791,60 @@ escrow.
     who need time‑bounded release should use the single‑releaser path with
     `release_not_before`.
 
+### T25 — `attester` key compromised, lost, or attestation replayed · **Medium**
+
+- **What changed:** Phase E5 (issue #42) lets an escrow carry an optional
+  `attester` (an ed25519 public key), and lets anyone submit a signed
+  attestation to release it via `release_with_attestation`. The attester
+  signs offline with a cold key; the releaser no longer has to be online,
+  funded, or holding a hot key at release time. The attestation is a
+  signature over a domain-separated message (contract id, network id,
+  escrow id, action `release`) verified with `env.crypto().ed25519_verify`.
+- **Key compromised:** if the attester key is stolen, the attacker can sign
+  a release attestation for any escrow naming that attester and submit it
+  at any time, so the payout happens early. Blast radius is limited to
+  escrows naming that attester; the releaser and payer keys are unaffected,
+  and the releaser can still refund (only to the payer) while the escrow
+  is `Funded`, if they spot the compromise in time. Treat the attester key
+  like the releaser key in T1: cold storage, single purpose, rotate the
+  escrow rather than the key if it is exposed.
+- **Key lost:** if the attester key is lost, the attestation path is dead,
+  but the escrow is not stuck — the stored releaser can still release, and
+  the refund path is unchanged. A lost attester key is a degraded release
+  path, not a loss of funds.
+- **Replay:** an attestation cannot be replayed on another contract or
+  another network — the signed message binds the contract id and the
+  network id, and a testnet attestation will not verify on mainnet. It
+  cannot be reused on the same escrow either: release settles the escrow,
+  so a second submission fails. The verification cost is a single
+  `ed25519_verify` call, the same primitive the host uses for auth checks;
+  no measurement was run for this change, so the cost still needs a
+  testnet run to confirm.
+- **What is still missing:** there is no way to rotate or revoke an
+  attester once set, and no way to list escrows by attester. A compromised
+  attester stays valid for every escrow that names it until each one
+  settles. Tracked as a follow-up, not a blocker.
+- **Residual risk:** accepted. The cold-key attestation path is strictly
+  safer than the hot-key releaser path it replaces (T1), and the same
+  escrow is still releasable by its releaser.
+
+### T26 — Keeper drains a schedule beyond the payer's authorisation · **High**
+
+- **What an attacker can do:** `fund_next` is permissionless by design — anyone may call it. A keeper could try to pull more than the payer authorised: fund before a period is due, fund the same period twice, keep funding after the schedule is complete or cancelled, or drain an allowance the payer meant to cover only a few periods.
+- **Impact:** funds leave the payer's balance for escrows the payer never agreed to fund, up to the full allowance. Each extra period is still a normal escrow (funds can only go to the stored payee or refund destination), so the loss is bounded by the allowance, not the payer's whole balance — but it is a loss all the same.
+- **Mitigations to consider:**
+  - [x] `fund_next` pulls exactly `amount` per call, only when the ledger timestamp has reached `next_due`, only while periods remain, and only while the schedule is not cancelled (`ScheduleTooEarly`, `ScheduleComplete`, `ScheduleCancelled`).
+  - [x] A late trigger funds one period: `next_due` advances by exactly one `period_seconds` from the previous due time, so no single call ever creates several periods at once.
+  - [x] The allowance is checked before the pull, and the token contract enforces the cap and its expiration ledger (`AllowanceExhausted`); an expired allowance reads as zero.
+  - [x] The payer can stop funding at any time by cancelling (payer-signed) or by setting the allowance to zero.
+  - [x] `transfer_from` is only ever called from `fund_next`: no other entry point spends the allowance. Tests: `tests/recurring.rs` (early trigger, allowance exhaustion, expired allowance, cancel, completion, one-period-per-call).
+  - Consumer guidance: approve exactly `total_periods * amount` so the allowance itself caps the schedule completely.
+
 ## 8. Traceability table
 
 | Threat | Test coverage | Status |
 |---|---|---|
-| T1 — `releaser` key leaked or stolen | `cancel.rs::only_the_stored_payer_may_cancel`, `cancel.rs::cancel_requires_the_payers_signature`, `releaser_rotation.rs::rotation_rejects_wrong_releaser_and_non_funded_escrows`; batch response: `settle_many.rs::another_releasers_escrow_is_never_settled`, `::same_escrow_twice_second_op_fails_not_funded`, `::max_batch_fits_mainnet_limits` | Covered |
+| T1 — `releaser` key leaked or stolen | `cancel.rs::only_the_stored_payer_may_cancel`, `cancel.rs::cancel_requires_the_payers_signature`, `releaser_rotation.rs::rotation_rejects_wrong_releaser_and_non_funded_escrows`; batch response: `settle_many.rs::another_releasers_escrow_is_never_settled`, `::same_escrow_twice_second_op_fails_not_funded`, `::max_batch_fits_mainnet_limits`, `::hostile_callback_payee_reverts_a_batch_of_valid_releases`, `::isolating_the_callback_escrow_lets_the_valid_releases_settle` | Covered |
 | T2 — `releaser` key lost | `timeout_refund.rs`, `cancel.rs::cancel_still_works_after_refund_after_has_passed_if_still_funded`, `cancel.rs::cancel_after_timeout_refund_is_rejected` | Covered |
 | T3 — Double‑spend / double payout | `tests/release_refund.rs` (double‑release, release‑after‑refund, refund‑after‑release) | Covered |
 | T4 — Reentrancy | `tests/malicious_token.rs` (failed payout leaves escrow funded), `tests/release_callback.rs` | Covered |
@@ -792,8 +863,29 @@ escrow.
 | T17 — Pooled double refund / claim theft / ordering | `tests/pooled.rs::double_claim_is_rejected`, `::contributor_cannot_claim_another_contributors_funds`, `::claiming_requires_the_contributors_signature`, `::refund_entitlements_are_order_independent`, `::release_and_refund_can_never_share_funds` | Covered |
 | T18 — Pooled funding-window manipulation | `tests/pooled.rs::reaching_the_target_releases_the_pooled_total` (late + overfunding + post-success claim), `::partial_funding_records_and_blocks_release` (premature release), `::pooled_creation_validation` (deadline at creation) | Covered |
 | T19 — Contributor-resource exhaustion / unbounded refund loops | `tests/pooled.rs::no_contributor_cap_each_claim_is_independent` (bounded per-claim work, no cap by design) | Covered (design) |
+| T295 — Fee recipient cannot receive at release | `tests/undeliverable.rs::unauthorized_sac_fee_recipient_blocks_release_atomically_and_can_be_retried` | Covered: the fee-first transfer fails atomically with `Undeliverable`; the escrow remains funded for retry |
 
 *Key: "Covered" = at least one test explicitly exercises the threat and verifies the mitigation. "Residual risk: accepted" = the threat is understood and intentionally tolerated with a documented mitigation. "Uncovered" = no test or mitigation exists — should be evaluated for a future release.*
+
+### T295 — Fee recipient cannot receive at release · **Medium (liveness), document and retry**
+
+- **What can go wrong:** the fixed fee destination can be deauthorized, lose
+  its trustline, or otherwise reject the token transfer after the escrow was
+  funded.
+- **Effect:** release returns `Undeliverable` before the payee is paid. Soroban
+  transaction atomicity restores the pre-call state: the escrow remains
+  `Funded`, the full liability remains recorded, and no destination receives
+  a partial payout.
+- **Decision:** keep the release blocked until the fee recipient can receive.
+  Paying the payee alone would leave the declared fee unpaid and violate I7's
+  exact conservation rule. The releaser can retry once the recipient is
+  reachable; a `fee_bps` of zero skips the fee transfer entirely.
+- **Consumer mitigation:** validate the fee recipient's trustline and
+  authorization before creating an escrow, monitor failed `Undeliverable`
+  releases, and repair the destination before retrying. A payer who needs
+  independent payee liveness should create a fee-free escrow.
+
+| T26 — Keeper drains a schedule beyond the payer's authorisation | `tests/recurring.rs` (early trigger, allowance exhaustion, expired allowance, cancel, completion, one-period-per-call) | Covered |
 
 ### T22 — Payee key compromise or loss · **Medium (new surface from issue #45)**
 - **What changed:** `transfer_payee` (Phase E5) gives the current `payee`

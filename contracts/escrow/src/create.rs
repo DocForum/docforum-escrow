@@ -1,5 +1,6 @@
 //! Escrow creation entry points and payee acceptance.
 
+use crate::internal::Funding;
 use crate::*;
 
 #[contractimpl]
@@ -68,8 +69,11 @@ impl EscrowContract {
             None,
             fee_recipient,
             fee_bps,
+            None,
             false,
             Some(payees),
+            false,
+            Funding::Transfer,
         )
     }
 
@@ -105,7 +109,53 @@ impl EscrowContract {
             None,
             fee_recipient,
             fee_bps,
+            None,
             false,
+        )
+    }
+
+    /// Creates an escrow with optional on-chain idempotency for the
+    /// `(payer, condition_ref)` pair. When `unique_ref` is true, a duplicate
+    /// returns `DuplicateConditionRef`; call `get_unique_escrow` to recover
+    /// the original id. Existing `create_escrow` callers remain unchanged.
+    pub fn create_escrow_with_uniqueness(
+        env: Env,
+        payer: Address,
+        payee: Address,
+        token: Address,
+        amount: i128,
+        condition_ref: String,
+        releaser: Address,
+        refund_after: Option<u64>,
+        notify_payee: bool,
+        refund_to: Option<Address>,
+        fee_recipient: Option<Address>,
+        fee_bps: Option<u32>,
+        unique_ref: bool,
+    ) -> Result<u64, Error> {
+        let mut releasers = Vec::new(&env);
+        releasers.push_back(releaser);
+        Self::create_escrow_with_payees_inner(
+            &env,
+            payer,
+            payee,
+            token,
+            amount,
+            condition_ref,
+            releasers,
+            1,
+            refund_after,
+            notify_payee,
+            false,
+            refund_to,
+            None,
+            fee_recipient,
+            fee_bps,
+            None,
+            false,
+            None,
+            unique_ref,
+            Funding::Transfer,
         )
     }
 
@@ -146,6 +196,7 @@ impl EscrowContract {
             release_not_before,
             fee_recipient,
             fee_bps,
+            None,
             false,
         )
     }
@@ -182,6 +233,7 @@ impl EscrowContract {
             None,
             None,
             None,
+            None,
             false,
         )
     }
@@ -205,9 +257,7 @@ impl EscrowContract {
         }
         let accepted_at = env.ledger().timestamp();
         data.accepted_at = Some(accepted_at);
-        env.storage()
-            .persistent()
-            .set(&DataKey::Escrow(escrow_id), &data);
+        Self::write_escrow(&env, escrow_id, &data);
         Self::extend_escrow_ttl(&env, escrow_id, data.refund_after);
         env.events()
             .publish((symbol_short!("accepted"), escrow_id), (payee, accepted_at));
@@ -250,6 +300,7 @@ impl EscrowContract {
             None,
             None,
             None,
+            None,
             false,
         )
     }
@@ -288,6 +339,7 @@ impl EscrowContract {
                 item.refund_after,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,

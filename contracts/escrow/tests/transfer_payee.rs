@@ -11,10 +11,13 @@
 
 use docforum_escrow::{EscrowContract, EscrowContractClient, EscrowStatus, SettleAction};
 use soroban_sdk::{
-    testutils::Address as _,
+    testutils::{Address as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, String, Vec,
+    Address, Env, IntoVal, String, Vec,
 };
+
+#[path = "common/auth.rs"]
+mod auth;
 
 struct Fixture<'a> {
     client: EscrowContractClient<'a>,
@@ -122,8 +125,7 @@ fn transfer_payee_updates_stored_payee() {
     let f = setup(&env);
     let new_payee = Address::generate(&env);
 
-    f.client
-        .transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
 
     let data = f.client.get_escrow(&f.escrow_id);
     assert_eq!(data.payee, new_payee);
@@ -136,16 +138,12 @@ fn release_after_transfer_pays_new_payee_not_old() {
     let f = setup(&env);
     let new_payee = Address::generate(&env);
 
-    f.client
-        .transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
     f.client.release(&f.escrow_id, &f.releaser);
 
     assert_eq!(f.token.balance(&new_payee), 500);
     assert_eq!(f.token.balance(&f.payee), 0); // old payee gets nothing
-    assert_eq!(
-        f.client.get_status(&f.escrow_id),
-        EscrowStatus::Released
-    );
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
 }
 
 #[test]
@@ -154,16 +152,12 @@ fn refund_after_transfer_still_returns_to_payer() {
     let f = setup(&env);
     let new_payee = Address::generate(&env);
 
-    f.client
-        .transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
     f.client.refund(&f.escrow_id, &f.releaser);
 
     assert_eq!(f.token.balance(&f.payer), 1_000); // full refund
     assert_eq!(f.token.balance(&new_payee), 0);
-    assert_eq!(
-        f.client.get_status(&f.escrow_id),
-        EscrowStatus::Refunded
-    );
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Refunded);
 }
 
 #[test]
@@ -173,10 +167,8 @@ fn payee_can_transfer_multiple_times_before_release() {
     let payee_b = Address::generate(&env);
     let payee_c = Address::generate(&env);
 
-    f.client
-        .transfer_payee(&f.escrow_id, &f.payee, &payee_b);
-    f.client
-        .transfer_payee(&f.escrow_id, &payee_b, &payee_c);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &payee_b);
+    f.client.transfer_payee(&f.escrow_id, &payee_b, &payee_c);
     f.client.release(&f.escrow_id, &f.releaser);
 
     assert_eq!(f.token.balance(&payee_c), 500);
@@ -278,10 +270,7 @@ fn transfer_payee_rejects_after_release() {
         .try_transfer_payee(&f.escrow_id, &f.payee, &new_payee);
 
     assert!(result.is_err());
-    assert_eq!(
-        f.client.get_status(&f.escrow_id),
-        EscrowStatus::Released
-    );
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
 }
 
 #[test]
@@ -296,10 +285,7 @@ fn transfer_payee_rejects_after_refund() {
         .try_transfer_payee(&f.escrow_id, &f.payee, &new_payee);
 
     assert!(result.is_err());
-    assert_eq!(
-        f.client.get_status(&f.escrow_id),
-        EscrowStatus::Refunded
-    );
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Refunded);
 }
 
 #[test]
@@ -308,9 +294,7 @@ fn transfer_payee_rejects_unknown_escrow_id() {
     let f = setup(&env);
     let new_payee = Address::generate(&env);
 
-    let result = f
-        .client
-        .try_transfer_payee(&999u64, &f.payee, &new_payee);
+    let result = f.client.try_transfer_payee(&999u64, &f.payee, &new_payee);
 
     assert!(result.is_err());
 }
@@ -326,8 +310,7 @@ fn transfer_payee_clears_notify_payee_and_allows_release() {
     assert!(data_before.notify_payee);
 
     // Payee transfers to a standard account address (which has no callback hook)
-    f.client
-        .transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
 
     // After transfer, notify_payee is cleared to false (issue #286)
     let data_after = f.client.get_escrow(&f.escrow_id);
@@ -347,17 +330,103 @@ fn transfer_payee_clears_notify_payee_and_allows_settle_many_release() {
     let f = setup_with_notify(&env, true);
     let new_payee = Address::generate(&env);
 
-    f.client
-        .transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
 
-    let ops = soroban_sdk::vec![
-        &env,
-        (f.escrow_id, SettleAction::Release)
-    ];
+    let ops = soroban_sdk::vec![&env, (f.escrow_id, SettleAction::Release)];
 
     let results = f.client.settle_many(&f.releaser, &ops);
     assert_eq!(results.len(), 1);
     assert!(results.get(0).unwrap().is_ok());
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
     assert_eq!(f.token.balance(&new_payee), 500);
+}
+
+// --- exact authorization tree (issue #474) -------------------------------
+
+#[test]
+fn transfer_payee_records_only_the_current_payees_exact_tree() {
+    let env = Env::default();
+    let f = setup(&env); // fixture mint and creation stay under the blanket mock
+    let new_payee = Address::generate(&env);
+
+    let transfer = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "transfer_payee",
+        args: (f.escrow_id, f.payee.clone(), new_payee.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.payee,
+        invoke: &transfer,
+    }]);
+
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+
+    auth::assert_auth_tree(&env, &f.payee, &transfer);
+    assert_eq!(f.client.get_escrow(&f.escrow_id).payee, new_payee);
+}
+
+#[test]
+fn transfer_payee_rejects_the_payer_signing_as_current_payee() {
+    let env = Env::default();
+    let f = setup(&env);
+    let new_payee = Address::generate(&env);
+
+    let transfer = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "transfer_payee",
+        args: (f.escrow_id, f.payer.clone(), new_payee.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &transfer,
+    }]);
+
+    let result = f
+        .client
+        .try_transfer_payee(&f.escrow_id, &f.payer, &new_payee);
+    assert_eq!(result, Err(Ok(docforum_escrow::Error::Unauthorized)));
+    assert_eq!(f.client.get_escrow(&f.escrow_id).payee, f.payee);
+}
+
+#[test]
+fn transfer_payee_rejects_a_stranger_signing_the_payees_exact_tree() {
+    let env = Env::default();
+    let f = setup(&env);
+    let new_payee = Address::generate(&env);
+    let stranger = Address::generate(&env);
+
+    let transfer = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "transfer_payee",
+        args: (f.escrow_id, f.payee.clone(), new_payee.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &transfer,
+    }]);
+
+    assert!(matches!(
+        f.client
+            .try_transfer_payee(&f.escrow_id, &f.payee, &new_payee),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    ));
+    assert_eq!(f.client.get_escrow(&f.escrow_id).payee, f.payee);
+}
+
+#[test]
+fn transfer_payee_fails_without_the_current_payees_signature() {
+    let env = Env::default();
+    let f = setup(&env);
+    let new_payee = Address::generate(&env);
+
+    env.mock_auths(&[]);
+    assert!(matches!(
+        f.client
+            .try_transfer_payee(&f.escrow_id, &f.payee, &new_payee),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    ));
+    assert_eq!(f.client.get_escrow(&f.escrow_id).payee, f.payee);
 }

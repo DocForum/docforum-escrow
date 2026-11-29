@@ -20,6 +20,11 @@ from __future__ import annotations
 
 import re
 
+from .contract_version import (
+    SUPPORTED_CONTRACT_VERSION_MAX,
+    SUPPORTED_CONTRACT_VERSION_MIN,
+)
+
 __all__ = [
     "CONTRACT_ERROR_NAMES",
     "EscrowError",
@@ -31,6 +36,8 @@ __all__ = [
     "SimulationFailure",
     "SubmissionFailure",
     "RequestTimeoutError",
+    "VersionUnavailableError",
+    "UnsupportedContractVersionError",
     "contract_error",
     "contract_error_name",
     "find_contract_code",
@@ -80,12 +87,20 @@ __all__ = [
     "SplitAmountOverflowError",
     "InvalidRefundExtensionError",
     "PoolInsufficientError",
+    "DuplicateConditionRefError",
     "NotStreamedError",
     "InvalidVestingScheduleError",
     "NothingToWithdrawError",
     "StreamTopUpUnsupportedError",
     "InvalidSettlementAmountError",
     "SettlementNotSupportedError",
+    "AttesterNotConfiguredError",
+    "ScheduleTooEarlyError",
+    "ScheduleCompleteError",
+    "ScheduleCancelledError",
+    "AllowanceExhaustedError",
+    "InvalidScheduleError",
+    "InvalidReleaseDeadlineError",
 ]
 
 # The contract's `Error` enum. tests/test_errors.py checks this against
@@ -142,6 +157,14 @@ CONTRACT_ERROR_NAMES: dict[int, str] = {
     51: "StreamTopUpUnsupported",
     52: "InvalidSettlementAmount",
     53: "SettlementNotSupported",
+    54: "AttesterNotConfigured",
+    55: "ScheduleTooEarly",
+    56: "ScheduleComplete",
+    57: "ScheduleCancelled",
+    58: "AllowanceExhausted",
+    59: "InvalidSchedule",
+    60: "DuplicateConditionRef",
+    61: "InvalidReleaseDeadline",
 }
 
 
@@ -174,6 +197,30 @@ class UnsupportedAuthorizationError(EscrowError):
     For ``create_escrow`` this normally means ``notify_payee=True`` with a payee
     other than the signer: the contract would need the payee's signature too.
     """
+
+
+class VersionUnavailableError(EscrowError):
+    """The deployment has no ``version()`` entry point (an older contract).
+
+    Raised by :meth:`EscrowClient.version` and, in ``required`` mode, by the
+    version gate. ``auto`` mode tolerates it (Go: ``VersionUnavailableError``).
+    """
+
+    def __init__(self, contract_id: str, message: str | None = None) -> None:
+        self.contract_id = contract_id
+        super().__init__(message or f"contract {contract_id} does not expose version()")
+
+
+class UnsupportedContractVersionError(EscrowError):
+    """``version()`` is outside the range this SDK supports (Go: same name)."""
+
+    def __init__(self, contract_id: str, version: str) -> None:
+        self.contract_id = contract_id
+        self.version = version
+        super().__init__(
+            f"contract {contract_id} is version {version}; this SDK supports "
+            f">={SUPPORTED_CONTRACT_VERSION_MIN} <{SUPPORTED_CONTRACT_VERSION_MAX}"
+        )
 
 
 class SimulationFailure(EscrowError):
@@ -564,6 +611,62 @@ class SettlementNotSupportedError(ContractError):
 
     code = 53
     contract_error = "SettlementNotSupported"
+
+
+class AttesterNotConfiguredError(ContractError):
+    """Contract error 54: ``AttesterNotConfigured``."""
+
+    code = 54
+    contract_error = "AttesterNotConfigured"
+
+
+class ScheduleTooEarlyError(ContractError):
+    """Contract error 55: ``ScheduleTooEarly``."""
+
+    code = 55
+    contract_error = "ScheduleTooEarly"
+
+
+class ScheduleCompleteError(ContractError):
+    """Contract error 56: ``ScheduleComplete``."""
+
+    code = 56
+    contract_error = "ScheduleComplete"
+
+
+class ScheduleCancelledError(ContractError):
+    """Contract error 57: ``ScheduleCancelled``."""
+
+    code = 57
+    contract_error = "ScheduleCancelled"
+
+
+class AllowanceExhaustedError(ContractError):
+    """Contract error 58: ``AllowanceExhausted``."""
+
+    code = 58
+    contract_error = "AllowanceExhausted"
+
+
+class InvalidScheduleError(ContractError):
+    """Contract error 59: ``InvalidSchedule``."""
+
+    code = 59
+    contract_error = "InvalidSchedule"
+
+
+class DuplicateConditionRefError(ContractError):
+    """Contract error 60: ``DuplicateConditionRef``."""
+
+    code = 60
+    contract_error = "DuplicateConditionRef"
+
+
+class InvalidReleaseDeadlineError(ContractError):
+    """Contract error 61: ``InvalidReleaseDeadline``."""
+
+    code = 61
+    contract_error = "InvalidReleaseDeadline"
 
 
 _CLASSES: dict[int, type[ContractError]] = {

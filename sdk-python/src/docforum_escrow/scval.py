@@ -8,13 +8,13 @@ values into :mod:`docforum_escrow.types` objects.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
 from stellar_sdk import Address, scval, xdr
 
 from .errors import InvalidArgumentError
-from .types import Escrow, EscrowStatus, PayeeShare
+from .types import Escrow, EscrowStatus, PayeeShare, SolvencyReport
 
 T = TypeVar("T")
 
@@ -41,6 +41,13 @@ def address(name: str, value: Any) -> xdr.SCVal:
         return scval.to_address(Address(value))
     except Exception as exc:  # stellar_sdk raises ValueError and its own types
         raise InvalidArgumentError(f"{name} is not a valid Stellar address: {value!r}") from exc
+
+
+def address_vec(name: str, values: Sequence[Any]) -> xdr.SCVal:
+    """A Soroban ``Vec<Address>`` (releaser sets and approval lists)."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise InvalidArgumentError(f"{name} must be a sequence of strkeys")
+    return scval.to_vec([address(f"{name}[{index}]", value) for index, value in enumerate(values)])
 
 
 def i128(name: str, value: Any) -> xdr.SCVal:
@@ -115,6 +122,52 @@ def to_native(value: xdr.SCVal) -> Any:
 
 def decode_u64(value: xdr.SCVal) -> int:
     return scval.from_uint64(value)
+
+
+def decode_string(value: xdr.SCVal) -> str:
+    native = to_native(value)
+    if isinstance(native, bytes):
+        native = native.decode()
+    if not isinstance(native, str):
+        raise ValueError(f"expected a string, got {type(native).__name__}")
+    return native
+
+
+def decode_bool(value: xdr.SCVal) -> bool:
+    native = to_native(value)
+    if not isinstance(native, bool):
+        raise ValueError(f"expected a bool, got {type(native).__name__}")
+    return native
+
+
+def decode_option_address(value: xdr.SCVal) -> str | None:
+    """``Option<Address>``: void is ``None``, ``Some(a)`` is the address itself."""
+    if value.type == xdr.SCValType.SCV_VOID:
+        return None
+    native = to_native(value)
+    if not isinstance(native, str):
+        raise ValueError(f"expected an address, got {type(native).__name__}")
+    return native
+
+
+def decode_address_list(value: xdr.SCVal) -> list[str]:
+    native = to_native(value)
+    if not isinstance(native, list) or not all(isinstance(a, str) for a in native):
+        raise ValueError("expected a vector of addresses")
+    return list(native)
+
+
+def decode_solvency(value: xdr.SCVal) -> SolvencyReport:
+    """``solvency`` returns ``(balance, liabilities)``, a two-element vector of i128."""
+    native = to_native(value)
+    if (
+        not isinstance(native, list)
+        or len(native) != 2
+        or not all(isinstance(n, int) and not isinstance(n, bool) for n in native)
+    ):
+        raise ValueError("solvency must return two i128 values")
+    balance, liabilities = native
+    return SolvencyReport(balance=balance, liabilities=liabilities, solvent=balance >= liabilities)
 
 
 def decode_status(value: xdr.SCVal | Any) -> EscrowStatus:
