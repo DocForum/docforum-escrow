@@ -69,7 +69,7 @@ Reads (`get_status`, `get_escrow`) work without a signer; they only simulate.
 EscrowClient(contract_id, *, rpc_url=TESTNET_RPC_URL,
              network_passphrase=TESTNET_PASSPHRASE, signer=None, server=None,
              base_fee=100, tx_timeout=300, poll_attempts=60,
-             approval_expiration_ledgers=100)
+             approval_expiration_ledgers=100, contract_version_check="off")
 
 client.check_network() -> None
 client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
@@ -78,6 +78,14 @@ client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
 client.get_status(escrow_id) -> EscrowStatus
 client.get_escrow(escrow_id) -> Escrow
+
+# Integrator checks: simulation-only and signer-free, like get_status.
+client.version() -> str                      # e.g. "3.1.0"; VersionUnavailableError on old deployments
+client.is_paused() -> bool
+client.get_pause_admin() -> str | None
+client.get_allowed_tokens() -> list[str]     # [] means any token is accepted
+client.solvency(token) -> SolvencyReport(balance, liabilities, solvent)
+client.verify_contract_version() -> None     # explicit check; raises if missing or unsupported
 client.release(escrow_id, *, caller=None) -> TxResult(tx_hash, ledger)
 client.refund(escrow_id, *, caller=None) -> TxResult(tx_hash, ledger)
 
@@ -114,6 +122,24 @@ on pooled and streamed escrows (`NotSupportedForPooledError`,
 `new_payee` client-side (`InvalidNewPayee` on-chain). `extend_refund_after`
 and `rotate_releaser` need two signatures, which this client can't produce,
 so they aren't wrapped.
+
+### Contract version gate
+
+`contract_version_check` makes the client read `version()` once before its first
+write and refuse a contract outside the supported range
+(`SUPPORTED_CONTRACT_VERSION_MIN` inclusive, `SUPPORTED_CONTRACT_VERSION_MAX`
+exclusive; currently `>=2.0.0 <4.0.0`). The range mirrors the Go SDK
+(`sdk-go/version.go`) and the TypeScript SDK (`sdk/src/contract-version.ts`),
+and a test fails if the three drift.
+
+| mode | in range | out of range | no `version()` | lookup fails (e.g. RPC error) |
+| --- | --- | --- | --- | --- |
+| `"off"` (default) | no check | no check | no check | no check |
+| `"auto"` | write proceeds | `UnsupportedContractVersionError` | tolerated | write proceeds, not cached: the next write checks again |
+| `"required"` | write proceeds | `UnsupportedContractVersionError` | `VersionUnavailableError` | error raised, not cached |
+
+A passing check (or, under `auto`, a tolerated missing `version()`) is cached for
+the life of the client. A rejection is not, so the next write checks again.
 
 ### Quorum escrows (M-of-N releasers)
 

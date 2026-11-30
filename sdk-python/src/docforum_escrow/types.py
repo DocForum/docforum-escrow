@@ -6,7 +6,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-__all__ = ["CreateEscrowResult", "Escrow", "EscrowStatus", "PayeeShare", "TxResult"]
+__all__ = [
+    "CreateEscrowResult",
+    "Escrow",
+    "EscrowStatus",
+    "PayeeShare",
+    "SolvencyReport",
+    "TxResult",
+]
 
 
 class EscrowStatus(str, Enum):
@@ -75,3 +82,17 @@ class CreateEscrowResult:
     escrow_id: int
     tx_hash: str
     ledger: int | None = None
+
+
+@dataclass(frozen=True)
+class SolvencyReport:
+    """The contract's backing for one token, from ``solvency(token)``.
+
+    ``balance`` is what the contract holds and ``liabilities`` the sum of every
+    still-``Funded`` escrow in that token, both in the token's smallest unit.
+    ``solvent`` is ``balance >= liabilities``, as in the Go SDK.
+    """
+
+    balance: int
+    liabilities: int
+    solvent: bool
