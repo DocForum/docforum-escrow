@@ -15,7 +15,7 @@ All commands run from `contracts/escrow/`.
 | Lints | `Rust lints (clippy -D warnings)` | clippy 1.96.0 | `cargo clippy --all-targets -- -D warnings` |
 | Soroban static analysis | `Soroban static analysis (Scout)` | `cargo-scout-audit` 0.3.17 | `cargo scout-audit --output-format md --cicd scout-report --exclude ...` |
 | Dependencies | `Supply chain (cargo-deny)` | cargo-deny 0.22.0 | `cargo deny check` |
-| Advisories | `Supply chain (cargo-audit)` | cargo-audit 0.23.0 | `cargo audit --deny yanked --ignore RUSTSEC-2026-0387` |
+| Advisories | `Supply chain (cargo-audit)` | cargo-audit 0.23.0 | `cargo audit --deny yanked --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620` |
 
 The Rust version is pinned twice on purpose: `rust-toolchain.toml` for local
 use, and `dtolnay/rust-toolchain@1.96.0` in CI so a new compiler/lint/rustfmt
@@ -126,11 +126,12 @@ It is allowed the same way.
   git dependencies.
 - **sources**: crates.io only.
 
-The single advisory ignored in both cargo-deny and cargo-audit is:
+The advisories ignored in both cargo-deny and cargo-audit are:
 
 | Advisory | Crate | Why it is ignored | Exit condition |
 |---|---|---|---|
 | `RUSTSEC-2026-0387` | `crypto-bigint` 0.5.5 via `elliptic-curve` 0.13.8 in `soroban-env-host` | The fixed version (0.7.6) requires an `elliptic-curve`/`soroban-sdk` bump. The affected constant-time arithmetic is host-side test/crypto code and is not reachable from the wasm guest contract; Soroban host execution is deterministic and not observable by a timing attacker. | Revisit on every `soroban-sdk` 27.x/28.x bump; remove the ignore as soon as the SDK pulls the fixed crate. |
+| `RUSTSEC-2026-0620` | `curve25519-dalek` 4.1.3 via `ed25519-dalek` 2.2.0 in `soroban-env-host` | The only fixed release is 5.1.0, a major bump that `ed25519-dalek` 2.x's `^4` requirement forbids, so it requires an SDK upgrade. The bug is in the AVX-512 backend, which is compiled only with an explicit `curve25519_dalek_backend="avx512"` cfg or `-C target-cpu=native` on an AVX-512 host; neither the host/test builds nor the wasm guest build do either, and the crate is not in the wasm guest graph. The duplicate 5.0.0 copy someone had resolved into the lockfile is gone: `cargo update` collapses `soroban-env-host`'s `>=4.1.3` requirement onto the single 4.1.3 copy. | Revisit on every `soroban-sdk` 27.x/28.x bump; remove the ignore as soon as the SDK pulls `ed25519-dalek` 3.x (`curve25519-dalek` 5.1.0 or later). |
 
 ## cargo-audit warning triage
 
@@ -181,7 +182,7 @@ cargo build --target wasm32v1-none --release
 cargo install cargo-scout-audit --version <new> --locked
 cargo scout-audit --exclude soroban-version,assert-violation,set-contract-storage
 cargo deny check
-cargo audit --deny yanked --ignore RUSTSEC-2026-0387
+cargo audit --deny yanked --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
 ```
 
 Update the version and checksum in `.github/workflows/ci.yml`,
