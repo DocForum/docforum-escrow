@@ -7,6 +7,50 @@ use soroban_sdk::{
 };
 
 #[test]
+fn clawed_back_pool_is_rejected_before_release_state_changes() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let token_id = env.register_stellar_asset_contract_v2(admin);
+    token_id.issuer().set_flag(IssuerFlags::ClawbackEnabledFlag);
+    let token = TokenClient::new(&env, &token_id.address());
+    let asset = StellarAssetClient::new(&env, &token_id.address());
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (
+            soroban_sdk::Vec::<Address>::new(&env),
+            Address::generate(&env),
+        ),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let escrow_id = client.create_escrow(
+        &payer,
+        &payee,
+        &token_id.address(),
+        &300,
+        &String::from_str(&env, "clawback-before-release"),
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+    );
+    asset.clawback(&contract_id, &300);
+
+    assert_eq!(
+        client.try_release(&escrow_id, &releaser),
+        Err(Ok(Error::PoolInsufficient))
+    );
+    assert_eq!(client.get_status(&escrow_id), EscrowStatus::Funded);
+    assert_eq!(token.balance(&contract_id), 0);
+}
+
+#[test]
 fn unauthorized_sac_payee_leaves_escrow_funded_and_can_be_retried() {
     let env = Env::default();
     env.mock_all_auths();
