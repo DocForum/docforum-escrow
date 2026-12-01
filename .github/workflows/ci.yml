@@ -471,10 +471,10 @@ jobs:
       # Vulnerabilities and yanked crates fail the job. Unmaintained/unsound
       # warnings are printed but do not fail: they all come from
       # soroban-sdk 27.0.6's pinned graph and cannot be fixed here without an
-      # SDK bump. The one advisory that is ignored is explained in
-      # deny.toml and docs/supply-chain.md, and is ignored here for the same
+      # SDK bump. The two advisories that are ignored are explained in
+      # deny.toml and docs/supply-chain.md, and are ignored here for the same
       # reason.
-      - run: cargo audit --deny yanked --ignore RUSTSEC-2026-0387
+      - run: cargo audit --deny yanked --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
 
   reproducible-wasm:
     name: Reproducible WASM across checkout paths
