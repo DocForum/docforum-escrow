@@ -195,7 +195,7 @@ impl EscrowContract {
         if !payer_already_authorized {
             payer.require_auth();
         }
-        if notify_payee {
+        if notify_payee && payee != payer {
             payee.require_auth();
         }
 
