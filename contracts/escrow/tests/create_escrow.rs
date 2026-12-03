@@ -526,6 +526,71 @@ fn creation_requires_payer_auth_with_nested_token_transfer_tree() {
 }
 
 #[test]
+fn opted_in_self_payee_creation_requires_the_payer_once() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture minting only
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition_ref = String::from_str(&env, "self-payee-notify");
+
+    let transfer = MockAuthInvoke {
+        contract: &token_id,
+        fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let sub_invokes = [transfer];
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrow",
+        args: (
+            payer.clone(),
+            payer.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            true,
+            None::<Address>,
+            None::<Address>,
+            None::<u32>,
+        )
+            .into_val(&env),
+        sub_invokes: &sub_invokes,
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+
+    let id = client.create_escrow(
+        &payer,
+        &payer,
+        &token_id,
+        &300,
+        &condition_ref,
+        &releaser,
+        &None,
+        &true,
+        &None,
+        &None,
+        &None,
+    );
+
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(token.balance(&payer), 700);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
+}
+
+#[test]
 fn creation_rejects_a_wrong_signer_even_with_the_exact_transfer_tree() {
     let env = Env::default();
     env.mock_all_auths(); // authorize fixture minting only

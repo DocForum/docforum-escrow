@@ -655,6 +655,52 @@ fn rotation_records_the_releasers_and_payers_exact_trees() {
 }
 
 #[test]
+fn self_releaser_rotation_requires_the_payer_once() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture funding only
+    let admin = Address::generate(&env);
+    let token_id = env.register_stellar_asset_contract_v2(admin);
+    let asset = StellarAssetClient::new(&env, &token_id.address());
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let replacement = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let id = client.create_escrow(
+        &payer,
+        &payee,
+        &token_id.address(),
+        &300,
+        &String::from_str(&env, "self-releaser-rotation"),
+        &payer,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+    );
+    let invoke = MockAuthInvoke {
+        contract: &client.address,
+        fn_name: "rotate_releaser",
+        args: (id, payer.clone(), replacement.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &invoke,
+    }]);
+
+    client.rotate_releaser(&id, &payer, &replacement);
+
+    auth::assert_auth_tree(&env, &payer, &invoke);
+    assert_eq!(client.get_escrow(&id).releasers.get(0), Some(replacement));
+}
+
+#[test]
 fn rotation_fails_without_each_required_partys_signature() {
     let env = Env::default();
     env.mock_all_auths(); // fixture funding only
@@ -772,6 +818,60 @@ fn quorum_rotation_records_the_approvers_and_payers_exact_trees() {
             (&payer, &invoke),
         ],
     );
+    assert_eq!(client.get_escrow(&id).releasers.get(0), Some(replacement));
+}
+
+#[test]
+fn quorum_rotation_allows_the_payer_to_approve_once() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture funding only
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let other_releaser = Address::generate(&env);
+    let replacement = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let releasers = vec![&env, payer.clone(), other_releaser.clone()];
+    let id = client.create_escrow_with_releasers(
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &String::from_str(&env, "payer-quorum-rotation"),
+        &releasers,
+        &2,
+        &None,
+        &false,
+        &None,
+    );
+    let approvers = vec![&env, payer.clone(), other_releaser.clone()];
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "rotate_releaser_with_approvals",
+        args: (id, approvers.clone(), payer.clone(), replacement.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[
+        MockAuth {
+            address: &payer,
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &other_releaser,
+            invoke: &invoke,
+        },
+    ]);
+
+    client.rotate_releaser_with_approvals(&id, &approvers, &payer, &replacement);
+
+    auth::assert_auth_trees(&env, &[(&payer, &invoke), (&other_releaser, &invoke)]);
     assert_eq!(client.get_escrow(&id).releasers.get(0), Some(replacement));
 }
 

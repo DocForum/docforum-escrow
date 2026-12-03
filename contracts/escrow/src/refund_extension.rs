@@ -18,7 +18,9 @@ impl EscrowContract {
         }
         data.payer.require_auth();
         let releaser = data.releasers.get(0).ok_or(Error::InvalidReleaser)?;
-        releaser.require_auth();
+        if releaser != data.payer {
+            releaser.require_auth();
+        }
         data.refund_after = Some(new_deadline);
         Self::write_escrow(&env, escrow_id, &data);
         // A later deadline needs the entries to live at least that long.
