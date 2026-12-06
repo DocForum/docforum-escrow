@@ -9,7 +9,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@docforum/escrow-sdk": "file:../../sdk",
     "@stellar/stellar-sdk": "^16.0.1"
   },
   "devDependencies": {

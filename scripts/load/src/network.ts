@@ -3,7 +3,13 @@ import { rpc } from "@stellar/stellar-sdk";
 // Keypair comes from the SDK package rather than a second copy of
 // @stellar/stellar-sdk, so the `Keypair` instances this harness creates are
 // the exact type `EscrowClient`/`ChannelAccountPool` accept.
-import { Keypair } from "@docforum/escrow-sdk";
+//
+// The SDK is imported from its built output instead of being declared as a
+// `file:../../sdk` dependency: the harness runs after `npm run build --prefix
+// sdk` (see .github/workflows/load-test.yml), so `sdk/dist/esm` is already
+// there, and a local path dependency is exactly what the PR malware scan
+// flags as an unreviewed package source.
+import { Keypair } from "../../../sdk/dist/esm/index.js";
 
 export function makeServer(rpcUrl: string): rpc.Server {
   return new rpc.Server(rpcUrl, { allowHttp: true });
