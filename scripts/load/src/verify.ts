@@ -2,8 +2,8 @@
 // created must be in the terminal state the run intended. A throughput
 // number without this check is meaningless — a fast run that leaves
 // escrows Funded, or settled the wrong way, is a failed run.
-import type { EscrowClient } from "@docforum/escrow-sdk";
-import type { EscrowStatus } from "@docforum/escrow-sdk";
+import type { EscrowClient } from "../../../sdk/dist/esm/index.js";
+import type { EscrowStatus } from "../../../sdk/dist/esm/index.js";
 
 export interface ExpectedEscrow {
   escrowId: bigint;

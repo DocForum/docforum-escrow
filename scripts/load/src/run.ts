@@ -17,7 +17,7 @@
 // Single-channel runs (`--channels 1`) are the baseline: they show the
 // sequence-number contention the issue asks about. Compare against
 // multi-channel runs to quantify it.
-import { ChannelAccountPool, EscrowClient, Keypair } from "@docforum/escrow-sdk";
+import { ChannelAccountPool, EscrowClient, Keypair } from "../../../sdk/dist/esm/index.js";
 import { parseConfig } from "./config.js";
 import { FailureCounter, LatencyRecorder, phaseResult } from "./metrics.js";
 import { createFundedKeypairs, makeServer, waitForAccounts, waitForRpc } from "./network.js";
