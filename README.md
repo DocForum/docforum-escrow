@@ -5,7 +5,7 @@
 ![Stack](https://img.shields.io/badge/contract-Rust%20%2F%20Soroban-orange.svg)
 ![Network](https://img.shields.io/badge/network-testnet%20only-important.svg)
 
-**🔗 Live on testnet:** [`CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H`](https://stellar.expert/explorer/testnet/contract/CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H) — contract 3.0.0 from upstream main (storage reclaim for settled escrows, split payouts, vesting, split settlement, storage TTL, refund-deadline extension), verified with real create, release and refund calls. History and transaction links: [`docs/testnet-deployments.md`](docs/testnet-deployments.md).
+**🔗 Live on testnet:** [`CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z`](https://stellar.expert/explorer/testnet/contract/CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z) — contract 3.5.0 from upstream main (pooled and pooled M-of-N escrows, attestation-based release, recurring schedules, payer-scoped idempotency, batch create and settle, emergency pause), verified with real create, release and refund calls. History and transaction links: [`docs/testnet-deployments.md`](docs/testnet-deployments.md).
 
 A [Soroban](https://developers.stellar.org/docs/build/smart-contracts) (Stellar) smart contract for conditional payment escrow — lock funds, and release them to the payee only when release is authorized, or return them to the payer on refund. Paired with a TypeScript client SDK, `@docforum/escrow-sdk`.
 
@@ -406,8 +406,7 @@ Rules worth knowing before integrating:
   `"Funded"` for a failed round (status describes settlement), so poll
   `getPooled()` (`fundingTarget`, `fundingDeadline`, `releaseDeadline`) plus the escrow's
   `amount` to tell open / succeeded / failed apart.
-- The live testnet deployment predates these entry points; pooled
-  functions work locally until the next redeploy
+- The live testnet deployment (contract 3.5.0) includes these entry points
   ([`docs/testnet-deployments.md`](docs/testnet-deployments.md)).
 - `client.getPooledPhase(escrowId)` / `pooledPhase(escrow, pooled, ledgerTime)`: combines `getEscrow`, `getPooled`, and the latest ledger close time (`getLedgerTime`) to return `{ phase, remaining, deadline }` where `phase` is `"open" | "funded" | "failed" | "released"`, matching the contract's `>=` deadline boundary.
 
@@ -481,7 +480,7 @@ From the repository root, run the verifier with the contract ID. It builds
 the current source and cross-checks the deployed WASM against its record:
 
 ```bash
-bash scripts/verify-deployment CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H
+bash scripts/verify-deployment CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z
 ```
 
 Matching SHA-256 values mean the deployed bytes equal this source build.

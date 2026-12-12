@@ -30,7 +30,7 @@ jobs:
         uses: ./action
         with:
           mode: ${{ inputs.mode }}
-          contract-id: CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H
+          contract-id: CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z
           escrow-id: ${{ inputs.escrow_id }}
           signer-secret: ${{ secrets.STELLAR_TESTNET_SECRET }}
           payee: ${{ vars.ESCROW_PAYEE }}
