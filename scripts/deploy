@@ -232,9 +232,18 @@ on_chain_hash="$(hash_file "$work_dir/on-chain.wasm")"
 
 # --- Scripted live verification ----------------------------------------------
 invoke() { local who="$1"; shift; submit contract invoke --id "$contract_id" --source "$who" "${net_args[@]}" -- "$@" | tail -n 1; }
+# A read right after a write can lag on public RPC (or fail transiently). Under
+# `set -euo pipefail` a failed read used to end the whole script silently,
+# with stderr discarded, mid-verification. Read without tripping `set -e`
+# and print `error: <last stderr line>` instead, so check_status can retry.
 status_of() {
-  stellar contract invoke --id "$contract_id" --source stranger "${net_args[@]}" --send=no \
-    -- get_status --escrow_id "$1" 2>/dev/null | tail -n 1 | tr -d '"'
+  local out err="$work_dir/status-of.err"
+  if out="$(stellar contract invoke --id "$contract_id" --source stranger "${net_args[@]}" --send=no \
+    -- get_status --escrow_id "$1" 2>"$err")"; then
+    printf '%s\n' "$out" | tail -n 1 | tr -d '"'
+  else
+    printf 'error: %s\n' "$(tail -n 1 "$err" 2>/dev/null)"
+  fi
 }
 create() {
   invoke payer create_escrow --payer "$payer" --payee "$payee" --token "$native_token" \
@@ -246,7 +255,15 @@ pass() { # name status escrow_id tx expect
   node -e 'const [n,s,id,tx,e]=process.argv.slice(1);process.stdout.write(JSON.stringify({case:n,result:s,escrowId:id===""?null:Number(id),txHash:tx||null,expected:e})+"\n")' "$@" >>"$results"
   log "verify: $1 $2"
 }
-check_status() { local got; got="$(status_of "$1")"; [[ "$got" == "$2" ]] || die "escrow $1 status is '$got', expected '$2'."; }
+check_status() { # escrow_id expected — retries a lagging read before failing
+  local got="" attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    got="$(status_of "$1")"
+    [[ "$got" == "$2" ]] && return 0
+    sleep 3
+  done
+  die "escrow $1 status is '$got', expected '$2' (10 reads, 3 s apart)."
+}
 
 if [[ -n "$allowed_tokens" && ",$allowed_tokens," != *",$native_token,"* ]]; then
   die "the verification escrows use the native asset contract ($native_token); include it in --allowed-tokens."
