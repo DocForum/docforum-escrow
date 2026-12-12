@@ -1118,6 +1118,14 @@ export class EscrowClient {
       if (retval?.switch().name === "scvMap") {
         return decodeEscrowDataFromScVal(retval);
       }
+      // A contract error (for example `NotFunded` once a settled escrow's
+      // record is reclaimed) comes back as an `Err` carrying only the
+      // spec's doc text, which is often empty. The simulation error still
+      // names the code, so map it from there.
+      const simulation = (tx as { simulation?: Api.SimulateTransactionResponse }).simulation;
+      if (!(error instanceof TypeError) && simulation && Api.isSimulationError(simulation)) {
+        throw toEscrowError(new Error(simulation.error, { cause: error }));
+      }
       throw error;
     }
     return {
@@ -1609,10 +1617,20 @@ export class EscrowClient {
    * reject. Rules mirror `contracts/escrow/src/lib.rs`.
    */
   private async checkLifecycleCall(call: LifecycleCall): Promise<void> {
-    const escrow = await this.getEscrow(call.escrowId);
     const fail = (code: EscrowPreconditionCode, message: string): never => {
       throw new EscrowPreconditionError(call.method, code, message);
     };
+    let escrow: Escrow;
+    try {
+      escrow = await this.getEscrow(call.escrowId);
+    } catch (error) {
+      // A settled escrow's record is reclaimed and `get_escrow` answers
+      // `NotFunded`, the same error the call itself would return.
+      if (error instanceof NotFundedError) {
+        fail("NotFunded", `escrow ${call.escrowId} is settled, not Funded.`);
+      }
+      throw error;
+    }
     // Same order as the contract, so the error matches what it would return.
     const [party, expected] =
       call.method === "accept" || call.method === "transfer_payee"
