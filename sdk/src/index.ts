@@ -1118,7 +1118,7 @@ export class EscrowClient {
       if (retval?.switch().name === "scvMap") {
         return decodeEscrowDataFromScVal(retval);
       }
-      // A contract error (for example `NotFunded` once a settled escrow's
+      // A contract error (for example `NotFound` once a settled escrow's
       // record is reclaimed) comes back as an `Err` carrying only the
       // spec's doc text, which is often empty. The simulation error still
       // names the code, so map it from there.
@@ -1624,10 +1624,14 @@ export class EscrowClient {
     try {
       escrow = await this.getEscrow(call.escrowId);
     } catch (error) {
-      // A settled escrow's record is reclaimed and `get_escrow` answers
-      // `NotFunded`, the same error the call itself would return.
-      if (error instanceof NotFundedError) {
-        fail("NotFunded", `escrow ${call.escrowId} is settled, not Funded.`);
+      // Settling reclaims an escrow's record, so `get_escrow` answers
+      // `NotFound`, but the status key survives. The lifecycle call itself
+      // returns `NotFunded` in that case (contract `load`), so report the same.
+      if (error instanceof NotFoundError) {
+        const status = await this.getStatus(call.escrowId).catch(() => undefined);
+        if (status !== undefined) {
+          fail("NotFunded", `escrow ${call.escrowId} is ${status}, not Funded.`);
+        }
       }
       throw error;
     }

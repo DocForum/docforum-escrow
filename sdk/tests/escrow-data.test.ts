@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import { ArchivedEntryError, EscrowClient, NotFundedError } from "../src/index.js";
+import { ArchivedEntryError, EscrowClient, NotFoundError } from "../src/index.js";
 import { decodeEscrowDataFromScVal, escrowDataKey, escrowLedgerKey } from "../src/escrow-data.js";
 
 function field(name: string, value: xdr.ScVal): xdr.ScMapEntry {
@@ -129,7 +129,7 @@ describe("get_escrow cross-version decoding", () => {
         latestLedger: 1,
         events: [],
         _parsed: true,
-        error: "HostError: Error(Contract, #4)",
+        error: "HostError: Error(Contract, #1)",
       },
       simulationData: { result: undefined },
       get result(): never {
@@ -141,10 +141,15 @@ describe("get_escrow cross-version decoding", () => {
         contractId: Keypair.random().publicKey(),
         rpcUrl: "https://127.0.0.1:1",
       }),
-      { contractClient: () => ({ get_escrow: async () => fakeTx }) }
+      {
+        contractClient: () => ({
+          get_escrow: async () => fakeTx,
+          get_status: async () => ({ result: { unwrap: () => ({ tag: "Cancelled" }) } }),
+        }),
+      }
     );
 
-    await expect(client.getEscrow(6n)).rejects.toBeInstanceOf(NotFundedError);
+    await expect(client.getEscrow(6n)).rejects.toBeInstanceOf(NotFoundError);
     // Lifecycle preconditions report it as the call's own NotFunded error.
     await expect(client.accept({ escrowId: 6n, payee: Keypair.random() }))
       .rejects.toMatchObject({ code: "NotFunded" });
