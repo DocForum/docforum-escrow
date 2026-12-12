@@ -84,6 +84,14 @@ An opt-in creation method can require the payee to authorize `accept` before rel
   "integration" tests (e.g. `docforum-core`'s self-contained embedded-
   Postgres booking test). CI runs `typecheck`+`build` only for the SDK.
 
+### Verification gates
+
+The CI gate for issue #107 runs rustfmt, pedantic clippy (via the
+`[lints]` table in `contracts/escrow/Cargo.toml`), CoinFabrik Scout
+0.3.17, cargo-deny 0.22.0 and cargo-audit 0.23.0. Versions are pinned in
+CI and in `rust-toolchain.toml`; every suppression carries a written
+reason and exit condition in `docs/supply-chain.md`.
+
 ## Phase E4 — Security review (blocking for any mainnet use)
 - [ ] External or community review before any non-testnet deployment.
   Tracked as issue #6.
@@ -377,6 +385,7 @@ An opt-in creation method can require the payee to authorize `accept` before rel
   writes the latest version. Tests store old-layout entries directly and
   settle them by release and refund. The rule for adding fields is in
   `ARCHITECTURE_ESSENTIALS.md`; ADR 0005 (immutable, redeploy) is unchanged.
+- [x] Pooled escrows settled by an M-of-N releaser set (issue #290): `create_pooled_quorum_escrow(...)` stores the supplied releasers/threshold and reuses pooled funding, allowlist and pause gates; approval-based release and settlement require full funding and the stored threshold. Covered by pooled, quorum and pause tests; bindings regenerated. Not deployed on testnet yet.
 
 ## Phase E6 — SDK & integrator tooling
 - [x] Typed SDK errors mapped from the contract error enum (issue #61):
@@ -633,6 +642,19 @@ An opt-in creation method can require the payee to authorize `accept` before rel
   errors and generated `EscrowClient`; `contracts/examples/escrow-interface`
   demonstrates nested create/release calls and the caller/releaser auth rule.
 - [x] **SDK time-based helpers (issue #85)** — add typed stream creation, withdrawal and vesting reads, plus deterministic `vestedAt` and `timelineOf` helpers that mirror the contract's integer vesting math.
+- [x] Contributor dev environment (issue #122): devcontainer with Rust 1.96.0 + `wasm32v1-none`, Node 22, pinned Stellar CLI 28.1.0 and a pinned local quickstart service; `make dev` builds/tests the contract, deploys locally and runs the SDK conformance suite. Works on Apple Silicon and x86, with no container autorun command.
+- [x] SDK `rotateReleaser` with two-party authorization (issue #326):
+  `prepareRotateReleaser` / `signRotationAuth` / `submitRotation`; each party
+  signs only its own `rotate_releaser` auth entry and the submitter needs
+  neither key. Tests: `sdk/tests/rotation.test.ts`.
+- [x] Robust transaction lifecycle (issue #62): `EscrowClientConfig.transaction`
+  (and a per-call `SubmitSignedOptions.transaction`) sets simulate, send and
+  confirm timeouts plus a `TRY_AGAIN_LATER` budget. `submitSigned` reports the
+  hash through `onTransactionHash` before sending, resends only the same
+  envelope on `TRY_AGAIN_LATER`, never resends after a send timeout, and on a
+  confirm timeout looks the hash up instead of resubmitting
+  (`TransactionPendingError` when the outcome is still unknown). Fake-RPC
+  tests in `sdk/tests/transaction-lifecycle.test.ts`.
 
 ## Phase E7 — Verification, testing & release engineering
 - [ ] Assert exact auth trees throughout contract tests (issue #105). `create_escrow`, `release`, `refund`, and the lifecycle amendments `cancel`, `top_up`, `transfer_payee`, `extend_refund_after`, `rotate_releaser` and `rotate_releaser_with_approvals` now compare complete trees and cover wrong-signer and missing-party regressions; remaining contract-test modules still need conversion.
@@ -760,6 +782,38 @@ An opt-in creation method can require the payee to authorize `accept` before rel
   `scripts/deploy` using the `TESTNET_DEPLOY_SOURCE_SECRET` secret in the
   protected `testnet-deployer` environment, prevents concurrent deployments,
   and opens a PR containing the generated deployment records. Testnet only.
+- [ ] **Local-network high-volume load test** (issue #132) — `scripts/load/`
+  creates and settles thousands of escrows on a throwaway local Stellar
+  network through a pool of channel accounts (each also the releaser of its
+  own escrows), recording throughput, latency percentiles and classified
+  failures, then re-reads every escrow and fails unless each is in its
+  expected terminal state. The SDK exports the reusable
+  `ChannelAccountPool`, and `.github/workflows/load-test.yml` runs the
+  harness manually against Stellar Quickstart and publishes the report.
+  `docs/performance.md` documents methodology, known bottlenecks and
+  recommendations. A reference run's numbers are still to be recorded: the
+  authoring environment had no Docker daemon, so no local network could be
+  booted. The harness refuses any non-loopback RPC URL.
+- [x] **Worst-case resource profiles for the unbenchmarked entry points
+  (issue #320)** — `create_escrows`, `settle_many`, `create_pooled_escrow`,
+  `contribute`, `claim_refund`, `cancel`, `transfer_payee`, `pause`,
+  `unpause` and `solvency` now have measurements in
+  `benchmarks/baseline.json`, so every public entry point is covered. The
+  batch fixtures use `MAX_BATCH_SIZE`/`MAX_SETTLE_OPS` with the maximum
+  protocol fee, an opted-in payee callback, ten releasers and the 64-byte
+  `condition_ref`; `benchmarks/resource-profile.md` records the measured
+  events and instruction headroom against Mainnet's per-transaction limits.
+  No contract or SDK behaviour changed.
+- [x] **Deterministic releaser-account deployment** (issue #357) —
+  `scripts/deploy-releaser-account` deploys the optional M-of-N custom
+  releaser account (ADR 0005) from a reviewed JSON config, validates it before
+  any network call (public signer keys only), reads `escrow()`, `threshold()`,
+  `signer_count()` and `policy()` back and fails on any mismatch, confirms the
+  on-chain WASM hash, and records the account id, WASM hash and config hash in
+  `releaser-account-deployments.json`. Refuses mainnet; `--dry-run` targets a
+  local quickstart. Format documented in
+  `docs/releaser-account-deployment.md`; tests in
+  `scripts/releaser-account-config.test.mjs`.
 
 ## Explicitly out of scope for this repo
 - Any healthcare-specific logic (see README).
@@ -2058,3 +2112,132 @@ An opt-in creation method can require the payee to authorize `accept` before rel
   - Issue #69: the escrow contract now reuses the interface crate's shared `EscrowData`, `EscrowStatus` and `Error` definitions. The exported contract surface and behavior are unchanged.
   - Issue #8: reject escrow creation when the escrow contract itself is configured as the payee or releaser, preventing funds from being locked without a usable recipient.
   Final error codes: Error::DuplicateConditionRef 4700 -> 60, Error::InvalidReleaseDeadline 28800 -> 61.
+- 2026-11-26 — # #107 — Rust static analysis and supply-chain gate
+  CI now runs `cargo fmt --check`, pedantic `cargo clippy -- -D warnings`,
+  CoinFabrik Scout 0.3.17, cargo-deny 0.22.0 and cargo-audit 0.23.0, with
+  Rust 1.96.0 and every tool version pinned. Scout is report-only for now
+  (warning + job summary + artifact) until its current findings are triaged. Each suppression (one advisory
+  ignore, three Scout detector exclusions, duplicate-crate skips) has a
+  written reason and exit condition in `docs/supply-chain.md` and
+  `contracts/escrow/deny.toml`. No contract source, ABI or storage-layout
+  change: the id allocation, counter and entry points are as on main.
+  Closes #107.
+- 2026-11-26 — Issue #122 (Phase E6): added a devcontainer with Rust 1.96.0 and `wasm32v1-none`, Node 22, pinned Stellar CLI 28.1.0 and a pinned local quickstart service. `make dev` now builds/tests the contract, deploys it to quickstart, and runs the SDK conformance suite against that deployment. Versions come from `rust-toolchain.toml`, `scripts/stellar-cli-version` and the CI-quickstart digest; no container autorun command is used, and the base image and CLI install work on Apple Silicon and x86 hosts.
+- 2026-11-26 — Issue #290 (Phase E5): added `create_pooled_quorum_escrow(...)` for pooled escrows whose approval-based release and refund paths use an M-of-N releaser set. It shares the full-funding, token-allowlist, pause and deadline checks with `create_pooled_escrow`, while storing and enforcing the caller-supplied threshold. SDK bindings were regenerated from the contract WASM; no new error codes or `CONTRACT_VERSION` change.
+- 2026-11-26 — Issue #324: the SDK now measures `conditionRef` in UTF-8 bytes in `createEscrow`, `createStreamedEscrow`, `createQuorumEscrow`, `createPooledEscrow`, the fee-split create path and `milestoneConditionRef`, so multi-byte refs that the contract would reject fail fast client-side.
+- 2026-11-26 — Issue #328: Added opt-in `mode: "onchain"` to `BatchOptions` in `@docforum/escrow-sdk` so `createEscrows` and `settleMany` submit chunks via the contract's `create_escrows` (max 16) and `settle_many` (max `MAX_SETTLE_OPS = 12`) entry points, grouping by signer/caller, falling back to `createEscrow` for items with fees/callbacks/custom `refundTo`/multi-releaser, and mapping per-op results back to input order. Offline tests in `sdk/tests/batch.test.ts` cover chunking, caller grouping, atomic/callback failures, and `resumeFrom`.
+- 2026-11-26 — Issue #329: `MilestoneStatus` in `@docforum/escrow-sdk` now includes `"cancelled"`, and `getMilestones` maps `EscrowStatus` exhaustively so `Cancelled` tranches report `"cancelled"` instead of `"refunded"` and any future contract status is a compile-time error. Offline unit tests in `sdk/tests/milestones.test.ts` cover the mapping.
+- 2026-11-26 — Issue #330: Added `EscrowClient.getEscrows(ids)` in `@docforum/escrow-sdk` to batch-read persistent `DataKey::Escrow(id)` ledger entries via `getLedgerEntries` (chunked to 200 keys per RPC call), decode them with `decodeEscrowDataFromScVal`, and return `Map<bigint, Escrow | undefined>` (throwing `ArchivedEntryError` on expired TTLs). Offline unit tests in `sdk/tests/escrow-data.test.ts` pin the `DataKey::Escrow(id)` encoding and cover batching, missing entries, and archived entries.
+- 2026-11-26 — Issue #331: Added `EscrowClient.getPooledPhase(escrowId)` and the pure `pooledPhase(escrow, pooled, ledgerTime)` helper in `@docforum/escrow-sdk` to classify pooled rounds as `"open" | "funded" | "failed" | "released"` with `remaining` and `deadline`, matching the contract's `>=` deadline boundary. Offline boundary tests in `sdk/tests/pooled-validation.test.ts` cover every phase transition.
+- 2026-11-26 — Issue #343 (Phase E6): added `GetEvents` to the Go SDK. It pages the RPC `getEvents` endpoint for the escrow contract and decodes lifecycle event snapshots into typed `Event`/`Escrow` values, supporting both the 12-field and 13-field (with fee) layouts. Unknown event shapes are reported as `Unknown` so a page is never failed by a newer shape. Includes decoder tests and a mocked-RPC paging test.
+- 2026-11-26 — Issue #358 (Phase E6): added a TypeScript `ReleaserAccountClient` for the releaser custom account contract. It computes the management digest byte-for-byte with `ReleaserAccount::management_digest`, signs management payloads, builds `Vec<SignerSignature>` settle credentials, and can execute `manage`. Includes `sdk/js-xdr.d.ts`-free runtime XDR serialization and offline tests verified against a shared Rust test vector. No contract change, so no generated bindings are required from this PR (the releaser-account bindings still need the pinned Stellar CLI to generate and drift-check).
+- 2026-11-26 — Issue #359: fixed stale prose in `ARCHITECTURE_ESSENTIALS.md` outside the generated contract-surface table. `settle_many` caps at `MAX_SETTLE_OPS = 12` (not 20); the pause error is `Paused = 38` (not 26; 26 is `NotPooled`); removed the leftover "no pause" paragraph; `getStatus` now documents `Cancelled`; removed the duplicate `refund` listing; and the Events section gains `pay_xfer`, `contrib`, `claimed`, `PayeeRefunded` and `Paused`/`Unpaused` (the latter via a `docs.d` fragment, since they are new lines to a shared doc). No contract or SDK surface changed.
+- 2026-11-26 — Issue #365 (Phase E6): added `examples/payee-callback/`, an example contract payee implementing the `on_escrow_released(escrow_id, amount)` release callback from ADR 0005. It records payouts, rejects unknown escrows, and supports a reject mode to simulate a failing hook. Tests cover the happy-path callback, the net-of-fee payout, a failing hook reverting the release (refund still works), and rejection of unknown escrows. CI builds and tests the crate.
+- 2026-11-27 — Issue #107 follow-up: triaged every Scout 0.3.17 finding on the escrow
+  contract (11 Critical, 14 Medium, 3 Minor). The true positives are fixed with
+  checked arithmetic that returns existing `Error` variants, and payout amounts
+  are unchanged: new unit tests check the split-share and vesting helpers
+  against the direct formula and at `i128::MAX`, and a golden sweep test checks
+  split releases with a fee. The detectors whose remaining hits are all false
+  positives are excluded, with reasons in `docs/supply-chain.md`. The Scout CI
+  job blocks again: it fails on any finding, and also when Scout cannot compile
+  the crate. No ABI or `Error` code change.
+- 2026-11-27 — Issue #312 (Phase E7): added golden tests in `contracts/escrow/tests/events.rs`
+  that pin the exact topics and payload of every non-lifecycle event:
+  `accepted`, `top_up`, `rotate`, `pay_xfer`, `contrib`, `claimed`,
+  `PayeeRefunded`, `Paused` and `Unpaused`. Each test ends on the emitting call
+  and names the indexer mapping or SDK decoder that consumes the event, so any
+  change to these shapes shows up as a deliberate, reviewed diff. Test-only: no
+  contract change, so the generated bindings are unchanged.
+- 2026-11-27 — Issue #320 (Phase E7): profiled the ten public entry points that had no
+  resource baseline — `create_escrows`, `settle_many`, `create_pooled_escrow`,
+  `contribute`, `claim_refund`, `cancel`, `transfer_payee`, `pause`, `unpause`
+  and `solvency` — in `benches/resource_profile.rs`. The batch fixtures use the
+  worst case the contract accepts: `MAX_BATCH_SIZE` items and `MAX_SETTLE_OPS`
+  releases with the maximum protocol fee, an opted-in payee callback and the
+  64-byte `condition_ref` (plus a ten-releaser batch for the events worst case).
+  Numbers are in `benchmarks/baseline.json` and summarised in
+  `benchmarks/resource-profile.md`, including the headroom against Mainnet's
+  per-transaction limits. No contract or SDK surface changed, so
+  `CONTRACT_VERSION`, `contract-spec.json` and the generated bindings are
+  untouched; this is measurement only.
+- 2026-11-27 — Issue #326 (Phase E6): SDK support for two-party releaser rotation.
+  `prepareRotateReleaser` checks client-side that the escrow is `Funded`,
+  single-releaser, and that the new releaser is not the payee, the contract or
+  the current releaser, then simulates `rotate_releaser` and returns the
+  serialized transaction, the auth entries still to sign and their expiration
+  ledger. `signRotationAuth` signs only the caller's own entry after checking it
+  covers a single `rotate_releaser` invocation on this contract with no
+  sub-invocations. `submitRotation` merges independently signed copies, rejects
+  expired (`AuthorizationExpiredError`) or incomplete authorizations before
+  sending, and submits from an account that holds neither party's key. When the
+  payer is also the releaser only one entry is needed. No contract change, so
+  the generated bindings are unchanged.
+- 2026-11-27 — Issue #327 (Phase E6): the SDK decodes every non-lifecycle contract event
+  into a typed `EscrowEvent` variant instead of `type: "unknown"`: `topUp`
+  (`amount`, `newAmount`), `accepted` (`payee`, `acceptedAt`), `rotated`
+  (`oldReleaser`, `newReleaser`), `payeeTransferred` (`oldPayee`, `newPayee`),
+  `contributed` (`contributor`, `amount`, `funded`), `claimed` (`contributor`,
+  `amount`), `payeeRefunded` (`payer`, `payee`, `amount`), `settled`
+  (`payeeAmount`, `payerAmount`), `refundDeadlineExtended` (`oldDeadline`,
+  `newDeadline`), and the contract-wide `paused`/`unpaused` (`admin`, no
+  `escrowId`). `getEvents` and `subscribe` accept the new names in `types`.
+  Unknown future events, and known names with an unexpected payload, still
+  decode as `type: "unknown"` without throwing. Recurring-schedule events are
+  no longer misread as escrow `created` events. Fixtures come from the
+  committed contract test snapshots where one exists. Minor, non-breaking SDK
+  change: a `switch` on `EscrowEvent["type"]` with a `default` branch keeps
+  compiling; an exhaustive switch without one must add the new cases. No
+  contract change, so the generated bindings are unchanged.
+- 2026-11-27 — Issue #357 (Phase E7): added `scripts/deploy-releaser-account`, which deploys
+  the optional M-of-N releaser custom account from a validated JSON config,
+  reads every constructor argument back from the contract and fails on any
+  mismatch, confirms the on-chain WASM hash, and records the deployment in
+  `releaser-account-deployments.json`. Mainnet is refused and `--dry-run` targets
+  a local quickstart. `scripts/releaser-account-config.mjs` validates the config
+  before any network call (public keys only, no secrets) and defines the config
+  hash. No contract or SDK surface changed.
+- 2026-11-27 — Issue #62 (Phase E6): `@docforum/escrow-sdk` owns the transaction lifecycle for
+  `submitSigned` and the `prepare*` methods. New `TransactionLifecycleOptions`
+  (`simulateTimeoutMs`, `sendTimeoutMs`, `confirmTimeoutMs`,
+  `maxTryAgainLaterAttempts`, `tryAgainLaterBackoffMs`) on
+  `EscrowClientConfig.transaction` or per call; `onTransactionHash` fires before
+  the send so the hash can be persisted; `TRY_AGAIN_LATER` resends the same
+  envelope with exponential backoff (`TryAgainLaterExhaustedError` past the
+  budget); a confirm timeout is settled by a lookup by hash, so a transaction
+  that lands after the timeout is reported as success and never resubmitted
+  (`TransactionPendingError` carries the hash otherwise; on-chain failure is
+  `TransactionFailedError`). No contract change, bindings unchanged.
+- 2026-11-29 — Issue #473: The Python SDK (`docforum-escrow` 0.4.0) gained the integrator reads `version()`, `is_paused()`, `get_pause_admin()`, `get_allowed_tokens()` and `solvency(token)` (returning `SolvencyReport`, with `solvent` as `balance >= liabilities`), plus `verify_contract_version()` and an opt-in `contract_version_check` constructor option (`off`, `auto`, `required`) that checks `version()` once before the first write, with the same semantics as the Go SDK (`VersionUnavailableError`, `UnsupportedContractVersionError`, no caching of a transient lookup failure under `auto`). The supported range is `>=2.0.0 <4.0.0`, mirroring `sdk-go/version.go` and `sdk/src/contract-version.ts`; `tests/test_contract_version.py` parses both and fails on drift. New offline tests cover every read's decoding, each gate mode, the run-once behaviour and the cross-SDK range.
+- 2026-11-29 — CI: the Scout static-analysis job installs `cargo-scout-audit` 0.3.17 fresh on every run instead of restoring a cached binary. Every cache hit failed with "Failed to build detector library", so Scout would have gone red on main and on every PR.
+- 2026-12-01 — Phase E7: extended `contracts/escrow/tests/payee_acceptance.rs` with coverage for a second `accept` (`AlreadyAccepted`), `accept` without the gate (`AcceptanceNotConfigured`), the `accepted` event payload, acceptance after `transfer_payee` (only the new payee may accept), a `settle_many` release on an unaccepted escrow, and `accept` while paused. Every case asserts stored state and token balances; the pause test pins that the pause never gates acceptance. Tests only: no contract or SDK surface change, so no contract-changes fragment and unchanged generated bindings.
+- 2026-12-01 — CI: the supply-chain jobs now pass after a newly published curve25519-dalek
+  advisory (RUSTSEC-2026-0620). `cargo update` drops the stale duplicate
+  curve25519-dalek 5.0.0 that was in `contracts/escrow/Cargo.lock`, leaving the
+  single 4.1.3 copy that `soroban-env-host` pulls through `ed25519-dalek` 2.2.0;
+  that copy cannot be fixed without an SDK upgrade, so it is ignored in
+  `deny.toml` and the cargo-audit command with a written reason and exit
+  condition in `docs/supply-chain.md`. The ignored backend (AVX-512) is never
+  compiled here and is not in the wasm guest graph. The skip-list entries for
+  the duplicates that are now single-version are removed. No contract or SDK
+  API change.
+- 2026-12-03 — Issue #287 (Phase E4): fixed same-address authorization handling for notified
+  escrow creation, releaser rotation, refund-deadline extension, and quorum
+  releaser rotation.
+- 2026-12-12 — Issue #132 (Phase E7): added `scripts/load/`, a local-network load harness that
+  funds N channel accounts and M payees from the local Friendbot, creates
+  thousands of escrows concurrently (one in-flight transaction per channel),
+  settles each escrow with its own channel as releaser, records throughput,
+  latency percentiles and classified failures, and re-reads every escrow so the
+  run fails unless each is in its expected terminal state. It refuses any
+  non-loopback RPC URL, so it can never be pointed at public testnet or mainnet.
+  Also adds the reusable `ChannelAccountPool` to the SDK (minor changeset), a
+  manual Stellar Quickstart workflow that publishes the report, and
+  `docs/performance.md`. A reference run's numbers are not recorded yet: the
+  authoring environment had no Docker daemon, so a local network could not be
+  booted; that follow-up is tracked in ROADMAP.md.
+- 2026-12-12 — Contract 3.5.0 (was 3.4.0), folded from 4 change(s):
+  - #107: CI-only gate (issue #107). No contract source, ABI, storage-layout or CONTRACT_VERSION change. Adds cargo fmt --check, pedantic cargo clippy -D warnings, Scout, cargo-deny and cargo-audit jobs plus the lint policy in contracts/escrow/Cargo.toml and docs/supply-chain.md.
+  - #107 follow-up: resolve the Scout static-analysis backlog. Unchecked arithmetic in the id counters (`next_id`, `NextScheduleId`), the vesting math, `settle` and `settle_full` now uses checked operations that return the existing `Overflow`, `InvalidSettlementAmount`, `InvalidFee` or `SplitAmountOverflow` errors instead of trapping. Each of those cases is unreachable with valid state (overflow checks already aborted them in release builds). The split-payout loop iterates the payee list directly, and the exact `floor(x * bps / 10 000)` split moved into `split_share`. Payout amounts are unchanged for every input. No ABI, `Error` code, event or storage-layout change.
+  - Issue #287: when multiple authorization roles name the same address, require that address once rather than attempting a second `require_auth`; every distinct role holder remains required to authorize.
+  - Issue #290: added `create_pooled_quorum_escrow(creator, payee, token, funding_target, condition_ref, releasers, threshold, funding_deadline)`, a pooled escrow variant whose existing approval-based release paths require an M-of-N releaser set. It reuses `create_pooled_escrow`'s funding, allowlist, pause and deadline gates, stores the caller-supplied threshold, and rejects approval/rotation paths that do not match the stored set. No new entry-point errors or storage keys beyond the existing releaser set and threshold fields.
