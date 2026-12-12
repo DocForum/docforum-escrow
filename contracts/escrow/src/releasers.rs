@@ -37,7 +37,9 @@ impl EscrowContract {
             return Err(Error::InvalidReleaser);
         }
 
-        data.payer.require_auth();
+        if data.payer != caller {
+            data.payer.require_auth();
+        }
         let mut releasers = Vec::new(&env);
         releasers.push_back(new_releaser.clone());
         data.releasers = releasers;
@@ -86,7 +88,9 @@ impl EscrowContract {
             return Err(Error::InvalidReleaser);
         }
 
-        data.payer.require_auth();
+        if !Self::contains(&approvers, &data.payer) {
+            data.payer.require_auth();
+        }
         let mut releasers = Vec::new(&env);
         for releaser in data.releasers.iter() {
             if releaser == old_releaser {
