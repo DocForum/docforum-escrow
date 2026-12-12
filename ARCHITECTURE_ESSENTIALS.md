@@ -37,6 +37,7 @@ settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>) -> Vec<Result<(), Err
 top_up(escrow_id, payer, amount) -> result // IMPLEMENTED (issue #26) — original payer only, funded state only; emits `top_up`
 transfer_payee(escrow_id, current_payee, new_payee) -> result // IMPLEMENTED (Phase E5, issue #45) — current payee only, funded state only; new_payee may not be the contract address or the payer; rotation tool, not key-loss recovery
 create_pooled_escrow(creator, payee, token, funding_target, condition_ref, releaser, funding_deadline) -> escrow_id // IMPLEMENTED (Phase E5, issue #113, ADR 0011) — pooled escrow; amount starts at 0, `funding_target` > 0 and a strictly-future `funding_deadline` are fixed at creation; not deployed on testnet yet
+create_pooled_quorum_escrow(creator, payee, token, funding_target, condition_ref, releasers, threshold, funding_deadline) -> escrow_id // IMPLEMENTED (issue #290) — pooled M-of-N settlement; same funding, allowlist and pause gates as create_pooled_escrow; release_with_approvals/settle_many only after full funding; not deployed on testnet yet
 contribute(escrow_id, payer, amount) -> () // IMPLEMENTED (issue #113) — permissionless before the deadline, up to the target only; balance-delta verified (`transfer_in_exact`) and recorded per payer, accumulating across repeats
 claim_refund(escrow_id, contributor) -> () // IMPLEMENTED (issue #113) — pull-based refund, contributor's own auth, only from a failed round (deadline passed, target unmet), pays exactly the recorded amount once (`AlreadyRefunded` after)
 get_pooled(escrow_id) -> PooledData  // read-only: funding_target, funding_deadline — errors NotPooled (26) on non-pooled ids
@@ -96,6 +97,11 @@ Other emitted events (not lifecycle):
 - `top_up`   — topic `("top_up", escrow_id)`,   payload `(added, new_total)`
 - `rotate`   — topic `("rotate", escrow_id)`,   payload `(old_releaser, new_releaser)`
 - `accepted` — topic `("accepted", escrow_id)`, payload `(payee, accepted_at)`
+- `pay_xfer` — topic `("pay_xfer", escrow_id)`, payload `(old_payee, new_payee)`
+- `contrib`  — topic `("contrib", escrow_id)`,  payload `(payer, amount, funded)`
+- `claimed`  — topic `("claimed", escrow_id)`,  payload `(contributor, refund_amount)`
+- `PayeeRefunded` — topic `("PayeeRefunded", escrow_id, payer, payee)`, payload `(amount)`
+- `Paused`/`Unpaused` — topic `("Paused", admin)` / `("Unpaused", admin)`, payload `()`
 
 No new contract-level role came in with the M-of-N work: `releasers` is
 escrow data chosen by the payer at creation and immutable afterwards. There is
@@ -281,6 +287,11 @@ client.prepareCreateEscrow({ payer: publicKey, ... });       // { xdr, hash, val
 client.submitSigned(signedXdr, { expectedHash?, feeBumpSigner?, maxFee? }); // { txHash, innerTxHash, escrowId? } — throws PreparedTransactionExpiredError / StaleSequenceError / SignedTransactionMismatchError
 client.prepareRelease({ escrowId, releaser }); client.prepareRefund(...);  // unsigned, for cold keys / multisig releasers; ~1 day window (issue #59)
 client.mergeSignatures([signedXdr, ...]);                         // one envelope from separately signed copies; rejects a different transaction
+// Channel accounts (issue #132): one in-flight transaction per source key.
+// Used by scripts/load/ and exported for integrators doing volume.
+import { ChannelAccountPool } from "@docforum/escrow-sdk";
+const pool = new ChannelAccountPool(channelKeypairs);
+await pool.run(async (channel) => client.createEscrow({ payer: channel, releaser: channel.publicKey(), ... }));
 client.signAuthEntries(preparedXdr, keypair, { validUntilLedger? }); // when source != releaser; returns { xdr, hash, signedEntries }
 client.canRelease({ escrowId, caller });      // { ok, reasons } — no signature, no transaction; reasons[0] is the contract's error (issue #332)
 client.canRefund({ escrowId, caller });       // { ok, reasons } — also covers the payee-voluntary and timeout refund paths
@@ -369,6 +380,13 @@ and diffs the result (`scripts/check-generated-bindings.sh`, issue #121). See
 wrapper) — consumers import from the package root, never from
 `src/generated/` directly. The package publishes ESM and CommonJS entry
 points with declarations for both; browser-aware bundlers use its ESM entry.
+
+`ChannelAccountPool` (`sdk/src/channel-accounts.ts`) hands out exclusive use of
+funded source accounts so concurrent submissions do not contend on one sequence
+number; it does no network I/O itself. `scripts/load/` is the local-network
+throughput harness built on it — local only, never public testnet (see
+`docs/performance.md`).
+
 Known contract ids per network come from the
 repo-root `deployments.json` (written by `scripts/deploy`), bundled as
 `src/deployments.generated.ts` and exposed as `knownContractId` /
