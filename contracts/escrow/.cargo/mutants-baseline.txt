@@ -30,5 +30,13 @@
 # description, so the entry has to be updated in the same PR. That is
 # intentional — it makes the acceptance visible in review.
 #
-# Currently no survivor is accepted: every survivor fails the run until it is
-# either killed by a test or added below with a reason.
+# Every other survivor fails the run until it is either killed by a test or
+# added below with a reason.
+#
+# Note: `replace > with >= in EscrowContract::settle` also names the other `>`
+# comparisons in `settle`; those are killed today, so accepting the fee-guard
+# one does not hide them. Re-check this entry if `settle` grows new `>`s.
+
+replace match guard payee_amount > 0 with true in EscrowContract::settle  # payee_amount < 0 is rejected earlier and fee_amount(0, bps) == 0, the same as the `_ => 0` arm
+replace > with >= in EscrowContract::settle  # fee guard: at payee_amount == 0, fee_amount(0, bps) == 0 equals the fallback arm
+replace < with <= in EscrowContract::vested_amount  # create requires start < end; at now == start elapsed is 0, so the linear branch also vests 0
