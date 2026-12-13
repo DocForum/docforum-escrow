@@ -776,8 +776,9 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
       refunded: true,
     });
     await expect(client.claimRefund({ escrowId, contributor })).rejects.toThrow();
-    // A failed round is still Funded: status describes settlement, not funding.
-    expect(await client.getStatus(escrowId)).toBe("Funded");
+    // The final claim closes the round: once every contribution is
+    // refunded the pooled escrow settles as Refunded (issue #289, #404).
+    expect(await client.getStatus(escrowId)).toBe("Refunded");
   }, 120_000);
 
   it("applies a protocol fee on release", async () => {
