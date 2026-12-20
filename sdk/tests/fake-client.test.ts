@@ -152,3 +152,70 @@ describe("FakeEscrowClient unique creation (issue #469)", () => {
     expect("existing" in second).toBe(false);
   });
 });
+
+describe("FakeEscrowClient recent escrows (issue #537)", () => {
+  async function fourEscrows(fake: FakeEscrowClient) {
+    const created: bigint[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const { escrowId } = await fundedEscrow(fake);
+      created.push(escrowId);
+    }
+    return created;
+  }
+
+  it("reports the id counter: zero before any escrow, then one past the newest", async () => {
+    const fake = client();
+    expect(await fake.nextEscrowId()).toBe(0n);
+
+    await fundedEscrow(fake);
+    expect(await fake.nextEscrowId()).toBe(1n);
+  });
+
+  it("returns the newest escrows first, even when count exceeds the escrows that exist", async () => {
+    const fake = client();
+    const ids = await fourEscrows(fake);
+
+    const recent = await fake.getRecentEscrows(50);
+    expect(recent.map((entry) => entry.id)).toEqual([3n, 2n, 1n, 0n]);
+    expect(ids).toEqual([0n, 1n, 2n, 3n]);
+    for (const entry of recent) {
+      expect(entry.escrow).toMatchObject({ amount: 500n, conditionRef: "test-record" });
+      expect(entry.status).toBe("Funded");
+    }
+
+    expect((await fake.getRecentEscrows(0)).length).toBe(0);
+  });
+
+  it("honours an exclusive before bound", async () => {
+    const fake = client();
+    await fourEscrows(fake);
+
+    expect((await fake.getRecentEscrows(2, { before: 2n })).map((entry) => entry.id)).toEqual([1n, 0n]);
+    expect((await fake.getRecentEscrows(5, { before: 99n })).map((entry) => entry.id))
+      .toEqual([3n, 2n, 1n, 0n]);
+    expect(await fake.getRecentEscrows(3, { before: 0n })).toEqual([]);
+  });
+
+  it("crosses settled ids: reclaimed records fall back to status, full records survive", async () => {
+    const fake = client();
+    const ids = await fourEscrows(fake);
+
+    // Reclaim two records through opposite settlement paths.
+    await fake.release({ escrowId: ids[0], caller: releaser });
+    await fake.refund({ escrowId: ids[2], caller: releaser });
+
+    // The fake now models the contract exactly: the record is gone, the
+    // terminal status still answers.
+    await expect(fake.getEscrow(ids[0])).rejects.toMatchObject({ code: "NotFound" });
+    expect(await fake.getStatus(ids[0])).toBe("Released");
+    expect(await fake.getStatus(ids[2])).toBe("Refunded");
+
+    const recent = await fake.getRecentEscrows(4);
+    expect(recent.map((entry) => entry.id)).toEqual([3n, 2n, 1n, 0n]);
+    expect(recent[0]).toMatchObject({ id: 3n, status: "Funded" });
+    expect(recent[0].escrow).toMatchObject({ amount: 500n });
+    expect(recent[1]).toEqual({ id: 2n, escrow: undefined, status: "Refunded" });
+    expect(recent[2].escrow).toMatchObject({ conditionRef: "test-record" });
+    expect(recent[3]).toEqual({ id: 0n, escrow: undefined, status: "Released" });
+  });
+});

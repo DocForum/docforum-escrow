@@ -17,6 +17,45 @@ export const TERMINAL_ESCROW_STATUSES: ReadonlySet<EscrowStatus> = new Set([
   "Cancelled",
 ]);
 
+/**
+ * One entry of {@link EscrowClient.getRecentEscrows}. `escrow` is `undefined`
+ * for a settled escrow whose stored record was reclaimed (docs/adr/0013);
+ * `status` always answers, from the record while it exists and from the
+ * lightweight `Status` entry afterwards.
+ */
+export interface RecentEscrow {
+  /** The escrow's id, newest first in the returned array. */
+  id: bigint;
+  /** Full stored record, or `undefined` once settlement reclaimed it. */
+  escrow: Escrow | undefined;
+  /** Terminal or live status of the escrow, always present. */
+  status: EscrowStatus;
+}
+
+/**
+ * Options for {@link EscrowClient.getRecentEscrows}. All fields are optional.
+ */
+export interface GetRecentEscrowsOptions {
+  /**
+   * Exclusive upper bound for the ids walked: only ids strictly below
+   * `before` are considered. Defaults to the contract's `next_escrow_id()`,
+   * i.e. the newest escrow. Values above the live counter are clamped to it.
+   */
+  before?: bigint;
+  /**
+   * Ids per `getEscrows` batch. Defaults to
+   * {@link RECENT_ESCROWS_CHUNK_SIZE} (200, one `getLedgerEntries` call per
+   * chunk). Clamped to `[1, 200]`.
+   */
+  chunkSize?: number;
+  /**
+   * Chunked reads issued in parallel. Defaults to
+   * {@link RECENT_ESCROWS_MAX_CONCURRENCY} (4) so a large `count` cannot
+   * flood the RPC. Clamped to `[1, RECENT_ESCROWS_MAX_CONCURRENCY]`.
+   */
+  concurrency?: number;
+}
+
 /** Arguments for {@link EscrowClient.extendRefundAfter}: both payer and releaser must sign. */
 export interface ExtendRefundAfterParams {
   escrowId: bigint;
