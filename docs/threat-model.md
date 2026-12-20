@@ -630,8 +630,8 @@ escrow.
   ledger, an attacker observing the escrow state could attempt to `cancel`
   before the payee's `accept` lands, or vice‑versa. The race is resolved by
   ledger order: whichever transaction is included first wins and the other
-  fails (`cancel.rs::race_accept_lands_first_then_cancel_fails_and_payee_keeps_the_escrow`,
-  `cancel.rs::race_cancel_lands_first_then_accept_fails_and_payer_keeps_the_funds`).
+  fails (`cancel.rs::race_accept_lands_first_then_cancel_fails`,
+  `cancel.rs::race_cancel_lands_first_then_accept_fails`).
 - **Impact:** if `cancel` lands first, the escrow becomes `Cancelled` and the
   payee loses the ability to accept and claim release. If `accept` lands first,
   the escrow stays `Funded` with `accepted_at` set and can then be released
@@ -855,6 +855,7 @@ escrow.
 | T9 — `condition_ref` is public | — | **Residual risk: accepted (privacy constraint)**: contract cannot enforce opacity; consumer passes opaque record id |
 | T10 — Storage spam | — | **Covered (mitigation)**: `condition_ref` bounded to 64 bytes at creation (`Error::ConditionRefTooLong`); SDK client-side validation via `MAX_CONDITION_REF_LENGTH` |
 | T11 — Malicious or failing release callback | `tests/release_callback.rs` (all three state‑changing entry points) | Covered |
+
 | T13 — `top_up` landing after a release is approved | `top_up.rs::top_up_rejects_invalid_payer_amount_overflow_and_settled_state` (covers post‑release rejection) | Covered |
 | T14 — Rotating to a colluding releaser | — | **Residual risk: accepted (reason)**: rotation requires both current releaser and payer auth; collusion is a consumer‑level trust assumption |
 | T15 — Time‑lock bypass through the quorum path or the timeout path | — | **Residual risk: accepted (reason)**: `release_with_approvals` does not check `release_not_before` (quorum design); `refund_after` path is separate. Consumers requiring time‑bounded release should use single‑releaser path. |
@@ -862,7 +863,6 @@ escrow.
 | T17 — Pooled double refund / claim theft / ordering | `tests/pooled.rs::double_claim_is_rejected`, `::contributor_cannot_claim_another_contributors_funds`, `::claiming_requires_the_contributors_signature`, `::refund_entitlements_are_order_independent`, `::release_and_refund_can_never_share_funds` | Covered |
 | T18 — Pooled funding-window manipulation | `tests/pooled.rs::reaching_the_target_releases_the_pooled_total` (late + overfunding + post-success claim), `::partial_funding_records_and_blocks_release` (premature release), `::pooled_creation_validation` (deadline at creation) | Covered |
 | T19 — Contributor-resource exhaustion / unbounded refund loops | `tests/pooled.rs::no_contributor_cap_each_claim_is_independent` (bounded per-claim work, no cap by design) | Covered (design) |
-| T24 — Front‑running `cancel` against `accept` | `cancel.rs::race_accept_lands_first_then_cancel_fails_and_payee_keeps_the_escrow`, `cancel.rs::race_cancel_lands_first_then_accept_fails_and_payer_keeps_the_funds` | Covered |
 | T295 — Fee recipient cannot receive at release | `tests/undeliverable.rs::unauthorized_sac_fee_recipient_blocks_release_atomically_and_can_be_retried` | Covered: the fee-first transfer fails atomically with `Undeliverable`; the escrow remains funded for retry |
 
 *Key: "Covered" = at least one test explicitly exercises the threat and verifies the mitigation. "Residual risk: accepted" = the threat is understood and intentionally tolerated with a documented mitigation. "Uncovered" = no test or mitigation exists — should be evaluated for a future release.*
