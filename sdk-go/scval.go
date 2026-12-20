@@ -142,6 +142,7 @@ func scvOptionU64(v *uint64) xdr.ScVal {
 	return scvU64(*v)
 }
 
+//lint:ignore U1000 string counterpart of scvOptionU64/scvOptionAddress, kept so the Option<String> encoders stay complete
 func scvOptionString(v *string) xdr.ScVal {
 	if v == nil {
 		return scvVoid()
@@ -233,6 +234,7 @@ func decodeOptionU64(v xdr.ScVal) (*uint64, error) {
 	return &decoded, nil
 }
 
+//lint:ignore U1000 string counterpart of decodeOptionU64/decodeOptionAddress, kept so the Option<String> decoders stay complete
 func decodeOptionString(v xdr.ScVal) (*string, error) {
 	if v.Type == xdr.ScValTypeScvVoid {
 		return nil, nil
