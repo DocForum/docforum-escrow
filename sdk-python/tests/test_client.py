@@ -219,6 +219,29 @@ def test_get_unique_escrow_returns_none_when_not_indexed(keypair: Keypair) -> No
     assert client(server).get_unique_escrow(keypair.public_key, "not-created") is None
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (22, escrow.InvalidReleaseNotBeforeError),
+        (60, escrow.DuplicateConditionRefError),
+    ],
+)
+def test_new_creation_contract_errors_are_typed(
+    keypair: Keypair, code: int, expected: type[Exception]
+) -> None:
+    server = FakeServer(prepare_error=f"HostError: Error(Contract, #{code})")
+    options = {"unique_ref": True} if code == 60 else {"release_not_before": 1_900_000_000}
+    with pytest.raises(expected) as info:
+        client(server, keypair).create_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=10,
+            condition_ref="typed-contract-error",
+            **options,
+        )
+    assert info.value.code == code
+
+
 def test_create_escrow_optional_arguments_are_void(keypair: Keypair) -> None:
     server = FakeServer(return_value=scval.to_uint64(1))
     client(server, keypair).create_escrow(
