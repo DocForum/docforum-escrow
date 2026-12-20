@@ -7,6 +7,7 @@ import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { Client } from "./generated/contract-client.js";
 import { parseArgs, type Options } from "./cli-args.js";
 import { checkSolvency } from "./solvency.js";
+import { describeLifecycleError, parsePositiveAmount, type LifecycleCommand } from "./cli-errors.js";
 
 const TESTNET_RPC = "https://soroban-testnet.stellar.org";
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
@@ -70,7 +71,7 @@ async function run(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const json = options.flags.has("json");
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|accept|cancel|top-up|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed; --dry-run only simulates. accept --escrow-id N (signed by the payee), cancel --escrow-id N (signed by the payer, before the payee accepts) and top-up --escrow-id N --amount UNITS (signed by the payer; blocked while the contract is paused) amend an escrow. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
     output(help, false);
     return;
   }
@@ -83,7 +84,8 @@ async function run(): Promise<void> {
     throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
   }
   const dryRun = options.flags.has("dry-run");
-  const mutate = ["create", "release", "refund"].includes(options.command);
+  const mutate = ["create", "release", "refund", "accept", "cancel", "top-up"].includes(options.command);
+  const topUpAmount = options.command === "top-up" ? parsePositiveAmount(required(options, "amount")) : undefined;
   if (mutate && !dryRun && !await confirm(options, `Submit ${options.command}?`)) {
     output({ cancelled: true }, json); return;
   }
@@ -124,6 +126,27 @@ async function run(): Promise<void> {
       tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
       else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
+    case "accept":
+    case "cancel":
+    case "top-up": {
+      const command: LifecycleCommand = options.command;
+      const signerKey = localSigner!.publicKey();
+      const escrowId = BigInt(required(options, "escrow-id"));
+      try {
+        const tx = command === "accept" ? await contract.accept({ escrow_id: escrowId, payee: signerKey })
+          : command === "cancel" ? await contract.cancel({ escrow_id: escrowId, payer: signerKey })
+          : await contract.top_up({ escrow_id: escrowId, payer: signerKey, amount: topUpAmount! });
+        tx.result.unwrap();
+        if (dryRun) result = { simulated: true, escrowId, ...(topUpAmount !== undefined ? { amount: topUpAmount } : {}) };
+        else {
+          const sent = await tx.signAndSend();
+          result = { escrowId, ...(topUpAmount !== undefined ? { amount: topUpAmount } : {}), txHash: sent.sendTransactionResponse?.hash };
+        }
+      } catch (error) {
+        throw new Error(describeLifecycleError(command, error), { cause: error });
+      }
       break;
     }
     case "list": {
