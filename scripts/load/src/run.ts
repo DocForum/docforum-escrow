@@ -17,7 +17,7 @@
 // Single-channel runs (`--channels 1`) are the baseline: they show the
 // sequence-number contention the issue asks about. Compare against
 // multi-channel runs to quantify it.
-import { ChannelAccountPool, EscrowClient, Keypair } from "../../../sdk/dist/esm/index.js";
+import { ChannelAccountPool, EscrowClient, Keypair, SimulationFailure } from "../../../sdk/dist/esm/index.js";
 import { parseConfig } from "./config.js";
 import { FailureCounter, LatencyRecorder, phaseResult } from "./metrics.js";
 import { createFundedKeypairs, makeServer, waitForAccounts, waitForRpc } from "./network.js";
@@ -34,6 +34,28 @@ const startedMonotonic = performance.now();
 function log(message: string): void {
   const elapsed = ((performance.now() - startedMonotonic) / 1_000).toFixed(1);
   process.stdout.write(`[load +${elapsed}s] ${message}\n`);
+}
+
+// A full RPC preflight queue rejects simulation before any transaction is
+// signed or submitted. Retry only that explicit refusal, never submission
+// or confirmation failures, and count the wait in measured latency.
+let preflightRetries = 0;
+async function withPreflightRetry<T>(operation: () => Promise<T>): Promise<T> {
+  const maxRetries = 8;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!(error instanceof SimulationFailure) ||
+          !/preflight queue full; retry later/i.test(error.message) ||
+          attempt >= maxRetries) {
+        throw error;
+      }
+      preflightRetries += 1;
+      const delay = Math.min(250 * 2 ** attempt, 4_000) + Math.random() * 250;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -77,14 +99,14 @@ async function main(): Promise<void> {
       pool.run(async (channel) => {
         const operationStart = performance.now();
         try {
-          const { escrowId } = await client.createEscrow({
+          const { escrowId } = await withPreflightRetry(() => client.createEscrow({
             payer: channel,
             payee: payees[index % payees.length]!.publicKey(),
             token: config.token,
             amount: config.amount,
             conditionRef: `load-${runId}-${index}`,
             releaser: channel.publicKey(),
-          });
+          }));
           createLatency.record(performance.now() - operationStart);
           created.push({
             escrowId,
@@ -111,6 +133,8 @@ async function main(): Promise<void> {
     else byChannel.set(publicKey, [escrow]);
   }
 
+  log(`create-phase preflight retries: ${preflightRetries}`);
+  const createRetries = preflightRetries;
   log("settle phase starting");
   const settleStart = performance.now();
   await Promise.all(
@@ -119,9 +143,9 @@ async function main(): Promise<void> {
         const operationStart = performance.now();
         try {
           if (escrow.expectedFinalStatus === "Released") {
-            await client.release({ escrowId: escrow.escrowId, caller: channel });
+            await withPreflightRetry(() => client.release({ escrowId: escrow.escrowId, caller: channel }));
           } else {
-            await client.refund({ escrowId: escrow.escrowId, caller: channel });
+            await withPreflightRetry(() => client.refund({ escrowId: escrow.escrowId, caller: channel }));
           }
           settleLatency.record(performance.now() - operationStart);
         } catch (error) {
@@ -134,6 +158,7 @@ async function main(): Promise<void> {
   log(`settle phase done: ${settleLatency.count}/${created.length} settled`);
 
   // --- verification -----------------------------------------------------
+  log(`settle-phase preflight retries: ${preflightRetries - createRetries}`);
   log("verifying every created escrow's final state");
   const duplicateIds = findDuplicateIds(created);
   const verification = await verifyFinalState(client, created, config.verifyConcurrency);
