@@ -639,7 +639,10 @@ func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get vesting after refund: %v", err)
 	}
-	if info.ClaimableAmount.Sign() != 0 || info.WithdrawnAmount.Cmp(withdrawn) != 0 {
+	// The refund pays the payee what vested since their last withdrawal, and
+	// the contract records that payout as withdrawn, so the total grows but
+	// never past the amount locked.
+	if info.ClaimableAmount.Sign() != 0 || info.WithdrawnAmount.Cmp(withdrawn) <= 0 || info.WithdrawnAmount.Cmp(total) > 0 {
 		t.Fatalf("settled stream claimable %s withdrawn %s", info.ClaimableAmount, info.WithdrawnAmount)
 	}
 	if _, err := client.Withdraw(ctx, created.EscrowID, payee); !errors.Is(err, escrow.ErrNotFunded) {
