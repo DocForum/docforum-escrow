@@ -69,12 +69,24 @@ async function main(): Promise<void> {
   await waitForRpc(server);
   log("local RPC is ready");
 
+  const submittedHashes = new Map<string, string>();
+  let diagnosedFailures = 0;
   const client = new EscrowClient({
     contractId: config.contractId,
     rpcUrl: config.rpcUrl,
     networkPassphrase: config.networkPassphrase,
     // parseConfig has already restricted the RPC URL to loopback hosts.
     allowHttp: new URL(config.rpcUrl).protocol === "http:",
+    instrumentation: {
+      includeAddresses: true,
+      onEvent: (event) => {
+        const address = event.attributes["account.address"];
+        const hash = event.attributes["tx.hash"];
+        if (event.name === "confirm" && event.attributes["contract.function"] === "create_escrow" && address && hash) {
+          submittedHashes.set(address, hash);
+        }
+      },
+    },
   });
 
   log(`funding ${config.channels} channel account(s) and ${config.payees} payee(s) via Friendbot`);
@@ -98,6 +110,7 @@ async function main(): Promise<void> {
     Array.from({ length: config.escrows }, (_, index) =>
       pool.run(async (channel) => {
         const operationStart = performance.now();
+        submittedHashes.delete(channel.publicKey());
         try {
           const { escrowId } = await withPreflightRetry(() => client.createEscrow({
             payer: channel,
@@ -115,6 +128,22 @@ async function main(): Promise<void> {
           });
         } catch (error) {
           failures.record("create", error);
+          // Record terminal RPC evidence before attempting any recovery. The
+          // SDK result decoder can mask an actual failure as a TypeError.
+          const hash = submittedHashes.get(channel.publicKey());
+          if (hash && diagnosedFailures < 5) {
+            diagnosedFailures += 1;
+            try {
+              const response = await server.getTransaction(hash);
+              log(`transaction diagnosis ${hash}: status=${response.status}`);
+              if (response.status !== "NOT_FOUND") {
+                log(`transaction result XDR: ${response.resultXdr?.toXDR("base64")}`);
+                log(`transaction metadata XDR: ${response.resultMetaXdr?.toXDR("base64")}`);
+              }
+            } catch (diagnosticError) {
+              log(`transaction diagnosis failed: ${String(diagnosticError)}`);
+            }
+          }
         }
       }),
     ),
