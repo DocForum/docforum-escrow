@@ -340,6 +340,113 @@ func TestCreatePooledEscrowArgs(t *testing.T) {
 	}
 }
 
+func TestCreatePooledReleaseDeadlineArgs(t *testing.T) {
+	creator := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	releaser := keypair.MustRandom().Address()
+	target := big.NewInt(50_000_000)
+	releaseDeadline := uint64(1_900_003_600)
+
+	args, err := createPooledReleaseDeadlineArgs(creator, payee, testContractID, target, "pool-rd", releaser, 1_900_000_000, &releaseDeadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 8 {
+		t.Fatalf("arg count = %d, want 8", len(args))
+	}
+	if got, err := decodeU64(args[6]); err != nil || got != 1_900_000_000 {
+		t.Fatalf("funding deadline = %d, %v", got, err)
+	}
+	if got, err := decodeOptionU64(args[7]); err != nil || got == nil || *got != releaseDeadline {
+		t.Fatalf("release deadline = %v, %v, want %d", got, err, releaseDeadline)
+	}
+
+	noneArgs, err := createPooledReleaseDeadlineArgs(creator, payee, testContractID, target, "pool-rd-none", releaser, 1_900_000_000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noneArgs) != 8 {
+		t.Fatalf("none arg count = %d, want 8", len(noneArgs))
+	}
+	if got, err := decodeOptionU64(noneArgs[7]); err != nil || got != nil {
+		t.Fatalf("nil release deadline = %v, %v, want nil", got, err)
+	}
+}
+
+func TestCreatePooledQuorumEscrowArgs(t *testing.T) {
+	creator := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	r1 := keypair.MustRandom().Address()
+	r2 := keypair.MustRandom().Address()
+	r3 := keypair.MustRandom().Address()
+	target := big.NewInt(75_000_000)
+
+	args, err := createPooledQuorumEscrowArgs(creator, payee, testContractID, target, "pool-quorum", []string{r1, r2, r3}, 2, 1_900_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 8 {
+		t.Fatalf("arg count = %d, want 8", len(args))
+	}
+	if got, err := decodeAddress(args[0]); err != nil || got != creator {
+		t.Fatalf("creator = %q, %v", got, err)
+	}
+	if got, err := decodeAddress(args[1]); err != nil || got != payee {
+		t.Fatalf("payee = %q, %v", got, err)
+	}
+	if got, err := decodeI128(args[3]); err != nil || got.Cmp(target) != 0 {
+		t.Fatalf("funding target = %v, %v", got, err)
+	}
+	if got, err := decodeString(args[4]); err != nil || got != "pool-quorum" {
+		t.Fatalf("condition ref = %q, %v", got, err)
+	}
+	releaserVals, err := decodeVec(args[5])
+	if err != nil || len(releaserVals) != 3 {
+		t.Fatalf("releasers = %v, %v", releaserVals, err)
+	}
+	for i, want := range []string{r1, r2, r3} {
+		if got, err := decodeAddress(releaserVals[i]); err != nil || got != want {
+			t.Fatalf("releaser[%d] = %q, %v, want %q", i, got, err, want)
+		}
+	}
+	if got, err := decodeU32(args[6]); err != nil || got != 2 {
+		t.Fatalf("threshold = %d, %v, want 2", got, err)
+	}
+	if got, err := decodeU64(args[7]); err != nil || got != 1_900_000_000 {
+		t.Fatalf("funding deadline = %d, %v", got, err)
+	}
+
+	validation := []struct {
+		name      string
+		releasers []string
+		threshold uint32
+		deadline  uint64
+	}{
+		{name: "empty releasers", releasers: nil, threshold: 1, deadline: 1_900_000_000},
+		{name: "zero threshold", releasers: []string{r1}, threshold: 0, deadline: 1_900_000_000},
+		{name: "threshold above len", releasers: []string{r1, r2}, threshold: 3, deadline: 1_900_000_000},
+		{name: "duplicate releaser", releasers: []string{r1, r1}, threshold: 1, deadline: 1_900_000_000},
+		{name: "no deadline", releasers: []string{r1}, threshold: 1, deadline: 0},
+	}
+	for _, test := range validation {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := createPooledQuorumEscrowArgs(creator, payee, testContractID, target, "pool-quorum", test.releasers, test.threshold, test.deadline); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("error = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+}
+
+func TestCloseFailedRoundArgs(t *testing.T) {
+	args := closeFailedRoundArgs(42)
+	if len(args) != 1 {
+		t.Fatalf("arg count = %d, want 1", len(args))
+	}
+	if got, err := decodeU64(args[0]); err != nil || got != 42 {
+		t.Fatalf("escrow id = %d, %v, want 42", got, err)
+	}
+}
+
 func TestContributeAndClaimRefundArgs(t *testing.T) {
 	contributor := keypair.MustRandom().Address()
 
