@@ -36,6 +36,14 @@ func (s EscrowStatus) IsValid() bool {
 	return s <= EscrowStatusCancelled
 }
 
+// PayeeShare is one direct recipient and its share of a split release, in
+// basis points (out of 10,000). Mirrors the contract's PayeeShare struct
+// (ADR 0014).
+type PayeeShare struct {
+	Payee       string
+	BasisPoints uint32
+}
+
 // Escrow is everything the contract stores about one escrow, as returned by
 // GetEscrow. Amount is a *big.Int because the contract stores an i128; never
 // convert it to int64.
@@ -68,6 +76,15 @@ type Escrow struct {
 	// record; older deployments simply leave them zero/nil.
 	RequiresAcceptance bool
 	AcceptedAt         *uint64
+	// Payees lists the direct release recipients and their basis-point shares
+	// (ADR 0014). Only decoded by GetEscrow; event snapshots do not carry this
+	// field (#291). Older deployments that predate split payouts leave it nil.
+	Payees []PayeeShare
+	// Attester is the optional 32-byte ed25519 public key authorised to sign
+	// attestation-based releases (#42). nil means no attester is configured
+	// (or an older deployment that lacks the field). Only decoded by GetEscrow;
+	// event snapshots do not carry this field (#291).
+	Attester []byte
 }
 
 // CreateEscrowParams are the arguments for CreateEscrow. Payer is optional: when

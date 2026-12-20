@@ -224,7 +224,7 @@ func TestDecodeEscrowDataWithoutOptionalFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.RefundAfter != nil || got.AcceptedAt != nil || got.RequiresAcceptance {
+	if got.RefundAfter != nil || got.AcceptedAt != nil || got.RequiresAcceptance || got.Payees != nil || got.Attester != nil {
 		t.Fatalf("optional fields decoded as present: %#v", got)
 	}
 	if got.Status != EscrowStatusReleased || got.Amount.Cmp(big.NewInt(7)) != 0 {
@@ -256,6 +256,97 @@ func TestDecodeEscrowDataRefundToIsAddress(t *testing.T) {
 	}
 	if got.RefundTo == nil || *got.RefundTo != refundTo {
 		t.Fatalf("refund_to = %v, want %q", got.RefundTo, refundTo)
+	}
+}
+
+func TestDecodeEscrowDataSplitPayees(t *testing.T) {
+	payeeA := keypair.MustRandom().Address()
+	payeeB := keypair.MustRandom().Address()
+	encoded := scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("payer"), Val: mustAddress(t, keypair.MustRandom().Address())},
+		{Key: scvSymbol("payee"), Val: mustAddress(t, payeeA)},
+		{Key: scvSymbol("token"), Val: mustAddress(t, testContractID)},
+		{Key: scvSymbol("amount"), Val: mustI128(t, big.NewInt(10_000))},
+		{Key: scvSymbol("condition_ref"), Val: scvString("split-ref")},
+		{Key: scvSymbol("status"), Val: scvStatus(EscrowStatusFunded)},
+		{Key: scvSymbol("releasers"), Val: scvVec([]xdr.ScVal{mustAddress(t, keypair.MustRandom().Address())})},
+		{Key: scvSymbol("threshold"), Val: scvU32(1)},
+		{Key: scvSymbol("refund_after"), Val: scvVoid()},
+		{Key: scvSymbol("notify_payee"), Val: scvBool(false)},
+		{Key: scvSymbol("payees"), Val: scvVec([]xdr.ScVal{
+			scvMap([]xdr.ScMapEntry{
+				{Key: scvSymbol("basis_points"), Val: scvU32(7000)},
+				{Key: scvSymbol("payee"), Val: mustAddress(t, payeeA)},
+			}),
+			scvMap([]xdr.ScMapEntry{
+				{Key: scvSymbol("basis_points"), Val: scvU32(3000)},
+				{Key: scvSymbol("payee"), Val: mustAddress(t, payeeB)},
+			}),
+		})},
+	})
+
+	got, err := decodeEscrow(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []PayeeShare{
+		{Payee: payeeA, BasisPoints: 7000},
+		{Payee: payeeB, BasisPoints: 3000},
+	}
+	if !reflect.DeepEqual(got.Payees, want) {
+		t.Fatalf("payees = %#v, want %#v", got.Payees, want)
+	}
+
+	// Reject a PayeeShare missing basis_points.
+	bad := scvVec([]xdr.ScVal{
+		scvMap([]xdr.ScMapEntry{
+			{Key: scvSymbol("payee"), Val: mustAddress(t, payeeA)},
+		}),
+	})
+	if _, err := decodePayeeShares(bad); err == nil {
+		t.Fatal("decodePayeeShares accepted a share without basis_points")
+	}
+}
+
+func TestDecodeEscrowDataAttester(t *testing.T) {
+	base := func(attester xdr.ScVal) xdr.ScVal {
+		return scvMap([]xdr.ScMapEntry{
+			{Key: scvSymbol("payer"), Val: mustAddress(t, keypair.MustRandom().Address())},
+			{Key: scvSymbol("payee"), Val: mustAddress(t, keypair.MustRandom().Address())},
+			{Key: scvSymbol("token"), Val: mustAddress(t, testContractID)},
+			{Key: scvSymbol("amount"), Val: mustI128(t, big.NewInt(500))},
+			{Key: scvSymbol("condition_ref"), Val: scvString("attest-ref")},
+			{Key: scvSymbol("status"), Val: scvStatus(EscrowStatusFunded)},
+			{Key: scvSymbol("releasers"), Val: scvVec([]xdr.ScVal{mustAddress(t, keypair.MustRandom().Address())})},
+			{Key: scvSymbol("threshold"), Val: scvU32(1)},
+			{Key: scvSymbol("refund_after"), Val: scvVoid()},
+			{Key: scvSymbol("notify_payee"), Val: scvBool(false)},
+			{Key: scvSymbol("attester"), Val: attester},
+		})
+	}
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	got, err := decodeEscrow(base(scvBytes(key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Attester, key) {
+		t.Fatalf("attester = %x, want %x", got.Attester, key)
+	}
+
+	gotNone, err := decodeEscrow(base(scvVoid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNone.Attester != nil {
+		t.Fatalf("attester = %x, want nil", gotNone.Attester)
+	}
+
+	if _, err := decodeEscrow(base(scvBytes([]byte{1, 2, 3}))); err == nil {
+		t.Fatal("decodeEscrow accepted a non-32-byte attester")
 	}
 }
 
