@@ -1,16 +1,14 @@
 # DocForum escrow event indexer
 
 This SubQuery project indexes the escrow contract's `created`, `released`,
-`refunded` and `cancelled` snapshots. SubQuery owns its cursor and canonical-chain rollback
-behavior; unknown event topics are ignored. No endpoint is deployed or
-hardcoded for consumers: testnet is the default, and local quickstarts or
-futurenet are configured with environment variables.
 `refunded` and `cancelled` snapshots, plus the narrower events that change one
 field of a stored escrow without republishing a snapshot (`pay_xfer`, `rotate`,
-`top_up`, `accepted`, `contrib`, `claimed`). SubQuery owns its cursor and
+`top_up`, `accepted`, `contrib`, `claimed`) and the recurring schedule events
+(`schedule` `created`, `funded`, `cancel`). SubQuery owns its cursor and
 canonical-chain rollback behavior; unknown event topics are ignored. No endpoint
-is deployed or hardcoded for consumers. Run your own indexer against Stellar
-testnet.
+is deployed or hardcoded for consumers: testnet is the default, and local
+quickstarts or futurenet are configured with environment variables. Run your
+own indexer against Stellar testnet.
 
 ## Pin and codegen policy
 
@@ -134,6 +132,42 @@ created before the indexer's start ledger have no stored record, so they are
 skipped rather than creating a partial one: set the start ledger no later than
 the contract deployment.
 
+### Recurring schedules
+
+`RecurringSchedule` holds each recurring funding schedule (issue #115,
+ADR 0015), keyed by its schedule id, from the contract's
+`("schedule", action, schedule_id)` events:
+
+| Topic | Payload | Effect |
+|---|---|---|
+| `schedule` `created` | `(payer, payee, token, amount, period_seconds, total_periods, first_due)` | Stores the schedule with `periodsFunded` 0, `nextDue` = `first_due`, `cancelled` false |
+| `schedule` `funded` | `(escrow_id, periods_funded, next_due)` | Sets `periodsFunded` and `nextDue`, and links the period escrow |
+| `schedule` `cancel` | `(payer, periods_funded)` | Sets `cancelled` |
+
+The `created` payload carries no `condition_ref`, releaser or refund window, so
+the schedule entity has none of them; each period escrow's own snapshot does.
+`payer` and `payee` are indexed, so "all active schedules for this payer" is a
+`recurringSchedules` query filtered on `payer` and `cancelled: false`.
+
+Each funded period is a normal escrow, created by `fund_next` through the usual
+creation path, and its `Escrow` record gets `scheduleId`; the field is null for
+every other escrow, so "which escrows belong to schedule 7" is an `escrows`
+query filtered on `scheduleId`. `fund_next` publishes the period escrow's
+`ESCROW` `created` snapshot and then the `funded` event in the same
+transaction, and the link works whichever the indexer processes first:
+`funded` also writes a `SchedulePeriod` record (keyed by the escrow id, with
+the schedule id and the period number), and a new escrow's first snapshot picks
+the link up from it. Later snapshots never clear `scheduleId`, and setting it
+does not change the escrow's `updatedLedger`.
+
+`periods_funded` grows by exactly one per `fund_next`, so it orders `funded`
+events, even two in one ledger: an older or replayed one never rewinds
+`periodsFunded` or `nextDue`. A replayed `created` leaves a stored schedule as
+it is, and a cancel is final. Events for a schedule created before the start
+ledger have no schedule record to update, but its period escrows are still
+linked. Schedule events are not escrow transitions, so they are not recorded in
+`EscrowEvent`.
+
 ## Tests
 
 ```sh
@@ -142,5 +176,6 @@ npm test
 
 Vitest, fully offline: `tests/mappings.test.ts` covers both the 12- and 13-field
 snapshot layouts, every non-lifecycle handler, the ordering guard, the
-missing-record skip and malformed payloads, using in-memory fakes for the
-generated entities.
+missing-record skip and malformed payloads, and the three schedule events,
+including the period escrow link with the snapshot processed before and after
+`funded` in the same ledger, using in-memory fakes for the generated entities.
