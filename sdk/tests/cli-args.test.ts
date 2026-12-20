@@ -26,4 +26,21 @@ describe("CLI argument parsing", () => {
     expect(parsed.command).toBe("check-solvency");
     expect(parsed.values).toEqual({ "contract-id": "C123", tokens: "CTOK1,CTOK2", "from-ledger": "42" });
   });
+
+  it("parses accept, cancel and top-up with dry-run and confirmation flags", () => {
+    expect(parseArgs(["accept", "--escrow-id", "7", "--dry-run", "--yes"])).toMatchObject({
+      command: "accept",
+      values: { "escrow-id": "7" },
+      flags: new Set(["dry-run", "yes"]),
+    });
+    expect(parseArgs(["cancel", "--escrow-id=8"])).toMatchObject({
+      command: "cancel",
+      values: { "escrow-id": "8" },
+    });
+    expect(parseArgs(["top-up", "--escrow-id", "9", "--amount", "500", "--json"])).toMatchObject({
+      command: "top-up",
+      values: { "escrow-id": "9", amount: "500" },
+      flags: new Set(["json"]),
+    });
+  });
 });

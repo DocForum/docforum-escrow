@@ -163,6 +163,24 @@ localStorage.setItem("escrow-cursor", cursor ?? "");
 - `subscribed` reflects whether a subscription is running; `clear()` empties
   the buffer without touching the subscription.
 
+## `useSettlementCheck(escrowId, { action, caller })`
+
+Explains whether `release` or `refund` would succeed before signing, using the
+SDK's `canRelease`/`canRefund` preflight and fresh escrow state.
+
+```tsx
+const release = useSettlementCheck(escrowId, { action: "release", caller });
+const refund = useSettlementCheck(escrowId, { action: "refund", caller });
+
+<button disabled={!release.data?.ok}>Release</button>
+{!release.data?.ok && release.data?.reason && <span>{release.data.reason}</span>}
+```
+
+- The check is advisory: the contract still decides.
+- The query is held when `caller` is missing and polls while the escrow is
+  `Funded`, stopping once the escrow reaches a terminal status.
+- It refetches when the escrow query updates (for example after acceptance).
+
 ## `useEscrowTimeline(escrow)`
 
 ```tsx

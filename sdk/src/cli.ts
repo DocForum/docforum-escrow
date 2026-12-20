@@ -70,7 +70,7 @@ async function run(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const json = options.flags.has("json");
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|accept|cancel|top-up|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. accept --escrow-id signs as the payee; cancel --escrow-id and top-up --escrow-id --amount sign as the payer. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
     output(help, false);
     return;
   }
@@ -83,7 +83,7 @@ async function run(): Promise<void> {
     throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
   }
   const dryRun = options.flags.has("dry-run");
-  const mutate = ["create", "release", "refund"].includes(options.command);
+  const mutate = ["create", "release", "refund", "accept", "cancel", "top-up"].includes(options.command);
   if (mutate && !dryRun && !await confirm(options, `Submit ${options.command}?`)) {
     output({ cancelled: true }, json); return;
   }
@@ -116,6 +116,37 @@ async function run(): Promise<void> {
     }
     case "status": result = (await contract.get_status({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap().tag; break;
     case "show": result = (await contract.get_escrow({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap(); break;
+    case "accept": {
+      const payee = localSigner!;
+      const args = { escrow_id: BigInt(required(options, "escrow-id")), payee: payee.publicKey() };
+      const tx = await contract.accept(args);
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
+      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
+    case "cancel": {
+      const payer = localSigner!;
+      const args = { escrow_id: BigInt(required(options, "escrow-id")), payer: payer.publicKey() };
+      const tx = await contract.cancel(args);
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
+      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
+    case "top-up": {
+      const payer = localSigner!;
+      const args = {
+        escrow_id: BigInt(required(options, "escrow-id")),
+        payer: payer.publicKey(),
+        amount: BigInt(required(options, "amount")),
+      };
+      const tx = await contract.top_up(args);
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId: args.escrow_id, amount: args.amount };
+      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, amount: args.amount, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
     case "release":
     case "refund": {
       const caller = localSigner!;
@@ -172,7 +203,28 @@ async function run(): Promise<void> {
   output(result, json);
 }
 
+function friendlyError(error: unknown): string {
+  const record = typeof error === "object" && error !== null ? error as { code?: unknown; message?: unknown; contractError?: unknown } : {};
+  const code = typeof record.code === "number" ? record.code : undefined;
+  const name = String(record.contractError ?? (error instanceof Error ? error.name : ""));
+  const message = error instanceof Error ? error.message : String(error);
+  const text = `${name} ${message}`;
+  if (code === 20 || /AlreadyAccepted|already accepted/i.test(text)) {
+    return "The payee already accepted this escrow (AlreadyAccepted).";
+  }
+  if (code === 19 || /AcceptanceNotConfigured|acceptance[^\n]*not[^\n]*configured/i.test(text)) {
+    return "This escrow was created without a payee acceptance gate (AcceptanceNotConfigured).";
+  }
+  if (code === 4 || /NotFunded|not Funded/i.test(text)) {
+    return "The escrow is not Funded (NotFunded); it may already be settled or cancelled.";
+  }
+  if (code === 38 || /Paused|contract is paused/i.test(text)) {
+    return "The escrow contract is paused (Paused); deposit paths such as top-up are blocked until it is unpaused.";
+  }
+  return message;
+}
+
 run().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  console.error(friendlyError(error));
   process.exitCode = 1;
 });

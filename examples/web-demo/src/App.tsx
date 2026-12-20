@@ -3,15 +3,12 @@ import {
   useEscrow,
   useEscrowActions,
   useEscrowTimeline,
+  useSettlementCheck,
   type Escrow,
   type EscrowSigner,
 } from "@docforum/escrow-react";
 import { formatAmount, parseAmount, signerAddress } from "@docforum/escrow-sdk";
 import { connectWallet } from "./wallet.js";
-import { ProgressiveImage } from "./ProgressiveImage.js";
-import createEscrowShot from "../docs/create-escrow.png";
-import payeeReviewShot from "../docs/payee-review.png";
-import payerCancelShot from "../docs/payer-cancel.png";
 
 const configured = Boolean(import.meta.env.VITE_ESCROW_CONTRACT_ID);
 
@@ -190,6 +187,8 @@ export function App() {
   });
   const timeline = useEscrowTimeline(escrow);
   const actions = useEscrowActions(signer);
+  const releaseCheck = useSettlementCheck(escrowId, { action: "release", caller: viewer, enabled: configured });
+  const refundCheck = useSettlementCheck(escrowId, { action: "refund", caller: viewer, enabled: configured });
 
   // Both actions exist only while the escrow is Funded, configured for
   // acceptance, and not yet accepted — exactly the window the contract allows.
@@ -201,7 +200,6 @@ export function App() {
   const isPayee = viewer !== undefined && viewer === escrow?.payee;
   const isPayer = viewer !== undefined && viewer === escrow?.payer;
   const acceptanceSatisfied = escrow !== undefined && (!escrow.requiresAcceptance || escrow.acceptedAt !== undefined);
-  const canSettle = Boolean(signer) && escrow?.status === "Funded" && acceptanceSatisfied;
 
   async function onConnect() {
     try {
@@ -284,26 +282,6 @@ export function App() {
           ? "Creates, reviews, accepts, cancels, releases and refunds a real escrow through the SDK and React hooks."
           : "Set VITE_ESCROW_CONTRACT_ID to a testnet deployment first."}
       </p>
-
-      <section aria-label="Web demo gallery">
-        <h2>Screenshots</h2>
-        <div style={{ display: "grid", gap: "1rem", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))" }}>
-          {[
-            { src: createEscrowShot, alt: "Create escrow form" },
-            { src: payeeReviewShot, alt: "Payee review panel" },
-            { src: payerCancelShot, alt: "Payer cancel action" },
-          ].map((shot, index) => (
-            <ProgressiveImage
-              key={shot.src}
-              src={shot.src}
-              alt={shot.alt}
-              width={760}
-              height={900}
-              priority={index === 0}
-            />
-          ))}
-        </div>
-      </section>
 
       <section>
         <h2>Wallet</h2>
@@ -431,12 +409,18 @@ export function App() {
                 Cancel is no longer available: the payee accepted this escrow, so only a releaser can settle it.
               </p>
             )}
-            <button disabled={!canSettle} onClick={() => void act("release")}>
+            <button disabled={!releaseCheck.data?.ok} onClick={() => void act("release")}>
               Release
-            </button>{" "}
-            <button disabled={!signer || escrow.status !== "Funded"} onClick={() => void act("refund")}>
+            </button>
+            {!releaseCheck.data?.ok && releaseCheck.data?.reason && (
+              <span role="status"> {releaseCheck.data.reason}</span>
+            )}{" "}
+            <button disabled={!refundCheck.data?.ok} onClick={() => void act("refund")}>
               Refund
-            </button>{" "}
+            </button>
+            {!refundCheck.data?.ok && refundCheck.data?.reason && (
+              <span role="status"> {refundCheck.data.reason}</span>
+            )}{" "}
             {acceptancePending && (
               <>
                 <button disabled={!isPayee} onClick={() => void act("accept")}>

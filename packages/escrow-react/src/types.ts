@@ -15,6 +15,7 @@ import type {
   PooledEscrow,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
 } from "@docforum/escrow-sdk";
 
 export type { Escrow, EscrowSigner, EscrowStatus };
@@ -28,6 +29,7 @@ export type {
   PooledEscrow,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
 };
 
 /**
@@ -54,6 +56,8 @@ export type EscrowClientLike = Pick<
   | "claimRefund"
   | "getPooled"
   | "getContribution"
+  | "canRelease"
+  | "canRefund"
 > & {
   subscribe?: EscrowClient["subscribe"];
 };
