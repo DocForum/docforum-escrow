@@ -101,6 +101,11 @@ jobs:
             --network local \
             -- --allowed_tokens '[]' --pause_admin "$(stellar keys address deployer)" 2>/dev/null | tail -n1)
           TOKEN_ID=$(stellar contract id asset --asset native --network local | tail -n1)
+          # Deriving the address does not deploy the native asset contract.
+          if ! stellar contract invoke --id "$TOKEN_ID" --source deployer --network local -- name >/dev/null 2>&1; then
+            stellar contract asset deploy --asset native --source deployer --network local
+          fi
+          stellar contract invoke --id "$TOKEN_ID" --source deployer --network local -- name
 
           test -n "$CONTRACT_ID"
           test -n "$TOKEN_ID"
