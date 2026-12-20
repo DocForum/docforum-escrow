@@ -165,6 +165,12 @@ func (*Client) GetContribution(ctx context.Context, escrowID uint64, contributor
 func (*Client) CreateEscrows(ctx context.Context, CreateEscrowsParams) (CreateEscrowsResult, error)
 func (*Client) SettleMany(ctx context.Context, ops []SettleOp) (SettleManyResult, error)
 
+// Streamed (linearly vesting) escrows
+func (*Client) CreateStreamedEscrow(ctx context.Context, CreateStreamedEscrowParams) (CreateEscrowResult, error)
+func (*Client) GetVesting(ctx context.Context, escrowID uint64) (VestingInfo, error)
+func (*Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (WithdrawResult, error)
+func (VestingSchedule) Validate() error
+
 const (
     MaxBatchSize = 16 // contract MAX_BATCH_SIZE (contracts/escrow/src/constants.rs)
     MaxSettleOps = 12 // contract MAX_SETTLE_OPS  (contracts/escrow/src/constants.rs)
@@ -226,6 +232,50 @@ _, err = client.TransferPayee(ctx, escrowID, currentPayeeSigner, newPayeeAddress
 `newPayee` may not be the payer or the contract itself (`ErrInvalidNewPayee`),
 and a `notify_payee` escrow has that flag cleared by the transfer so the new
 payee does not need the callback hook.
+
+## Streamed (vesting) escrows
+
+`CreateStreamedEscrow` locks a fixed total that vests linearly between
+`Schedule.Start` and `Schedule.End` (unix seconds, ADR 0012). An optional
+`Schedule.Cliff` inside `[Start, End]` holds everything back until it passes.
+The payee pulls what has vested with `Withdraw`; the releaser can still
+`Refund` what is left.
+
+```go
+cliff := uint64(time.Now().Add(24 * time.Hour).Unix())
+created, err := client.CreateStreamedEscrow(ctx, escrow.CreateStreamedEscrowParams{
+    Payer:        payer.Address(),
+    Payee:        payeeAddress,
+    Token:        token,
+    Amount:       big.NewInt(1_200_000_000),
+    ConditionRef: "salary-2026",
+    Releaser:     payer.Address(),
+    Schedule: escrow.VestingSchedule{
+        Start: uint64(time.Now().Unix()),
+        End:   uint64(time.Now().Add(30 * 24 * time.Hour).Unix()),
+        Cliff: &cliff, // nil for no cliff
+    },
+})
+
+// What is claimable right now (evaluated at the ledger time of the read).
+info, err := client.GetVesting(ctx, created.EscrowID)
+fmt.Println(info.VestedAmount, info.WithdrawnAmount, info.ClaimableAmount)
+
+// The payee withdraws it. Pass nil to use Config.Signer as the payee.
+res, err := client.Withdraw(ctx, created.EscrowID, payeeSigner)
+fmt.Println(res.Amount, res.TxHash)
+```
+
+All amounts are `*big.Int` (the contract stores `i128`); never convert them
+through `int64`. The schedule is validated before any network call with the
+contract's rule (`Start < End`, cliff within `[Start, End]`), and a rejection
+is `errors.Is`-able to both `ErrInvalidVestingSchedule` and
+`ErrInvalidArgument`. `Withdraw` fails with `ErrNothingToWithdraw` while
+nothing is claimable (before the start or cliff, or right after a
+withdrawal), `ErrUnauthorized` for anyone but the stored payee, `ErrNotStreamed`
+on an ordinary escrow and `ErrNotFunded` once the stream has settled.
+`GetVesting` keeps working on a settled stream, with a zero
+`ClaimableAmount`. A stream cannot be topped up (`ErrStreamTopUpUnsupported`).
 
 ## Pooled escrows
 

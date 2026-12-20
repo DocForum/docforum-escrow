@@ -3,6 +3,7 @@ package escrow
 import (
 	"context"
 	"errors"
+	"math"
 	"math/big"
 	"testing"
 
@@ -551,5 +552,193 @@ func TestCreateEscrowArgsValidation(t *testing.T) {
 				t.Fatalf("error = %v, want ErrInvalidArgument", err)
 			}
 		})
+	}
+}
+
+func TestVestingScheduleValidate(t *testing.T) {
+	u := func(v uint64) *uint64 { return &v }
+	valid := []VestingSchedule{
+		{Start: 10, End: 20},
+		{Start: 10, End: 20, Cliff: u(10)}, // cliff at start
+		{Start: 10, End: 20, Cliff: u(15)},
+		{Start: 10, End: 20, Cliff: u(20)}, // cliff at end
+		{Start: 0, End: math.MaxUint64},
+	}
+	for _, s := range valid {
+		if err := s.Validate(); err != nil {
+			t.Errorf("%+v: unexpected error %v", s, err)
+		}
+	}
+	invalid := []VestingSchedule{
+		{Start: 20, End: 10},
+		{Start: 10, End: 10},
+		{Start: 10, End: 20, Cliff: u(9)},
+		{Start: 10, End: 20, Cliff: u(21)},
+	}
+	for _, s := range invalid {
+		err := s.Validate()
+		if !errors.Is(err, ErrInvalidVestingSchedule) || !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("%+v: error = %v, want ErrInvalidVestingSchedule and ErrInvalidArgument", s, err)
+		}
+	}
+}
+
+func TestCreateStreamedEscrowArgs(t *testing.T) {
+	payer := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	releaser := keypair.MustRandom().Address()
+	amount, _ := new(big.Int).SetString("90000000000000000000000", 10) // > int64
+	deadline := uint64(3_000)
+	cliff := uint64(1_500)
+
+	args, err := createStreamedEscrowArgs(payer, CreateStreamedEscrowParams{
+		Payee: payee, Token: testContractID, Amount: amount, ConditionRef: "stream-1",
+		Releaser: releaser, RefundAfter: &deadline,
+		Schedule: VestingSchedule{Start: 1_000, End: 2_000, Cliff: &cliff},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// create_streamed_escrow(payer, payee, token, amount, condition_ref,
+	// releaser, refund_after, schedule) in contract-spec.json.
+	if len(args) != 8 {
+		t.Fatalf("arg count = %d, want 8", len(args))
+	}
+	for i, want := range []string{payer, payee, testContractID} {
+		if got, err := decodeAddress(args[i]); err != nil || got != want {
+			t.Fatalf("arg %d = %q, %v, want %q", i, got, err, want)
+		}
+	}
+	if got, err := decodeI128(args[3]); err != nil || got.Cmp(amount) != 0 {
+		t.Fatalf("amount = %v, %v", got, err)
+	}
+	if got, err := decodeString(args[4]); err != nil || got != "stream-1" {
+		t.Fatalf("condition ref = %q, %v", got, err)
+	}
+	if got, err := decodeAddress(args[5]); err != nil || got != releaser {
+		t.Fatalf("releaser = %q, %v", got, err)
+	}
+	if got, err := decodeOptionU64(args[6]); err != nil || got == nil || *got != deadline {
+		t.Fatalf("refund after = %v, %v", got, err)
+	}
+	schedule, err := decodeVestingSchedule(args[7])
+	if err != nil || schedule.Start != 1_000 || schedule.End != 2_000 || schedule.Cliff == nil || *schedule.Cliff != cliff {
+		t.Fatalf("schedule = %+v, %v", schedule, err)
+	}
+
+	// Optional fields absent encode as void.
+	args, err = createStreamedEscrowArgs(payer, CreateStreamedEscrowParams{
+		Payee: payee, Token: testContractID, Amount: big.NewInt(1), Releaser: releaser,
+		Schedule: VestingSchedule{Start: 1, End: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args[6].Type != xdr.ScValTypeScvVoid {
+		t.Fatalf("refund_after = %v, want void", args[6].Type)
+	}
+}
+
+func TestCreateStreamedEscrowArgsValidation(t *testing.T) {
+	payer := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	releaser := keypair.MustRandom().Address()
+	base := func() CreateStreamedEscrowParams {
+		return CreateStreamedEscrowParams{
+			Payee: payee, Token: testContractID, Amount: big.NewInt(100), Releaser: releaser,
+			Schedule: VestingSchedule{Start: 1, End: 2},
+		}
+	}
+	tests := map[string]func(*CreateStreamedEscrowParams){
+		"no payee":          func(p *CreateStreamedEscrowParams) { p.Payee = "" },
+		"no token":          func(p *CreateStreamedEscrowParams) { p.Token = "" },
+		"no releaser":       func(p *CreateStreamedEscrowParams) { p.Releaser = "" },
+		"nil amount":        func(p *CreateStreamedEscrowParams) { p.Amount = nil },
+		"zero amount":       func(p *CreateStreamedEscrowParams) { p.Amount = big.NewInt(0) },
+		"negative amount":   func(p *CreateStreamedEscrowParams) { p.Amount = big.NewInt(-1) },
+		"over i128":         func(p *CreateStreamedEscrowParams) { p.Amount = new(big.Int).Add(maxI128, big.NewInt(1)) },
+		"condition too big": func(p *CreateStreamedEscrowParams) { p.ConditionRef = string(make([]byte, maxConditionRefLength+1)) },
+		"start after end":   func(p *CreateStreamedEscrowParams) { p.Schedule = VestingSchedule{Start: 5, End: 2} },
+		"cliff after end": func(p *CreateStreamedEscrowParams) {
+			c := uint64(3)
+			p.Schedule = VestingSchedule{Start: 1, End: 2, Cliff: &c}
+		},
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			params := base()
+			mutate(&params)
+			if _, err := createStreamedEscrowArgs(payer, params); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("error = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+	// A schedule error is also the contract's InvalidVestingSchedule.
+	params := base()
+	params.Schedule = VestingSchedule{Start: 5, End: 2}
+	if _, err := createStreamedEscrowArgs(payer, params); !errors.Is(err, ErrInvalidVestingSchedule) {
+		t.Fatalf("error = %v, want ErrInvalidVestingSchedule", err)
+	}
+}
+
+func TestStreamedMethodsRequireSignerAndRejectBadSchedule(t *testing.T) {
+	client, err := New(Config{ContractID: testContractID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := client.CreateStreamedEscrow(ctx, CreateStreamedEscrowParams{}); !errors.Is(err, ErrSignerRequired) {
+		t.Fatalf("CreateStreamedEscrow error = %v, want ErrSignerRequired", err)
+	}
+	if _, err := client.Withdraw(ctx, 1, nil); !errors.Is(err, ErrSignerRequired) {
+		t.Fatalf("Withdraw error = %v, want ErrSignerRequired", err)
+	}
+	if _, err := client.GetVesting(ctx, 1); !errors.Is(err, ErrSignerRequired) {
+		t.Fatalf("GetVesting error = %v, want ErrSignerRequired", err)
+	}
+
+	f := newFakeRPC()
+	signed := newTestClient(t, f)
+	_, err = signed.CreateStreamedEscrow(ctx, CreateStreamedEscrowParams{
+		Payee: keypair.MustRandom().Address(), Token: testContractID, Amount: big.NewInt(1),
+		Releaser: keypair.MustRandom().Address(), Schedule: VestingSchedule{Start: 9, End: 3},
+	})
+	if !errors.Is(err, ErrInvalidVestingSchedule) {
+		t.Fatalf("error = %v, want ErrInvalidVestingSchedule", err)
+	}
+	if len(f.simulatedCalls) != 0 {
+		t.Fatalf("a bad schedule reached the network: %v", f.simulatedCalls)
+	}
+	_, err = signed.CreateStreamedEscrow(ctx, CreateStreamedEscrowParams{Payer: keypair.MustRandom().Address()})
+	if !errors.Is(err, ErrUnsupportedAuthorization) {
+		t.Fatalf("mismatched payer error = %v, want ErrUnsupportedAuthorization", err)
+	}
+}
+
+func TestGetVestingDecodesSimulation(t *testing.T) {
+	cliff := uint64(15)
+	want := VestingInfo{
+		Schedule:    VestingSchedule{Start: 10, End: 20, Cliff: &cliff},
+		TotalAmount: big.NewInt(1_000), VestedAmount: big.NewInt(500),
+		WithdrawnAmount: big.NewInt(200), ClaimableAmount: big.NewInt(300),
+	}
+	value, err := vestingInfoScVal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeRPC()
+	simulateReturning(t, f, value)
+	client := newTestClient(t, f)
+
+	got, err := client.GetVesting(context.Background(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.simulatedCalls) != 1 || f.simulatedCalls[0] != "get_vesting" {
+		t.Fatalf("simulated = %v, want [get_vesting]", f.simulatedCalls)
+	}
+	if got.ClaimableAmount.Cmp(big.NewInt(300)) != 0 || got.TotalAmount.Cmp(big.NewInt(1_000)) != 0 ||
+		got.Schedule.Cliff == nil || *got.Schedule.Cliff != 15 {
+		t.Fatalf("got %+v", got)
 	}
 }

@@ -1198,6 +1198,133 @@ func (c *Client) TopUp(ctx context.Context, escrowID uint64, amount *big.Int) (T
 	return result, err
 }
 
+// CreateStreamedEscrow creates a fixed-total escrow whose amount vests linearly
+// along params.Schedule (`create_streamed_escrow`, ADR 0012). The payee then
+// pulls what has vested with Withdraw, and GetVesting reports how much that is.
+// The configured signer must be the payer (or Payer must be left empty). An
+// invalid schedule is rejected before any network call with an error that is
+// errors.Is-able to ErrInvalidVestingSchedule, exactly as the contract would.
+func (c *Client) CreateStreamedEscrow(ctx context.Context, params CreateStreamedEscrowParams) (CreateEscrowResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	payer := params.Payer
+	if payer == "" {
+		payer = signer.Address()
+	}
+	if payer != signer.Address() {
+		return CreateEscrowResult{}, fmt.Errorf("%w: Payer must match the configured signer %q", ErrUnsupportedAuthorization, signer.Address())
+	}
+	args, err := createStreamedEscrowArgs(payer, params)
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	return c.executeCreate(ctx, "create_streamed_escrow", args)
+}
+
+func createStreamedEscrowArgs(payer string, params CreateStreamedEscrowParams) ([]xdr.ScVal, error) {
+	if params.Payee == "" {
+		return nil, fmt.Errorf("%w: Payee is required", ErrInvalidArgument)
+	}
+	if params.Token == "" {
+		return nil, fmt.Errorf("%w: Token is required", ErrInvalidArgument)
+	}
+	if params.Releaser == "" {
+		return nil, fmt.Errorf("%w: Releaser is required", ErrInvalidArgument)
+	}
+	if params.Amount == nil || params.Amount.Sign() <= 0 {
+		return nil, fmt.Errorf("%w: amount must be positive", ErrInvalidArgument)
+	}
+	if params.Amount.Cmp(maxI128) > 0 {
+		return nil, fmt.Errorf("%w: amount exceeds the i128 maximum", ErrInvalidArgument)
+	}
+	if len([]byte(params.ConditionRef)) > maxConditionRefLength {
+		return nil, fmt.Errorf("%w: ConditionRef is %d bytes, maximum is %d", ErrInvalidArgument, len([]byte(params.ConditionRef)), maxConditionRefLength)
+	}
+	if err := params.Schedule.Validate(); err != nil {
+		return nil, err
+	}
+	payerVal, err := scvAddress(payer)
+	if err != nil {
+		return nil, err
+	}
+	payeeVal, err := scvAddress(params.Payee)
+	if err != nil {
+		return nil, err
+	}
+	tokenVal, err := scvAddress(params.Token)
+	if err != nil {
+		return nil, err
+	}
+	amountVal, err := scvI128(params.Amount)
+	if err != nil {
+		return nil, err
+	}
+	releaserVal, err := scvAddress(params.Releaser)
+	if err != nil {
+		return nil, err
+	}
+	return []xdr.ScVal{
+		payerVal,
+		payeeVal,
+		tokenVal,
+		amountVal,
+		scvString(params.ConditionRef),
+		releaserVal,
+		scvOptionU64(params.RefundAfter),
+		vestingScheduleScVal(params.Schedule),
+	}, nil
+}
+
+// GetVesting returns a stream's schedule and its total, vested, withdrawn and
+// claimable amounts (`get_vesting`). It is a read-only simulation, and vested
+// is evaluated at the ledger time of that simulation. A settled stream stays
+// readable with a zero ClaimableAmount. An escrow that is not a stream fails
+// with ErrNotStreamed, an unknown id with ErrNotFound.
+func (c *Client) GetVesting(ctx context.Context, escrowID uint64) (VestingInfo, error) {
+	value, err := c.readInvoke(ctx, "get_vesting", []xdr.ScVal{scvU64(escrowID)})
+	if err != nil {
+		return VestingInfo{}, err
+	}
+	return decodeVestingInfo(value)
+}
+
+// Withdraw pays the stream's payee everything that has vested and not yet been
+// withdrawn (`withdraw`). The payee authorizes it; pass the payee's signer when
+// it is not Config.Signer, in which case the configured signer pays the fee and
+// the payee must be a *KeypairSigner (see Accept). It fails with
+// ErrNothingToWithdraw while nothing is claimable (before the start or cliff,
+// or straight after a withdrawal), ErrNotStreamed on an ordinary escrow,
+// ErrUnauthorized when the signer is not the stored payee, and ErrNotFunded on
+// a settled stream. The returned Amount is what the contract transferred.
+func (c *Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (WithdrawResult, error) {
+	actor, err := c.actorSigner(payee)
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	signers, err := c.authorizedSigners(payee)
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	payeeVal, err := scvAddress(actor.Address())
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	returnValue, result, err := c.execute(ctx, "withdraw", []xdr.ScVal{scvU64(escrowID), payeeVal}, signers)
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	if returnValue == nil {
+		return WithdrawResult{}, fmt.Errorf("%w: withdraw returned no amount", ErrTransactionFailed)
+	}
+	amount, err := decodeI128(*returnValue)
+	if err != nil {
+		return WithdrawResult{}, fmt.Errorf("escrow: decode withdrawn amount: %w", err)
+	}
+	return WithdrawResult{Amount: amount, TxHash: result.TxHash, Ledger: result.Ledger}, nil
+}
+
 // ReleaseWithApprovals settles an M-of-N escrow. The first signer pays the
 // transaction fee; every signer's address is placed in the approver list. All
 // but the first signer must be a *KeypairSigner so their Soroban auth entries

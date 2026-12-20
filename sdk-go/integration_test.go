@@ -548,3 +548,94 @@ func TestIntegrationUnknownEscrowIsNotFound(t *testing.T) {
 		t.Fatalf("errors.As did not expose contract code 1: %v", err)
 	}
 }
+
+// TestIntegrationStreamedWithdrawTwiceThenRefund creates a stream that is
+// already vesting, withdraws twice, then has the releaser refund the rest.
+func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	payer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payee := contributorSigner(t)
+	total := big.NewInt(100_000_000)
+	now := uint64(time.Now().Unix())
+
+	created, err := client.CreateStreamedEscrow(ctx, escrow.CreateStreamedEscrowParams{
+		Payer:        payer.Address(),
+		Payee:        payee.Address(),
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       total,
+		ConditionRef: fmt.Sprintf("go-sdk-stream-%d", time.Now().UnixNano()),
+		Releaser:     payer.Address(),
+		// Started a minute ago and ending in an hour: some amount is
+		// claimable immediately and more accrues every second.
+		Schedule: escrow.VestingSchedule{Start: now - 60, End: now + 3600},
+	})
+	if err != nil {
+		t.Fatalf("create streamed escrow: %v", err)
+	}
+
+	info, err := client.GetVesting(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get vesting: %v", err)
+	}
+	if info.TotalAmount.Cmp(total) != 0 || info.WithdrawnAmount.Sign() != 0 || info.ClaimableAmount.Sign() <= 0 {
+		t.Fatalf("new stream vesting = total %s withdrawn %s claimable %s", info.TotalAmount, info.WithdrawnAmount, info.ClaimableAmount)
+	}
+
+	first, err := client.Withdraw(ctx, created.EscrowID, payee)
+	if err != nil {
+		t.Fatalf("first withdraw: %v", err)
+	}
+	if first.Amount.Sign() <= 0 || first.TxHash == "" {
+		t.Fatalf("first withdraw = %+v", first)
+	}
+
+	// Another ledger or two of vesting makes a second withdrawal positive.
+	time.Sleep(15 * time.Second)
+	second, err := client.Withdraw(ctx, created.EscrowID, payee)
+	if err != nil {
+		t.Fatalf("second withdraw: %v", err)
+	}
+	if second.Amount.Sign() <= 0 {
+		t.Fatalf("second withdraw amount = %s, want > 0", second.Amount)
+	}
+
+	// Someone other than the payee cannot withdraw.
+	if _, err := client.Withdraw(ctx, created.EscrowID, nil); !errors.Is(err, escrow.ErrUnauthorized) {
+		t.Fatalf("withdraw by non-payee = %v, want ErrUnauthorized", err)
+	}
+
+	withdrawn := new(big.Int).Add(first.Amount, second.Amount)
+	info, err = client.GetVesting(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get vesting after withdrawals: %v", err)
+	}
+	if info.WithdrawnAmount.Cmp(withdrawn) != 0 {
+		t.Fatalf("withdrawn = %s, want %s", info.WithdrawnAmount, withdrawn)
+	}
+
+	if _, err := client.Refund(ctx, created.EscrowID); err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status: %v", err)
+	} else if status != escrow.EscrowStatusRefunded {
+		t.Fatalf("status = %s, want Refunded", status)
+	}
+	// A settled stream stays readable, with nothing left to claim.
+	info, err = client.GetVesting(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get vesting after refund: %v", err)
+	}
+	if info.ClaimableAmount.Sign() != 0 || info.WithdrawnAmount.Cmp(withdrawn) != 0 {
+		t.Fatalf("settled stream claimable %s withdrawn %s", info.ClaimableAmount, info.WithdrawnAmount)
+	}
+	if _, err := client.Withdraw(ctx, created.EscrowID, payee); !errors.Is(err, escrow.ErrNotFunded) {
+		t.Fatalf("withdraw after refund = %v, want ErrNotFunded", err)
+	}
+}
