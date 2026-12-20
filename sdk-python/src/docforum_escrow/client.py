@@ -71,7 +71,16 @@ from .errors import (
     contract_error,
     to_escrow_error,
 )
-from .types import CreateEscrowResult, Escrow, EscrowStatus, SolvencyReport, TxResult
+from .types import (
+    CreateEscrowResult,
+    CreateScheduleResult,
+    Escrow,
+    EscrowStatus,
+    FundNextResult,
+    RecurringSchedule,
+    SolvencyReport,
+    TxResult,
+)
 
 __all__ = ["EscrowClient", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
 
@@ -85,6 +94,7 @@ _READ_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 MAX_RELEASERS = 10
 #: Upper bound on the configurable auth-entry lifetime, in ledgers (~17 hours).
 MAX_APPROVAL_EXPIRATION_LEDGERS = 1_000
+_U64_MAX = 2**64 - 1
 
 
 class EscrowClient:
@@ -410,6 +420,151 @@ class EscrowClient:
         """
         return self._settle_with_approvals("refund_with_approvals", escrow_id, approvers)
 
+    # ── recurring schedules (ADR 0015) ──
+
+    def create_schedule(
+        self,
+        *,
+        payee: str,
+        token: str,
+        amount: int,
+        condition_ref: str,
+        period_seconds: int,
+        total_periods: int,
+        first_due: int,
+        releaser: str | None = None,
+        refund_after_seconds: int | None = None,
+        payer: str | None = None,
+    ) -> CreateScheduleResult:
+        """Record a recurring funding schedule. Nothing is funded yet.
+
+        ``amount`` raw token units are pulled from the payer each period by
+        :meth:`fund_next`, under the allowance the payer grants with
+        :meth:`approve_schedule_allowance`. ``payer`` and ``releaser`` default
+        to the signer; ``payer``, if given, must be the signer. ``first_due`` is
+        a unix timestamp; one already passed makes the first period fundable at
+        once. ``refund_after_seconds`` is a *relative* window: each period
+        escrow's ``refund_after`` is its funding time plus this window.
+        ``condition_ref`` is public on-chain forever: use an opaque id.
+
+        Arguments the contract would reject (at creation, or later when
+        ``fund_next`` creates a period escrow) raise ``InvalidArgumentError``
+        before any request: non-positive ``amount``, zero ``period_seconds`` /
+        ``total_periods`` or values outside ``u64`` / ``u32``, a zero
+        ``refund_after_seconds``, the escrow contract as payee, releaser or
+        payer, and a last ``next_due`` that overflows ``u64``.
+        """
+        signer = self._require_signer()
+        payer = signer.public_key if payer is None else payer
+        if payer != signer.public_key:
+            raise InvalidArgumentError("payer must be the signer's address")
+        releaser = signer.public_key if releaser is None else releaser
+        args = [
+            sv.address("payer", payer),
+            sv.address("payee", payee),
+            sv.address("token", token),
+            sv.positive_i128("amount", amount),
+            sv.condition_ref(condition_ref),
+            sv.address("releaser", releaser),
+            sv.option(refund_after_seconds, lambda v: sv.u64("refund_after_seconds", v)),
+            sv.u64("period_seconds", period_seconds),
+            sv.u32("total_periods", total_periods),
+            sv.u64("first_due", first_due),
+        ]
+        if period_seconds == 0 or total_periods == 0:
+            raise InvalidArgumentError("period_seconds and total_periods must both be positive")
+        if refund_after_seconds == 0:
+            raise InvalidArgumentError(
+                "refund_after_seconds must be positive: each period's refund_after is "
+                "its funding time plus this window"
+            )
+        for name, address in (("payee", payee), ("releaser", releaser), ("payer", payer)):
+            if address == self.contract_id:
+                raise InvalidArgumentError(f"{name} must not be the escrow contract's address")
+        if first_due + period_seconds * total_periods > _U64_MAX:
+            raise InvalidArgumentError(
+                "first_due + period_seconds * total_periods must fit in a u64"
+            )
+        response, value = self._invoke("create_schedule", args)
+        return CreateScheduleResult(
+            schedule_id=sv.decode_u64(value),
+            tx_hash=response.transaction_hash or "",
+            ledger=response.ledger,
+        )
+
+    def fund_next(self, schedule_id: int) -> FundNextResult:
+        """Fund the next due period of a schedule and return the new escrow's id.
+
+        Permissionless, as in the TypeScript SDK: the signer only pays the fee
+        and needs no relationship to the schedule; the payer's allowance to the
+        escrow contract is the authorization. One period is funded per call.
+        Raises ``ScheduleTooEarlyError``, ``ScheduleCompleteError``,
+        ``ScheduleCancelledError``, ``AllowanceExhaustedError`` (allowance too
+        small or expired), ``PausedError`` or ``NotFoundError``. Never retried.
+        """
+        response, value = self._invoke("fund_next", [sv.u64("schedule_id", schedule_id)])
+        return FundNextResult(
+            escrow_id=sv.decode_u64(value),
+            tx_hash=response.transaction_hash or "",
+            ledger=response.ledger,
+        )
+
+    def cancel_schedule(self, schedule_id: int, *, payer: str | None = None) -> TxResult:
+        """Cancel a schedule. The signer must be the schedule's payer.
+
+        Period escrows already funded are unaffected, and the token allowance
+        is not touched: shrink or revoke it with
+        :meth:`approve_schedule_allowance` if no other schedule needs it.
+        """
+        payer = self._actor("payer", payer)
+        return self._transact(
+            "cancel_schedule", [sv.u64("schedule_id", schedule_id), sv.address("payer", payer)]
+        )
+
+    def get_schedule(self, schedule_id: int) -> RecurringSchedule:
+        """A schedule's stored record. Raises ``NotFoundError`` for an unknown id."""
+        return sv.decode_schedule(self._read("get_schedule", [sv.u64("schedule_id", schedule_id)]))
+
+    def approve_schedule_allowance(
+        self,
+        token: str,
+        amount: int | None,
+        live_until_ledger: int,
+        *,
+        schedule_id: int | None = None,
+    ) -> TxResult:
+        """Grant this escrow contract a SEP-41 allowance over the signer's ``token``.
+
+        Calls the token's ``approve(from=signer, spender=<this contract>,
+        amount, live_until_ledger)``; :meth:`fund_next` pulls each period with
+        ``transfer_from`` under it. With ``amount=None`` the amount defaults to
+        the schedule's ``total_periods * amount`` and ``schedule_id`` is
+        required (the schedule must use ``token``). ``amount=0`` revokes.
+
+        The allowance is per payer, contract and token, not per schedule, and
+        ``approve`` *replaces* the previous value: when several schedules share
+        a token, pass the sum. ``live_until_ledger`` is a ledger *sequence*, not
+        a timestamp; it must cover the last period's due time (see the README).
+        """
+        signer = self._require_signer()
+        sv.address("token", token)
+        if amount is None:
+            if schedule_id is None:
+                raise InvalidArgumentError("amount=None needs schedule_id to derive the default")
+            schedule = self.get_schedule(schedule_id)
+            if schedule.token != token:
+                raise InvalidArgumentError(f"schedule {schedule_id} uses token {schedule.token}")
+            amount = schedule.allowance_total
+        _require_non_negative("amount", amount)
+        args = [
+            sv.address("from", signer.public_key),
+            sv.address("spender", self.contract_id),
+            sv.i128("amount", amount),
+            sv.u32("live_until_ledger", live_until_ledger),
+        ]
+        response, _ = self._invoke("approve", args, contract_id=token)
+        return TxResult(tx_hash=response.transaction_hash or "", ledger=response.ledger)
+
     # ── reads ──
 
     def get_status(self, escrow_id: int) -> EscrowStatus:
@@ -598,11 +753,17 @@ class EscrowClient:
         return checked, threshold
 
     def _build(
-        self, source: Account, function: str, args: Sequence[xdr.SCVal]
+        self,
+        source: Account,
+        function: str,
+        args: Sequence[xdr.SCVal],
+        contract_id: str | None = None,
     ) -> TransactionEnvelope:
         return (
             TransactionBuilder(source, self.network_passphrase, base_fee=self.base_fee)
-            .append_invoke_contract_function_op(self.contract_id, function, list(args))
+            .append_invoke_contract_function_op(
+                contract_id or self.contract_id, function, list(args)
+            )
             .set_timeout(self.tx_timeout)
             .build()
         )
@@ -625,12 +786,15 @@ class EscrowClient:
         function: str,
         args: Sequence[xdr.SCVal],
         extra_signers: Sequence[Keypair] = (),
+        contract_id: str | None = None,
     ) -> tuple[GetTransactionResponse, xdr.SCVal]:
         signer = self._require_signer()
         self._ensure_contract_version_checked()
         try:
             account = self.server.load_account(signer.public_key)
-            prepared = self.server.prepare_transaction(self._build(account, function, args))
+            prepared = self.server.prepare_transaction(
+                self._build(account, function, args, contract_id)
+            )
         except PrepareTransactionException as exc:
             detail = exc.simulate_transaction_response.error or exc.message
             raise to_escrow_error(detail, "simulation") from exc
@@ -727,6 +891,14 @@ class EscrowClient:
             entry.credentials = authorize_entry(
                 entry, keypair, expiration, self.network_passphrase
             ).credentials
+
+
+def _require_non_negative(name: str, value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidArgumentError(f"{name} must be an int, got {type(value).__name__}")
+    if value < 0:
+        raise InvalidArgumentError(f"{name} must not be negative")
+    return value
 
 
 def _credential_address(creds: xdr.SorobanCredentials) -> str | None:

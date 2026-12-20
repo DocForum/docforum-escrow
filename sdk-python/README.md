@@ -109,6 +109,18 @@ client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
 client.release_with_approvals(escrow_id, approvers) -> TxResult
 client.refund_with_approvals(escrow_id, approvers) -> TxResult
+
+# Recurring schedules (ADR 0015). Create, fund and cancel as in the TS SDK.
+client.create_schedule(*, payee, token, amount, condition_ref, period_seconds,
+                       total_periods, first_due, releaser=None,
+                       refund_after_seconds=None, payer=None)
+    -> CreateScheduleResult(schedule_id, tx_hash, ledger)       # signer = payer
+client.fund_next(schedule_id) -> FundNextResult(escrow_id, tx_hash, ledger)
+                                                                # any signer
+client.cancel_schedule(schedule_id, *, payer=None) -> TxResult  # signer = payer
+client.get_schedule(schedule_id) -> RecurringSchedule           # signer-free
+client.approve_schedule_allowance(token, amount, live_until_ledger, *,
+                                  schedule_id=None) -> TxResult # signer = payer
 ```
 
 Each single-party write is authorized by exactly one party, the signer. The actor
@@ -122,6 +134,66 @@ on pooled and streamed escrows (`NotSupportedForPooledError`,
 `new_payee` client-side (`InvalidNewPayee` on-chain). `extend_refund_after`
 and `rotate_releaser` need two signatures, which this client can't produce,
 so they aren't wrapped.
+
+### Recurring schedules
+
+A payer records a schedule once; any keeper then calls `fund_next` each period
+and the contract pulls `amount` from the payer with `transfer_from`, under a
+SEP-41 allowance the payer granted the escrow contract. Each period becomes an
+ordinary escrow (single payee, single releaser, refund to the payer).
+
+```python
+schedule = payer_client.create_schedule(
+    payee=PAYEE, token=TOKEN, amount=1_000, condition_ref="sub-42",
+    period_seconds=2_592_000, total_periods=12, first_due=int(time.time()),
+)
+ledger = payer_client.server.get_latest_ledger().sequence
+payer_client.approve_schedule_allowance(      # amount defaults to 12 x 1_000
+    TOKEN, None, ledger + 600_000, schedule_id=schedule.schedule_id
+)
+
+# A cron keeper, any funded account; it only pays the fee:
+keeper_client.fund_next(schedule.schedule_id)  # -> FundNextResult(escrow_id=...)
+payer_client.cancel_schedule(schedule.schedule_id)
+```
+
+- **Allowance amount.** With `amount=None`, `approve_schedule_allowance`
+  uses the schedule's `total_periods × amount` (it needs `schedule_id`, and
+  the schedule must use `token`). Once periods are funded, size a top-up from
+  `RecurringSchedule.allowance_remaining`. Pass `amount=0` to revoke. The
+  allowance is per payer, contract and token, not per schedule, and `approve`
+  *replaces* the previous value: with several schedules in one token, pass the
+  sum.
+- **Choosing `live_until_ledger`.** It is a ledger *sequence*, not a
+  timestamp. The allowance must still be alive when the last period is funded,
+  i.e. at `first_due + period_seconds × (total_periods − 1)` or whenever your
+  keeper actually runs. Testnet closes a ledger about every 5 seconds, so take
+  the latest ledger and add `seconds_until_last_funding / 5`, plus slack for a
+  late keeper. An expired or too-small allowance makes `fund_next` fail with
+  `AllowanceExhaustedError`; the payer must `approve` again. The token caps
+  how far ahead it accepts (the native SAC's maximum is the network's max
+  entry TTL, about a year), so long schedules need a renewal.
+- **`fund_next`** funds one period per call and is permissionless: the signer
+  needs no tie to the schedule. A late keeper leaves the next period due
+  immediately, so read `get_schedule` and call again. It raises
+  `ScheduleTooEarlyError`, `ScheduleCompleteError`, `ScheduleCancelledError`,
+  `AllowanceExhaustedError`, `PausedError` or `NotFoundError`, and never retries.
+- **`cancel_schedule`** only stops future periods; funded period escrows and
+  the allowance are untouched.
+- `refund_after_seconds` is relative: each period's `refund_after` is its
+  funding time plus the window.
+
+Differences from the TypeScript SDK: `approve_schedule_allowance` takes the
+signer as the payer (no `payer` signer argument) and can derive its default
+amount from `schedule_id`; there is no `scheduleState` /
+`scheduleAllowanceNeeded` / `scheduleAllowanceExpirationLedger` helper (use
+`RecurringSchedule.allowance_total` / `allowance_remaining` and the arithmetic
+above); `create_schedule` raises `InvalidArgumentError` rather than
+`ScheduleParamsError`, and does not pre-check the deployment's token allowlist
+(the contract answers `DisallowedTokenError`). Error classes and codes are the
+contract's (55 `ScheduleTooEarly`, 56 `ScheduleComplete`, 57
+`ScheduleCancelled`, 58 `AllowanceExhausted`, 59 `InvalidSchedule`). The
+client's testnet/local-only refusal applies unchanged.
 
 ### Contract version gate
 
@@ -292,8 +364,11 @@ payee keypairs on every run, so no secret key is needed or committed.
 They cover create → `get_status` → `get_escrow` (every core field checked)
 → `release`, then a refund that must fail with `NotFundedError`; create →
 `refund`, then a release that must fail; reads from a client with no signer;
-an unknown id → `NotFoundError`; and a 2-of-3 quorum create →
-`release_with_approvals` with exactly two approver keys.
+an unknown id → `NotFoundError`; a 2-of-3 quorum create →
+`release_with_approvals` with exactly two approver keys; and a recurring
+schedule that is created, granted its default allowance, funded for two
+periods by an unrelated keeper, then cancelled (a further `fund_next` must fail
+with `ScheduleCancelledError`).
 
 ## Publishing
 

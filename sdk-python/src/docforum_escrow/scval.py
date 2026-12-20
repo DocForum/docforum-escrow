@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 from stellar_sdk import Address, scval, xdr
 
 from .errors import InvalidArgumentError
-from .types import Escrow, EscrowStatus, PayeeShare, SolvencyReport
+from .types import Escrow, EscrowStatus, PayeeShare, RecurringSchedule, SolvencyReport
 
 T = TypeVar("T")
 
@@ -234,3 +234,38 @@ def decode_escrow(value: xdr.SCVal) -> Escrow:
         )
     except KeyError as exc:
         raise ValueError(f"EscrowData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_schedule(value: xdr.SCVal) -> RecurringSchedule:
+    """``RecurringSchedule`` (a struct, so an ``SCMap`` keyed by field symbols)."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("RecurringSchedule must decode to a map")
+    try:
+        refund_after_seconds = data["refund_after_seconds"]
+        return RecurringSchedule(
+            payer=data["payer"],
+            payee=data["payee"],
+            token=data["token"],
+            amount=int(data["amount"]),
+            condition_ref=decode_native_string(data["condition_ref"]),
+            releaser=data["releaser"],
+            refund_after_seconds=None
+            if refund_after_seconds is None
+            else int(refund_after_seconds),
+            period_seconds=int(data["period_seconds"]),
+            total_periods=int(data["total_periods"]),
+            periods_funded=int(data["periods_funded"]),
+            next_due=int(data["next_due"]),
+            cancelled=bool(data["cancelled"]),
+        )
+    except KeyError as exc:
+        raise ValueError(f"RecurringSchedule is missing field {exc.args[0]!r}") from exc
+
+
+def decode_native_string(native: Any) -> str:
+    if isinstance(native, bytes):
+        native = native.decode()
+    if not isinstance(native, str):
+        raise ValueError(f"expected a string, got {type(native).__name__}")
+    return native

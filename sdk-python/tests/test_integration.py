@@ -224,3 +224,57 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_escrow(escrow_id).payee == new_payee.public_key
     client.release(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+def test_recurring_schedule_funds_two_periods_then_cancels(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    token = os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC)
+    now = int(time.time())
+    # first_due and period_seconds are in the past, so both periods are due at once.
+    created = client.create_schedule(
+        payee=payee.public_key,
+        token=token,
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-sched",
+        period_seconds=30,
+        total_periods=3,
+        first_due=now - 300,
+        refund_after_seconds=3_600,
+    )
+    schedule = client.get_schedule(created.schedule_id)
+    assert schedule.payer == payer.public_key
+    assert schedule.periods_funded == 0
+    assert schedule.cancelled is False
+
+    # Default amount: total_periods x amount. live_until_ledger is a ledger
+    # sequence: ~1 000 ledgers (about 83 minutes) past the latest one.
+    live_until = client.server.get_latest_ledger().sequence + 1_000
+    client.approve_schedule_allowance(token, None, live_until, schedule_id=created.schedule_id)
+
+    # fund_next is permissionless: a keeper with no tie to the schedule signs.
+    keeper = EscrowClient(
+        client.contract_id,
+        network_passphrase=client.network_passphrase,
+        server=client.server,
+        signer=funded_keypair(),
+    )
+    first = keeper.fund_next(created.schedule_id)
+    second = keeper.fund_next(created.schedule_id)
+    assert first.escrow_id != second.escrow_id
+    for escrow_id in (first.escrow_id, second.escrow_id):
+        period = client.get_escrow(escrow_id)
+        assert period.status is EscrowStatus.FUNDED
+        assert period.payer == payer.public_key
+        assert period.payee == payee.public_key
+        assert period.amount == AMOUNT
+    assert client.get_schedule(created.schedule_id).periods_funded == 2
+
+    client.cancel_schedule(created.schedule_id)
+    assert client.get_schedule(created.schedule_id).cancelled is True
+    with pytest.raises(escrow.ScheduleCancelledError):
+        keeper.fund_next(created.schedule_id)
+    with pytest.raises(escrow.ScheduleCancelledError):
+        client.cancel_schedule(created.schedule_id)
+    # Period escrows already funded are independent of the cancelled schedule.
+    assert client.get_status(first.escrow_id) is EscrowStatus.FUNDED

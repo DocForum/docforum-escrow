@@ -8,9 +8,12 @@ from typing import Any
 
 __all__ = [
     "CreateEscrowResult",
+    "CreateScheduleResult",
     "Escrow",
     "EscrowStatus",
+    "FundNextResult",
     "PayeeShare",
+    "RecurringSchedule",
     "SolvencyReport",
     "TxResult",
 ]
@@ -96,3 +99,57 @@ class SolvencyReport:
     balance: int
     liabilities: int
     solvent: bool
+
+
+@dataclass(frozen=True)
+class RecurringSchedule:
+    """The contract's ``RecurringSchedule`` record (ADR 0015), from ``get_schedule``.
+
+    ``amount`` is the raw token amount pulled each period (an ``i128``).
+    ``next_due`` is a ledger timestamp in unix seconds. ``refund_after_seconds``
+    is relative: each period escrow's ``refund_after`` is its funding time plus
+    this window; ``None`` means no refund deadline.
+    """
+
+    payer: str
+    payee: str
+    token: str
+    amount: int
+    condition_ref: str
+    releaser: str
+    refund_after_seconds: int | None
+    period_seconds: int
+    total_periods: int
+    periods_funded: int
+    next_due: int
+    cancelled: bool
+
+    @property
+    def allowance_total(self) -> int:
+        """``total_periods * amount``: the allowance that covers every period."""
+        return self.total_periods * self.amount
+
+    @property
+    def allowance_remaining(self) -> int:
+        """The allowance the periods not yet funded still need (0 once cancelled)."""
+        if self.cancelled:
+            return 0
+        return (self.total_periods - self.periods_funded) * self.amount
+
+
+@dataclass(frozen=True)
+class CreateScheduleResult:
+    """A confirmed ``create_schedule``: the new schedule's id and its transaction."""
+
+    schedule_id: int
+    tx_hash: str
+    ledger: int | None = None
+
+
+@dataclass(frozen=True)
+class FundNextResult:
+    """A confirmed ``fund_next``: the new period escrow's id and its transaction."""
+
+    escrow_id: int
+    tx_hash: str
+    ledger: int | None = None
