@@ -1,0 +1,1 @@
+Issue #1520: `EscrowClient.subscribe` now remembers recent event IDs to skip duplicates, sorts reordered pages, advances the cursor only after the handler succeeds, retries transient poll errors when `onError` is set, and reports bounded ledger gap scans plus delivery metrics. Added `findEventGaps`.

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Keypair, xdr } from "@stellar/stellar-sdk";
 import { Server } from "@stellar/stellar-sdk/rpc";
-import { EscrowClient, EventCursorExpiredError } from "../src/index.js";
+import { EscrowClient, EventCursorExpiredError, findEventGaps } from "../src/index.js";
 import { createdEventFixture, nonLifecycleEventFixtures, unknownEventFixture } from "./fixtures/events.js";
 
 const contractId = Keypair.random().publicKey();
@@ -148,5 +148,28 @@ describe("EscrowClient event history", () => {
     await restartedRead;
     stopAfterResume();
     expect(handled).toBe(1);
+  });
+
+  it("finds bounded missing ledger ranges between event ledgers", () => {
+    expect(findEventGaps([10, 14, 15, 20], { limit: 2 })).toEqual([
+      { fromLedger: 11, toLedger: 13 },
+      { fromLedger: 16, toLedger: 19 },
+    ]);
+    expect(findEventGaps([10, 20], { fromLedger: 12, toLedger: 18 })).toEqual([
+      { fromLedger: 12, toLedger: 18 },
+    ]);
+  });
+
+  it("skips repeated event IDs and keeps the cursor after a delivered event", async () => {
+    vi.spyOn(Server.prototype, "getEvents").mockResolvedValue({ ...response, events: [fixture, fixture] } as never);
+    const delivered: bigint[] = [];
+    await new Promise<void>((resolve) => {
+      const stop = client.subscribe((event) => {
+        delivered.push(event.escrowId);
+        stop();
+        resolve();
+      }, { cursor: "resume", pollIntervalMs: 10 });
+    });
+    expect(delivered).toEqual([7n]);
   });
 });

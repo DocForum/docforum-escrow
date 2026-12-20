@@ -1,0 +1,1 @@
+Issue #1521: scoped `KeypairSigner` and `RemoteSigner` by environment and optional tenant, rejecting cross-scope requests with `SignerScopeError` and emitting audit records with public identifiers only. Tests cover wrong-environment and cross-tenant requests.

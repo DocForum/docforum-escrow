@@ -84,11 +84,15 @@ export {
   KeypairSigner,
   RemoteSigner,
   SignerError,
+  SignerScopeError,
   signerAddress,
   type EscrowSigner,
   type RemoteSignerOptions,
   type Signer,
+  type SignerAuditEvent,
   type SignerOptions,
+  type SignerScope,
+  type SignerScopeOptions,
 } from "./signers/types.js";
 export {
   AllowanceExhaustedError,
@@ -199,6 +203,7 @@ export * from "./client-config.js";
 export * from "./contract-version.js";
 export * from "./escrow-types.js";
 export * from "./events.js";
+export * from "./session.js";
 export * from "./fees.js";
 export * from "./ledger-time.js";
 export * from "./lifecycle.js";
@@ -219,7 +224,7 @@ import { type BatchCreateItem, type BatchItemResult, type BatchOptions, BatchPar
 import { type EscrowClientConfig } from "./client-config.js";
 import { UnsupportedContractVersionError, isSupportedContractVersion } from "./contract-version.js";
 import { type CancelParams, type CreatedEscrow, type CreateEscrowParams, type CreateQuorumEscrowParams, type Escrow, type EscrowStatus, type ExtendRefundAfterParams, MAX_CONDITION_REF_LENGTH, MAX_FEE_BPS, MAX_RELEASERS, type ReleaseOrRefundParams, type SettlementApprovalsParams, TERMINAL_ESCROW_STATUSES, type UniqueCreateEscrowParams, type UniqueCreateEscrowResult } from "./escrow-types.js";
-import { type EscrowEvent, type EscrowLifecycleEventType, EventCursorExpiredError, type GetEventsParams, type GetEventsResult, type SubscribeOptions } from "./events.js";
+import { type EscrowEvent, type EscrowLifecycleEventType, EventCursorExpiredError, findEventGaps, type GetEventsParams, type GetEventsResult, type SubscribeOptions } from "./events.js";
 import { type EstimateCallParams, type FeeBumpOptions, type FeeBumpResult, type FeeEstimate, type GuardResult, MaxFeeExceededError, SponsorshipGuardError, computeFeeEstimate } from "./fees.js";
 import { EMPTY_SPAN_ATTRIBUTES, MISSING_FUNCTION_ERROR, TESTNET_NETWORK_PASSPHRASE, TESTNET_RPC_URL, U32_MAX, U64_MAX, abortReason, assertLedgerWindow, assertPositiveAmount, batchErrorMessage, contractAddressOf, decodeNonLifecycleEvent, isContractError, isRetentionError, lifecycleCallSigner, safeScValToNative, sendErrorName, trancheOf, utf8ByteLength } from "./internal.js";
 import { LedgerClock, type LedgerTime, type LedgerTimeOptions, type LatestLedger } from "./ledger-time.js";
@@ -3265,27 +3270,67 @@ export class EscrowClient {
   subscribe(handler: (event: EscrowEvent) => void | Promise<void>, options: SubscribeOptions = {}): () => void {
     const pollIntervalMs = options.pollIntervalMs ?? 5_000;
     if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 1) throw new RangeError("pollIntervalMs must be at least 1.");
+    const maxRemembered = options.maxRememberedEventIds ?? 1024;
+    if (!Number.isSafeInteger(maxRemembered) || maxRemembered < 1) throw new RangeError("maxRememberedEventIds must be a positive safe integer.");
     let stopped = false;
     let cursor = options.cursor;
+    let lastLedger: number | undefined;
+    const seenEventIds = new Set<string>();
+    const metrics = { delivered: 0, duplicates: 0, gapScans: 0, retries: 0 };
+    const remember = (id: string) => {
+      seenEventIds.add(id);
+      while (seenEventIds.size > maxRemembered) {
+        const oldest = seenEventIds.values().next().value;
+        if (oldest === undefined) break;
+        seenEventIds.delete(oldest);
+      }
+    };
     const poll = async (): Promise<void> => {
       while (!stopped) {
         try {
           const page = cursor !== undefined
             ? await this.getEvents({ cursor, types: options.types, escrowId: options.escrowId })
             : await this.getEvents({ fromLedger: (await this.rpc.getLatestLedger()).sequence, types: options.types, escrowId: options.escrowId });
-          for (const event of page.events) {
+          const ordered = [...page.events].sort((a, b) => a.ledger - b.ledger || a.cursor.localeCompare(b.cursor));
+          const ledgers = ordered.map((event) => event.ledger);
+          if (lastLedger !== undefined) ledgers.push(lastLedger);
+          const gaps = findEventGaps(ledgers, { limit: 100 });
+          if (gaps.length > 0) {
+            metrics.gapScans += 1;
+            for (const gap of gaps) options.onGap?.(gap);
+          }
+          for (const event of ordered) {
             if (stopped) break;
+            if (seenEventIds.has(event.cursor)) {
+              metrics.duplicates += 1;
+              continue;
+            }
+            // Cursor advances only after the handler successfully persists the event.
             await handler(event);
+            remember(event.cursor);
             cursor = event.cursor;
+            lastLedger = event.ledger;
+            metrics.delivered += 1;
           }
           // Advance across pages with no matching events, including filtered events.
           cursor = page.nextCursor;
+          options.onMetrics?.({ ...metrics });
         } catch (error) {
           if (!stopped) {
-            if (options.onError) options.onError(error);
-            else queueMicrotask(() => { throw error; });
+            if (options.onError) {
+              if (error instanceof EventCursorExpiredError) {
+                options.onError(error);
+                return;
+              }
+              metrics.retries += 1;
+              options.onError(error);
+            } else {
+              queueMicrotask(() => { throw error; });
+              return;
+            }
+          } else {
+            return;
           }
-          return;
         }
         if (!stopped) await new Promise<void>((resolve) => setTimeout(resolve, pollIntervalMs));
       }

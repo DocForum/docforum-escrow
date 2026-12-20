@@ -1,0 +1,1 @@
+Issue #1502: added `SessionLifetimePolicy` to the SDK with role-based absolute session lifetimes, refresh rejection beyond the lifetime, revocation on lifetime changes, and audit events that never include token material. Unit tests cover refresh near and beyond the lifetime.

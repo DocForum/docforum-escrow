@@ -13,9 +13,11 @@ import {
 import {
   KeypairSigner,
   RemoteSigner,
+  SignerScopeError,
   WALLET_USER_REJECTED,
   WalletNetworkMismatchError,
   WalletSigningUnsupportedError,
+  type SignerAuditEvent,
 } from "../src/signers/types.js";
 
 const TESTNET = "Test SDF Network ; September 2015";
@@ -215,5 +217,51 @@ describe("pluggable signers", () => {
       address: signer.publicKey(),
     })).resolves.toBe("signed-envelope");
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects wrong-environment signing requests and audit-logs the rejection", async () => {
+    const keypair = Keypair.random();
+    const audit: SignerAuditEvent[] = [];
+    const signer = new KeypairSigner(keypair, TESTNET, {
+      scope: { environment: "testnet", tenant: "deal-a" },
+      onAudit: (event) => audit.push(event),
+    });
+
+    await expect(signer.signTransaction("unsigned", {
+      networkPassphrase: TESTNET,
+      address: keypair.publicKey(),
+      environment: "mainnet",
+      tenant: "deal-a",
+    })).rejects.toBeInstanceOf(SignerScopeError);
+    expect(audit.at(-1)).toMatchObject({ outcome: "rejected", environment: "mainnet" });
+  });
+
+  it("rejects cross-tenant signing requests", async () => {
+    const keypair = Keypair.random();
+    const signer = new KeypairSigner(keypair, TESTNET, { scope: { environment: "testnet", tenant: "deal-a" } });
+
+    await expect(signer.signAuthEntry("entry", {
+      networkPassphrase: TESTNET,
+      address: keypair.publicKey(),
+      environment: "testnet",
+      tenant: "deal-b",
+    })).rejects.toMatchObject({ name: "SignerScopeError", scope: "tenant" });
+  });
+
+  it("signs and audits within the configured scope", async () => {
+    const keypair = Keypair.random();
+    const audit: SignerAuditEvent[] = [];
+    const signer = new KeypairSigner(keypair, TESTNET, {
+      scope: { environment: "testnet", tenant: "deal-a" },
+      onAudit: (event) => audit.push(event),
+    });
+
+    await expect(signer.signAuthEntry("entry", {
+      networkPassphrase: TESTNET,
+      address: keypair.publicKey(),
+      environment: "testnet",
+      tenant: "deal-a",
+    })).resolves.toEqual(expect.any(String));
+    expect(audit.at(-1)).toMatchObject({ outcome: "signed", tenant: "deal-a" });
   });
 });

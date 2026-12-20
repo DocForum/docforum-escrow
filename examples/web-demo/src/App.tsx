@@ -8,6 +8,10 @@ import {
 } from "@docforum/escrow-react";
 import { formatAmount, parseAmount, signerAddress } from "@docforum/escrow-sdk";
 import { connectWallet } from "./wallet.js";
+import { ProgressiveImage } from "./ProgressiveImage.js";
+import createEscrowShot from "../docs/create-escrow.png";
+import payeeReviewShot from "../docs/payee-review.png";
+import payerCancelShot from "../docs/payer-cancel.png";
 
 const configured = Boolean(import.meta.env.VITE_ESCROW_CONTRACT_ID);
 
@@ -280,6 +284,26 @@ export function App() {
           ? "Creates, reviews, accepts, cancels, releases and refunds a real escrow through the SDK and React hooks."
           : "Set VITE_ESCROW_CONTRACT_ID to a testnet deployment first."}
       </p>
+
+      <section aria-label="Web demo gallery">
+        <h2>Screenshots</h2>
+        <div style={{ display: "grid", gap: "1rem", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))" }}>
+          {[
+            { src: createEscrowShot, alt: "Create escrow form" },
+            { src: payeeReviewShot, alt: "Payee review panel" },
+            { src: payerCancelShot, alt: "Payer cancel action" },
+          ].map((shot, index) => (
+            <ProgressiveImage
+              key={shot.src}
+              src={shot.src}
+              alt={shot.alt}
+              width={760}
+              height={900}
+              priority={index === 0}
+            />
+          ))}
+        </div>
+      </section>
 
       <section>
         <h2>Wallet</h2>

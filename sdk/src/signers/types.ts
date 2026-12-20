@@ -12,9 +12,13 @@ export {
   KeypairSigner,
   RemoteSigner,
   SignerError,
+  SignerScopeError,
   type RemoteSignerOptions,
   type Signer,
+  type SignerAuditEvent,
   type SignerOptions,
+  type SignerScope,
+  type SignerScopeOptions,
 } from "./signer.js";
 
 /**

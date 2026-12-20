@@ -1,0 +1,1 @@
+Issue #1530: added a responsive, lazy-loading `ProgressiveImage` component to the web demo with reserved layout dimensions, required alt text, a fallback source, and an accessible retry state, and used it for the demo screenshot gallery.

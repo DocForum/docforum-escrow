@@ -109,6 +109,51 @@ export class EventCursorExpiredError extends Error {
   }
 }
 
+/** A ledger range with no events between two observed event ledgers. */
+export interface EventGap {
+  /** First ledger in the missing range (inclusive). */
+  fromLedger: number;
+  /** Last ledger in the missing range (inclusive). */
+  toLedger: number;
+}
+
+/** Delivery metrics reported to {@link SubscribeOptions.onMetrics}. */
+export interface EventDeliveryMetrics {
+  /** Events passed to the handler. */
+  delivered: number;
+  /** Repeated event IDs skipped without calling the handler. */
+  duplicates: number;
+  /** Bounded gap scans performed on event pages. */
+  gapScans: number;
+  /** Polling retries after a transient error. */
+  retries: number;
+}
+
+/**
+ * Finds missing ledger ranges between consecutive event ledgers, bounded by an
+ * optional inclusive `fromLedger`/`toLedger` window and at most `limit` gaps.
+ */
+export function findEventGaps(
+  ledgers: readonly number[],
+  options: { fromLedger?: number; toLedger?: number; limit?: number } = {},
+): EventGap[] {
+  const limit = options.limit ?? 100;
+  const sorted = [...new Set(ledgers)].sort((a, b) => a - b);
+  const gaps: EventGap[] = [];
+  for (let index = 1; index < sorted.length && gaps.length < limit; index += 1) {
+    const fromLedger = sorted[index - 1] + 1;
+    const toLedger = sorted[index] - 1;
+    if (fromLedger > toLedger) continue;
+    if (options.toLedger !== undefined && fromLedger > options.toLedger) continue;
+    if (options.fromLedger !== undefined && toLedger < options.fromLedger) continue;
+    gaps.push({
+      fromLedger: Math.max(fromLedger, options.fromLedger ?? fromLedger),
+      toLedger: Math.min(toLedger, options.toLedger ?? toLedger),
+    });
+  }
+  return gaps;
+}
+
 /** Tuning for {@link EscrowClient.subscribe}: where to resume, how often to poll, and how to filter and handle errors. */
 export interface SubscribeOptions {
   cursor?: string;
@@ -117,4 +162,10 @@ export interface SubscribeOptions {
   escrowId?: bigint;
   /** Called with any polling error; if omitted, the error is rethrown and polling stops. */
   onError?: (error: unknown) => void;
+  /** Bounded number of recent event IDs kept for idempotent delivery. Default 1024. */
+  maxRememberedEventIds?: number;
+  /** Called for each missing ledger range found by the bounded gap scan. */
+  onGap?: (gap: EventGap) => void;
+  /** Called with the latest delivery counters after each poll. */
+  onMetrics?: (metrics: EventDeliveryMetrics) => void;
 }
