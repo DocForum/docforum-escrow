@@ -620,8 +620,10 @@ describe("useSettlementCheck (issue #561)", () => {
   it("refetches when acceptance lands and exposes the new reason", async () => {
     const unaccepted = { ...escrow("Funded"), requiresAcceptance: true };
     const accepted = { ...unaccepted, acceptedAt: 1_700_000_000n };
+    let resolveAccepted!: (value: Escrow) => void;
+    const pendingAcceptance = new Promise<Escrow>((resolve) => { resolveAccepted = resolve; });
     const client = fakeClient({
-      getEscrow: vi.fn().mockResolvedValueOnce(unaccepted).mockResolvedValue(accepted),
+      getEscrow: vi.fn().mockResolvedValueOnce(unaccepted).mockReturnValue(pendingAcceptance),
       canRelease: vi
         .fn()
         .mockResolvedValueOnce({ ok: false, reasons: ["AcceptanceRequired"], reason: "AcceptanceRequired" })
@@ -633,8 +635,10 @@ describe("useSettlementCheck (issue #561)", () => {
     );
 
     await waitFor(() => expect(result.current.data?.reason).toBe("AcceptanceRequired"));
+    act(() => { resolveAccepted(accepted); });
     await waitFor(() => expect(result.current.data?.ok).toBe(true));
-    expect(client.canRelease).toHaveBeenCalledWith({ escrowId: 60n, caller: "GRELEASER" });
+    expect(client.canRelease).toHaveBeenLastCalledWith({ escrowId: 60n, caller: "GRELEASER" });
+    expect(client.canRelease).toHaveBeenCalledTimes(2);
   });
 
   it("stops polling once the escrow is terminal", async () => {
