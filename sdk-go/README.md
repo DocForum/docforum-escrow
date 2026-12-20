@@ -277,6 +277,12 @@ on an ordinary escrow and `ErrNotFunded` once the stream has settled.
 `GetVesting` keeps working on a settled stream, with a zero
 `ClaimableAmount`. A stream cannot be topped up (`ErrStreamTopUpUnsupported`).
 
+`Refund` on a stream pays the payee whatever has vested since their last
+withdrawal and returns the rest to the payer. Soroban simulates against the
+latest closed ledger, so a refund sent in the same ledger as a withdrawal
+simulates a zero payee payout and can fail once a later ledger has vested more;
+retry it after the next ledger closes.
+
 ## Pooled escrows
 
 A pooled escrow funds one agreement from many payers (`create_pooled_escrow`,

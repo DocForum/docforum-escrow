@@ -619,6 +619,13 @@ func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
 		t.Fatalf("withdrawn = %s, want %s", info.WithdrawnAmount, withdrawn)
 	}
 
+	// Let the ledger clock move past the second withdrawal first. A refund pays
+	// the payee whatever has vested since the last withdrawal, and Soroban
+	// simulates against the latest closed ledger: if that is still the ledger
+	// of the withdrawal, nothing new has vested, the simulation records no
+	// payee transfer, and the transaction then traps on its footprint once a
+	// later ledger has vested more.
+	time.Sleep(15 * time.Second)
 	if _, err := client.Refund(ctx, created.EscrowID); err != nil {
 		t.Fatalf("refund: %v", err)
 	}
