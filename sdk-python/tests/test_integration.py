@@ -1,8 +1,8 @@
-"""Live testnet integration tests. Kept out of default runs and CI.
+"""Integration tests against a deployed escrow contract.
 
-Same policy as the TypeScript SDK's ``sdk/tests/testnet-integration.test.ts``:
-it depends on testnet liveness and Friendbot's rate limits, so it never gates
-a PR. Run it with::
+Kept out of the default pytest run. CI runs them against a local quickstart
+(``.github/workflows/sdk-python.yml``); the testnet variant is run by hand.
+Run it with::
 
     cd sdk-python
     ESCROW_INTEGRATION=1 pytest -m integration -v
