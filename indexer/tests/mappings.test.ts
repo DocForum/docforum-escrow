@@ -276,3 +276,87 @@ describe("non-lifecycle events", () => {
     expect(store.escrows.get("17")).toMatchObject({ amount: 1_000n, updatedLedger: 100n });
   });
 });
+
+describe("settled and refund_deadline_extended (issue #593)", () => {
+  const mapEntry = (name: string, value: xdr.ScVal) =>
+    new xdr.ScMapEntry({ key: symbol(name), val: value });
+  const extensionPayload = (oldDeadline: bigint, newDeadline: bigint) =>
+    xdr.ScVal.scvMap([mapEntry("old_deadline", u64(oldDeadline)), mapEntry("new_deadline", u64(newDeadline))]);
+
+  it("applies settled: status Released plus the recorded payee/payer split", async () => {
+    seedEscrow(20n, { amount: 1_000n });
+
+    await handleEscrowEvent(partial("settled", 20n, [i128(600n), i128(400n)], 104));
+
+    expect(store.escrows.get("20")).toMatchObject({
+      status: "Released",
+      amount: 1_000n,
+      payeeAmount: 600n,
+      payerAmount: 400n,
+      updatedLedger: 104n,
+    });
+    expect(store.events.at(-1)).toMatchObject({
+      action: "settled",
+      escrowId: 20n,
+      ledger: 104n,
+      payeeAmount: 600n,
+      payerAmount: 400n,
+    });
+  });
+
+  it("applies refund_deadline_extended's new_deadline to refundAfter", async () => {
+    seedEscrow(21n, { refundAfter: 1_700_000_000n });
+
+    await handleEscrowEvent(
+      event(["refund_deadline_extended", 21n], extensionPayload(1_700_000_000n, 1_700_086_400n), 105),
+    );
+
+    expect(store.escrows.get("21")).toMatchObject({
+      refundAfter: 1_700_086_400n,
+      updatedLedger: 105n,
+    });
+    expect(store.events.at(-1)).toMatchObject({ action: "refund_deadline_extended", escrowId: 21n });
+  });
+
+  it("a replayed older settled event is recorded but cannot reopen or overwrite state", async () => {
+    seedEscrow(22n, { status: "Released", payeeAmount: 600n, payerAmount: 400n, updatedLedger: 200n });
+
+    await handleEscrowEvent(partial("settled", 22n, [i128(111n), i128(222n)], 150));
+
+    expect(store.escrows.get("22")).toMatchObject({
+      status: "Released",
+      payeeAmount: 600n,
+      payerAmount: 400n,
+      updatedLedger: 200n,
+    });
+    expect(store.events.at(-1)).toMatchObject({ action: "settled", ledger: 150n });
+  });
+
+  it("ignores malformed settled and extension payloads without touching the record", async () => {
+    seedEscrow(23n, { refundAfter: 1_700_000_000n });
+
+    await handleEscrowEvent(partial("settled", 23n, [i128(500n)], 106));
+    await handleEscrowEvent(
+      event(["refund_deadline_extended", 23n], xdr.ScVal.scvMap([mapEntry("old_deadline", u64(1_700_000_000n))]), 107),
+    );
+    await handleEscrowEvent(event(["refund_deadline_extended", 23n], vec([symbol("not_a_map")]), 108));
+
+    expect(store.escrows.get("23")).toMatchObject({
+      status: "Funded",
+      refundAfter: 1_700_000_000n,
+      updatedLedger: 100n,
+    });
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("skips settled and extension events for escrows created before the start ledger", async () => {
+    await expect(
+      handleEscrowEvent(partial("settled", 98n, [i128(1n), i128(2n)])),
+    ).resolves.toBeUndefined();
+    await expect(
+      handleEscrowEvent(event(["refund_deadline_extended", 98n], extensionPayload(1n, 2n))),
+    ).resolves.toBeUndefined();
+    expect(store.escrows.size).toBe(0);
+    expect(store.events).toHaveLength(0);
+  });
+});

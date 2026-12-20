@@ -14,6 +14,8 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
+  payeeAmount: BigInt
+  payerAmount: BigInt
   status: String!
   updatedLedger: BigInt!
 }
@@ -24,4 +26,6 @@ type EscrowEvent @entity {
   action: String!
   transactionHash: String!
   ledger: BigInt!
+  payeeAmount: BigInt
+  payerAmount: BigInt
 }
