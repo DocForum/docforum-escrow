@@ -18,12 +18,14 @@ import {
   useEscrowEvents,
   useEscrowTimeline,
   usePooledEscrow,
+  useVesting,
   type ContributionRecord,
   type Escrow,
   type EscrowClientLike,
   type EscrowEvent,
   type EscrowStatus,
   type PooledEscrow,
+  type VestingInfo,
 } from "../src/index.js";
 
 const payer = "GPAYER";
@@ -54,6 +56,17 @@ function contribution(amount = 400_000n, refunded = false): ContributionRecord {
   return { amount, refunded };
 }
 
+function vesting(overrides: Partial<VestingInfo> = {}): VestingInfo {
+  return {
+    schedule: { start: 1_000n, end: 2_000n },
+    totalAmount: 1_000_000n,
+    vestedAmount: 250_000n,
+    withdrawnAmount: 0n,
+    claimableAmount: 250_000n,
+    ...overrides,
+  };
+}
+
 function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> = {}) {
   return {
     getEscrow: vi.fn(async () => escrow()),
@@ -71,6 +84,8 @@ function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> 
     claimRefund: vi.fn(async () => ({ txHash: "claim-hash" })),
     getPooled: vi.fn(async () => pooledConfig()),
     getContribution: vi.fn(async () => contribution()),
+    getVesting: vi.fn(async () => vesting()),
+    withdraw: vi.fn(async () => ({ amount: 250_000n, txHash: "withdraw-hash" })),
     subscribe: vi.fn(() => () => {}),
     ...overrides,
   } as unknown as EscrowClientLike & Record<string, ReturnType<typeof vi.fn>>;
@@ -682,5 +697,141 @@ describe("cache keys", () => {
       "9",
       "contribution",
     ]);
+    expect(escrowKeys.vesting("contract", 9n)).toEqual([
+      "docforum-escrow",
+      "escrow",
+      "contract",
+      "9",
+      "vesting",
+    ]);
+  });
+});
+
+describe("useVesting and withdraw", () => {
+  it("polls while Funded and claimable is below remaining total, then stops once fully vested", async () => {
+    const snapshots: VestingInfo[] = [
+      vesting({ vestedAmount: 250_000n, withdrawnAmount: 0n, claimableAmount: 250_000n }),
+      vesting({ vestedAmount: 600_000n, withdrawnAmount: 0n, claimableAmount: 600_000n }),
+      vesting({ vestedAmount: 1_000_000n, withdrawnAmount: 0n, claimableAmount: 1_000_000n }),
+    ];
+    const observed: bigint[] = [];
+    let reads = 0;
+    const client = fakeClient({
+      getEscrow: vi.fn(async () => escrow("Funded")),
+      getVesting: vi.fn(async () => {
+        const next = snapshots[Math.min(reads++, snapshots.length - 1)];
+        observed.push(next.claimableAmount);
+        return next;
+      }),
+    });
+
+    const { result } = renderHook(() => useVesting(7n, { pollIntervalMs: 25 }), {
+      wrapper: wrapperFor(client),
+    });
+
+    await waitFor(() => expect(result.current.data?.claimableAmount).toBe(1_000_000n));
+    expect(observed).toEqual([250_000n, 600_000n, 1_000_000n]);
+
+    const callsAfterFullyVested = client.getVesting.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(client.getVesting.mock.calls.length).toBe(callsAfterFullyVested);
+  });
+
+  it("stops polling when the stream settles", async () => {
+    const client = fakeClient({
+      getEscrow: vi.fn(async () => escrow("Refunded")),
+      getVesting: vi.fn(async () =>
+        vesting({ vestedAmount: 250_000n, withdrawnAmount: 0n, claimableAmount: 250_000n }),
+      ),
+    });
+
+    const { result } = renderHook(() => useVesting(8n, { pollIntervalMs: 25 }), {
+      wrapper: wrapperFor(client),
+    });
+
+    await waitFor(() => expect(result.current.data?.claimableAmount).toBe(250_000n));
+    const callsAfterSettle = client.getVesting.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(client.getVesting.mock.calls.length).toBe(callsAfterSettle);
+  });
+
+  it("withdraw invalidates both the vesting and escrow queries on success", async () => {
+    const queryClient = makeQueryClient();
+    let withdrawn = 0n;
+    const client = fakeClient({
+      getEscrow: vi.fn(async () => escrow("Funded")),
+      getVesting: vi.fn(async () =>
+        vesting({
+          vestedAmount: 500_000n,
+          withdrawnAmount: withdrawn,
+          claimableAmount: 500_000n - withdrawn,
+        }),
+      ),
+      withdraw: vi.fn(async () => {
+        withdrawn = 500_000n;
+        return { amount: 500_000n, txHash: "withdraw-tx" };
+      }),
+    });
+    const wrapper = wrapperFor(client, queryClient, 0);
+    const signer = { publicKey: () => payee } as unknown as Parameters<typeof useEscrowActions>[0];
+
+    const escrowHook = renderHook(() => useEscrow(11n, { pollIntervalMs: 0 }), { wrapper });
+    const vestingHook = renderHook(() => useVesting(11n, { pollIntervalMs: 0 }), { wrapper });
+    const actionsHook = renderHook(() => useEscrowActions(signer), { wrapper });
+
+    await waitFor(() => expect(escrowHook.result.current.data?.status).toBe("Funded"));
+    await waitFor(() => expect(vestingHook.result.current.data?.claimableAmount).toBe(500_000n));
+
+    const escrowCallsBefore = client.getEscrow.mock.calls.length;
+    const vestingCallsBefore = client.getVesting.mock.calls.length;
+
+    let outcome: Awaited<ReturnType<typeof actionsHook.result.current.withdraw>> | undefined;
+    await act(async () => {
+      outcome = await actionsHook.result.current.withdraw(11n);
+    });
+
+    expect(outcome).toEqual({
+      status: "success",
+      data: { amount: 500_000n, txHash: "withdraw-tx" },
+    });
+    expect(client.withdraw).toHaveBeenCalledWith({ escrowId: 11n, payee: signer });
+
+    await waitFor(() => expect(vestingHook.result.current.data?.claimableAmount).toBe(0n));
+    expect(vestingHook.result.current.data?.withdrawnAmount).toBe(500_000n);
+    expect(client.getEscrow.mock.calls.length).toBeGreaterThan(escrowCallsBefore);
+    expect(client.getVesting.mock.calls.length).toBeGreaterThan(vestingCallsBefore);
+  });
+
+  it("reports NothingToWithdraw as a precondition result", async () => {
+    const nothingToWithdraw = Object.assign(new Error("Escrow contract rejected the call: NothingToWithdraw"), {
+      name: "ContractError",
+      code: 50,
+      contractError: "NothingToWithdraw",
+    });
+    const client = fakeClient({
+      withdraw: vi.fn(async () => {
+        throw nothingToWithdraw;
+      }),
+    });
+    const signer = { publicKey: () => payee } as unknown as Parameters<typeof useEscrowActions>[0];
+
+    const { result } = renderHook(() => useEscrowActions(signer), {
+      wrapper: wrapperFor(client),
+    });
+
+    let outcome: Awaited<ReturnType<typeof result.current.withdraw>> | undefined;
+    await act(async () => {
+      outcome = await result.current.withdraw(12n);
+    });
+
+    expect(outcome).toEqual({
+      status: "precondition",
+      error: {
+        name: "EscrowPreconditionError",
+        code: "NothingToWithdraw",
+        method: "withdraw",
+        message: "Escrow contract rejected the call: NothingToWithdraw",
+      },
+    });
   });
 });

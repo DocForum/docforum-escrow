@@ -91,6 +91,26 @@ export function preconditionFailure(
 }
 
 /**
+ * True when a `withdraw` call failed because there is nothing claimable yet
+ * (contract error #50 / `NothingToWithdraw`). Detected structurally so no
+ * runtime SDK import is needed.
+ */
+export function isNothingToWithdrawError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as {
+    name?: unknown;
+    code?: unknown;
+    contractError?: unknown;
+  };
+  return (
+    candidate.contractError === "NothingToWithdraw" ||
+    candidate.code === "NothingToWithdraw" ||
+    candidate.code === 50 ||
+    candidate.name === "NothingToWithdrawError"
+  );
+}
+
+/**
  * True for the SDK's `EventCursorExpiredError`: the requested cursor is older
  * than the RPC server's retention window. `useEscrowEvents` surfaces it as
  * state so an expired persisted cursor never crashes the component tree.

@@ -15,6 +15,9 @@ import type {
   PooledEscrow,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
 } from "@docforum/escrow-sdk";
 
 export type { Escrow, EscrowSigner, EscrowStatus };
@@ -28,6 +31,9 @@ export type {
   PooledEscrow,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
 };
 
 /**
@@ -54,12 +60,20 @@ export type EscrowClientLike = Pick<
   | "claimRefund"
   | "getPooled"
   | "getContribution"
+  | "getVesting"
+  | "withdraw"
 > & {
   subscribe?: EscrowClient["subscribe"];
 };
 
 /** A single escrow's settlement transaction hash. */
 export interface TxResult {
+  txHash: string;
+}
+
+/** Result of withdrawing vested funds from a streamed escrow. */
+export interface WithdrawResult {
+  amount: bigint;
   txHash: string;
 }
 
@@ -76,8 +90,8 @@ export interface CreateResult {
  */
 export interface EscrowPreconditionErrorInfo {
   readonly name: "EscrowPreconditionError";
-  /** Which rule refused the call, e.g. `AlreadyAccepted` or `NotFunded`. */
-  readonly code: EscrowPreconditionCode;
+  /** Which rule refused the call, e.g. `AlreadyAccepted`, `NotFunded` or `NothingToWithdraw`. */
+  readonly code: EscrowPreconditionCode | "NothingToWithdraw";
   /** The contract function the call would have invoked. */
   readonly method: string;
   readonly message: string;

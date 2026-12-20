@@ -34,6 +34,7 @@ export {
   type EscrowEventsState,
   type UseEscrowEventsOptions,
 } from "./useEscrowEvents.js";
+export { useVesting, type UseVestingOptions } from "./useVesting.js";
 export { escrowKeys } from "./queryKeys.js";
 export {
   asError,
@@ -60,4 +61,8 @@ export type {
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
   TxResult,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
+  WithdrawResult,
 } from "./types.js";

@@ -67,6 +67,7 @@ const {
   topUp,
   contribute,
   claimRefund,
+  withdraw,
   isPending,
   error,
 } = useEscrowActions(signer);
@@ -87,11 +88,14 @@ if (result.status === "precondition") {
   **payer**; `topUp(escrowId, amount)` adds funds as the original payer.
   `contribute(escrowId, amount)` funds a pooled escrow as the payer and
   `claimRefund(escrowId)` pulls the signer's own contribution back from a
-  failed pool.
+  failed pool. `withdraw(escrowId)` withdraws vested funds from a streamed
+  escrow as the **payee** and reports `NothingToWithdraw` as a
+  `{ status: "precondition" }` result.
 - `releaseWithApprovals` / `refundWithApprovals` default to `[signer]`.
 - A successful call invalidates the matching query (`useEscrow`'s detail
-  entry, plus both `usePooledEscrow` and `useContribution` for the pooled
-  actions), so status, phase and timeline update without extra wiring.
+  entry, plus `usePooledEscrow`, `useContribution` and `useVesting` because
+  they share the `detail` key prefix), so status, phase, vesting and timeline
+  update without extra wiring.
 - A wallet rejection resolves as `{ status: "rejected" }`. A client-side
   `EscrowPreconditionError` resolves as
   `{ status: "precondition", error: { name, code, method, message } }`, so a
@@ -133,6 +137,30 @@ default). `pollIntervalMs={0}` disables polling.
 or `undefined` when the address never contributed. It is held while the
 address is empty, does not poll, and is invalidated by `contribute` /
 `claimRefund`.
+
+## `useVesting(id)`
+
+Reads on-chain vesting state (`getVesting`) for a streamed escrow and polls at
+the provider interval while the stream is `Funded` and `claimableAmount` is
+below the remaining unwithdrawn total (`totalAmount - withdrawnAmount`).
+
+```tsx
+const { data: vesting, isPending } = useVesting(escrowId);
+const { withdraw } = useEscrowActions(payeeSigner);
+
+const result = await withdraw(escrowId);
+if (result.status === "precondition" && result.error.code === "NothingToWithdraw") {
+  // Nothing vested since the last withdrawal.
+}
+```
+
+- Claimable grows with **ledger time**, not wall-clock, so the hook polls the
+  contract rather than computing vesting client-side.
+- Polling stops automatically once `claimableAmount >= totalAmount - withdrawnAmount`
+  or the escrow settles (`Released`, `Refunded`, `Cancelled`). Pass
+  `pollIntervalMs={0}` to disable polling.
+- Requires `@docforum/escrow-sdk` `>=0.9.0` (where `getVesting` and `withdraw`
+  were added).
 
 ## `useEscrowEvents({ escrowId?, types?, cursor? })`
 

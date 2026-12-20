@@ -13,6 +13,7 @@
  * - `pooled`        — `usePooledEscrow` (escrow + funding config)
  * - `contribution`  — `useContribution` for one contributor
  * - `contributions` — every contributor record of one escrow
+ * - `vesting`       — `useVesting` (streamed escrow vesting state)
  */
 export const escrowKeys = {
   all: (clientKey: string) => ["docforum-escrow", "escrow", clientKey] as const,
@@ -24,4 +25,6 @@ export const escrowKeys = {
     ["docforum-escrow", "escrow", clientKey, escrowId.toString(), "contribution", contributor] as const,
   contributions: (clientKey: string, escrowId: bigint) =>
     ["docforum-escrow", "escrow", clientKey, escrowId.toString(), "contribution"] as const,
+  vesting: (clientKey: string, escrowId: bigint) =>
+    ["docforum-escrow", "escrow", clientKey, escrowId.toString(), "vesting"] as const,
 } as const;
