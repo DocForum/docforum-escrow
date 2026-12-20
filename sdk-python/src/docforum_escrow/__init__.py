@@ -14,24 +14,28 @@ from .contract_version import SUPPORTED_CONTRACT_VERSION_MAX, SUPPORTED_CONTRACT
 from .errors import *  # noqa: F403 - the error classes are part of the public API
 from .errors import __all__ as _errors_all
 from .types import (
+    Contribution,
     CreateEscrowResult,
     Escrow,
     EscrowStatus,
     PayeeShare,
+    PooledData,
     SolvencyReport,
     TxResult,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "EscrowClient",
     "TESTNET_RPC_URL",
     "TESTNET_PASSPHRASE",
+    "Contribution",
     "CreateEscrowResult",
     "Escrow",
     "EscrowStatus",
     "PayeeShare",
+    "PooledData",
     "SolvencyReport",
     "SUPPORTED_CONTRACT_VERSION_MIN",
     "SUPPORTED_CONTRACT_VERSION_MAX",

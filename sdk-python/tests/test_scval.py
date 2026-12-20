@@ -142,3 +142,47 @@ def test_decode_escrow_missing_required_field() -> None:
     value = scval.to_map({scval.to_symbol(k): v for k, v in built["fields"].items()})
     with pytest.raises(ValueError, match="amount"):
         sv.decode_escrow(value)
+
+
+def test_decode_pooled() -> None:
+    value = scval.to_map(
+        {
+            scval.to_symbol("funding_target"): scval.to_int128(2**70),
+            scval.to_symbol("funding_deadline"): scval.to_uint64(1_900_000_000),
+            scval.to_symbol("release_deadline"): scval.to_uint64(1_900_086_400),
+        }
+    )
+    pooled = sv.decode_pooled(value)
+    assert pooled.funding_target == 2**70
+    assert pooled.funding_deadline == 1_900_000_000
+    assert pooled.release_deadline == 1_900_086_400
+
+
+def test_decode_pooled_without_release_deadline() -> None:
+    value = scval.to_map(
+        {
+            scval.to_symbol("funding_target"): scval.to_int128(10),
+            scval.to_symbol("funding_deadline"): scval.to_uint64(20),
+            scval.to_symbol("release_deadline"): scval.to_void(),
+        }
+    )
+    assert sv.decode_pooled(value).release_deadline is None
+
+
+def test_decode_pooled_rejects_missing_field() -> None:
+    value = scval.to_map({scval.to_symbol("funding_target"): scval.to_int128(10)})
+    with pytest.raises(ValueError, match="funding_deadline"):
+        sv.decode_pooled(value)
+
+
+def test_decode_contribution() -> None:
+    assert sv.decode_contribution(scval.to_void()) is None
+    value = scval.to_map(
+        {
+            scval.to_symbol("amount"): scval.to_int128(400),
+            scval.to_symbol("refunded"): scval.to_bool(True),
+        }
+    )
+    from docforum_escrow.types import Contribution
+
+    assert sv.decode_contribution(value) == Contribution(amount=400, refunded=True)

@@ -1,10 +1,12 @@
 """A thin, synchronous Python client for the ``docforum-escrow`` contract.
 
 It mirrors the TypeScript SDK's core surface (``createEscrow``,
-``getStatus``, ``getEscrow``, ``release``, ``refund``) plus the single-party
+``getStatus``, ``getEscrow``, ``release``, ``refund``), the single-party
 amendments (``createEscrowWithAcceptance``, ``accept``, ``cancel``,
-``topUp``, ``transferPayee``) on top of the Stellar Python SDK's Soroban RPC
-client. Every state-changing call runs the full
+``topUp``, ``transferPayee``) and pooled escrows (``createPooledEscrow``,
+``createPooledQuorumEscrow``, ``contribute``, ``claimRefund``,
+``closeFailedRound``, ``getPooled``, ``getContribution``) on top of the
+Stellar Python SDK's Soroban RPC client. Every state-changing call runs the full
 Soroban flow explicitly:
 
 1. load the signer's account for its sequence number;
@@ -71,7 +73,15 @@ from .errors import (
     contract_error,
     to_escrow_error,
 )
-from .types import CreateEscrowResult, Escrow, EscrowStatus, SolvencyReport, TxResult
+from .types import (
+    Contribution,
+    CreateEscrowResult,
+    Escrow,
+    EscrowStatus,
+    PooledData,
+    SolvencyReport,
+    TxResult,
+)
 
 __all__ = ["EscrowClient", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
 
@@ -317,6 +327,145 @@ class EscrowClient:
             ledger=response.ledger,
         )
 
+    def create_pooled_escrow(
+        self,
+        *,
+        payee: str,
+        token: str,
+        funding_target: int,
+        condition_ref: str,
+        funding_deadline: int,
+        releaser: str | None = None,
+        creator: str | None = None,
+        release_deadline: int | None = None,
+    ) -> CreateEscrowResult:
+        """Open a pooled funding round (contract ``create_pooled_escrow``).
+
+        Creation moves no tokens: contributors call :meth:`contribute` before
+        ``funding_deadline`` until ``funding_target`` is reached. ``creator``
+        defaults to the signer and, if given, must be the signer. ``releaser``
+        defaults to the signer. ``funding_target`` must be positive and
+        ``funding_deadline`` a positive unix timestamp in seconds. When
+        ``release_deadline`` is set it must be strictly after
+        ``funding_deadline`` and the call routes to
+        ``create_pooled_release_deadline``.
+        """
+        creator = self._actor("creator", creator)
+        releaser = self._require_signer().public_key if releaser is None else releaser
+        target = sv.positive_i128("funding_target", funding_target)
+        deadline = sv.u64("funding_deadline", funding_deadline)
+        if funding_deadline <= 0:
+            raise InvalidArgumentError(
+                "funding_deadline must be a positive unix timestamp in seconds"
+            )
+        args = [
+            sv.address("creator", creator),
+            sv.address("payee", payee),
+            sv.address("token", token),
+            target,
+            sv.condition_ref(condition_ref),
+            sv.address("releaser", releaser),
+            deadline,
+        ]
+        if release_deadline is None:
+            function = "create_pooled_escrow"
+        else:
+            release_value = sv.option(
+                release_deadline, lambda value: sv.u64("release_deadline", value)
+            )
+            if release_deadline <= funding_deadline:
+                raise InvalidArgumentError(
+                    "release_deadline must be strictly after funding_deadline"
+                )
+            args.append(release_value)
+            function = "create_pooled_release_deadline"
+        response, value = self._invoke(function, args)
+        return CreateEscrowResult(
+            escrow_id=sv.decode_u64(value),
+            tx_hash=response.transaction_hash or "",
+            ledger=response.ledger,
+        )
+
+    def create_pooled_quorum_escrow(
+        self,
+        *,
+        payee: str,
+        token: str,
+        funding_target: int,
+        condition_ref: str,
+        releasers: Sequence[str],
+        threshold: int,
+        funding_deadline: int,
+        creator: str | None = None,
+    ) -> CreateEscrowResult:
+        """Open a pooled round whose release needs an M-of-N releaser quorum.
+
+        Same funding rules as :meth:`create_pooled_escrow`; ``releasers`` and
+        ``threshold`` mirror the contract's ``check_releaser_set``. A fully
+        funded round settles through :meth:`release_with_approvals`, and failed
+        rounds still refund each contributor with :meth:`claim_refund`.
+        """
+        creator = self._actor("creator", creator)
+        checked, threshold = self._releaser_set(releasers, threshold)
+        target = sv.positive_i128("funding_target", funding_target)
+        deadline = sv.u64("funding_deadline", funding_deadline)
+        if funding_deadline <= 0:
+            raise InvalidArgumentError(
+                "funding_deadline must be a positive unix timestamp in seconds"
+            )
+        args = [
+            sv.address("creator", creator),
+            sv.address("payee", payee),
+            sv.address("token", token),
+            target,
+            sv.condition_ref(condition_ref),
+            sv.address_vec("releasers", checked),
+            sv.u32("threshold", threshold),
+            deadline,
+        ]
+        response, value = self._invoke("create_pooled_quorum_escrow", args)
+        return CreateEscrowResult(
+            escrow_id=sv.decode_u64(value),
+            tx_hash=response.transaction_hash or "",
+            ledger=response.ledger,
+        )
+
+    def contribute(self, escrow_id: int, amount: int, *, payer: str | None = None) -> TxResult:
+        """Add ``amount`` to a pooled escrow. The signer is the contributor.
+
+        Accepted only before the funding deadline and while the pooled total
+        stays at or under the target; repeated contributions accumulate.
+        """
+        payer = self._actor("payer", payer)
+        return self._transact(
+            "contribute",
+            [
+                sv.u64("escrow_id", escrow_id),
+                sv.address("payer", payer),
+                sv.positive_i128("amount", amount),
+            ],
+        )
+
+    def claim_refund(self, escrow_id: int, *, contributor: str | None = None) -> TxResult:
+        """Pull the signer's own contribution back from a failed pooled round.
+
+        Available once the funding deadline passed below the target (or after
+        the optional release deadline), once per contributor.
+        """
+        contributor = self._actor("contributor", contributor)
+        return self._transact(
+            "claim_refund",
+            [sv.u64("escrow_id", escrow_id), sv.address("contributor", contributor)],
+        )
+
+    def close_failed_round(self, escrow_id: int) -> TxResult:
+        """Close an empty failed pooled round as ``Refunded``.
+
+        Permissionless; the configured signer only pays the fee. A round that
+        has contributions closes on its last :meth:`claim_refund` instead.
+        """
+        return self._transact("close_failed_round", [sv.u64("escrow_id", escrow_id)])
+
     def accept(self, escrow_id: int, *, payee: str | None = None) -> TxResult:
         """Record the payee's acceptance. The signer must be the escrow's payee.
 
@@ -419,6 +568,19 @@ class EscrowClient:
     def get_escrow(self, escrow_id: int) -> Escrow:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
+
+    def get_pooled(self, escrow_id: int) -> PooledData:
+        """A pooled escrow's immutable funding config. Raises ``NotPooled`` otherwise."""
+        return sv.decode_pooled(self._read("get_pooled", [sv.u64("escrow_id", escrow_id)]))
+
+    def get_contribution(self, escrow_id: int, contributor: str) -> Contribution | None:
+        """One contributor's record, or ``None`` when the address never contributed."""
+        return sv.decode_contribution(
+            self._read(
+                "get_contribution",
+                [sv.u64("escrow_id", escrow_id), sv.address("contributor", contributor)],
+            )
+        )
 
     def version(self) -> str:
         """The contract's semantic version, e.g. ``"3.1.0"``.

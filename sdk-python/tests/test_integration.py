@@ -224,3 +224,63 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_escrow(escrow_id).payee == new_payee.public_key
     client.release(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+# ── pooled escrows (issue #563) ──
+
+
+def test_pooled_successful_round(client: EscrowClient, payer: Keypair, payee: Keypair) -> None:
+    deadline = int(time.time()) + 3_600
+    created = client.create_pooled_escrow(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        funding_target=AMOUNT,
+        condition_ref="sdk-python-it-pooled-ok",
+        funding_deadline=deadline,
+        release_deadline=deadline + 3_600,
+    )
+    escrow_id = created.escrow_id
+
+    pooled = client.get_pooled(escrow_id)
+    assert pooled.funding_target == AMOUNT
+    assert pooled.funding_deadline == deadline
+    assert pooled.release_deadline == deadline + 3_600
+    assert client.get_contribution(escrow_id, payer.public_key) is None
+
+    client.contribute(escrow_id, AMOUNT)
+    record = client.get_contribution(escrow_id, payer.public_key)
+    assert record is not None
+    assert record.amount == AMOUNT
+    assert record.refunded is False
+    assert client.get_escrow(escrow_id).amount == AMOUNT
+
+    client.release(escrow_id)
+    assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+def test_pooled_failed_round(client: EscrowClient, payer: Keypair, payee: Keypair) -> None:
+    # A short funding window: the round fails once ledger time passes it.
+    deadline = int(time.time()) + 8
+    escrow_id = client.create_pooled_escrow(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        funding_target=AMOUNT * 2,
+        condition_ref="sdk-python-it-pooled-fail",
+        funding_deadline=deadline,
+    ).escrow_id
+    client.contribute(escrow_id, AMOUNT)
+    assert client.get_contribution(escrow_id, payer.public_key).amount == AMOUNT  # type: ignore[union-attr]
+
+    # Wait until the contract's ledger clock is past the funding deadline.
+    while time.time() <= deadline + 6:
+        time.sleep(1)
+
+    with pytest.raises(escrow.FundingIncompleteError):
+        client.release(escrow_id)
+    client.claim_refund(escrow_id)
+    record = client.get_contribution(escrow_id, payer.public_key)
+    assert record is not None
+    assert record.refunded is True
+    assert client.get_status(escrow_id) is EscrowStatus.REFUNDED
+    with pytest.raises(escrow.AlreadyRefundedError):
+        client.claim_refund(escrow_id)
