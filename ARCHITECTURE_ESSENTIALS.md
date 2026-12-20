@@ -71,9 +71,9 @@ still enforces those roles on-chain.
 ## Events
 
 The contract emits lifecycle events on every successful `create_escrow*`,
-`release*`, and `refund*` call (issue #9, addresses threat-model T7).
-Error paths emit nothing — an event is a signal that a state change
-actually committed.
+`release*` and `refund*` call (issue #9, addresses threat-model T7), but not
+on `settle`, which publishes only its own `settled` event (below). Error
+paths emit nothing — an event is a signal that a state change actually committed.
 
 Lifecycle events share the same full-state snapshot shape used by the
 indexer:
@@ -100,8 +100,8 @@ Other emitted events (not lifecycle):
 - `pay_xfer` — topic `("pay_xfer", escrow_id)`, payload `(old_payee, new_payee)`
 - `contrib`  — topic `("contrib", escrow_id)`,  payload `(payer, amount, funded)`
 - `claimed`  — topic `("claimed", escrow_id)`,  payload `(contributor, refund_amount)`
-- `PayeeRefunded` — topic `("PayeeRefunded", escrow_id, payer, payee)`, payload `(amount)`
-- `Paused`/`Unpaused` — topic `("Paused", admin)` / `("Unpaused", admin)`, payload `()`
+- `PayeeRefunded` — topic `("payee_refunded", escrow_id, payer, payee)`, payload `{ amount }`
+- `Paused`/`Unpaused` — topic `("paused", admin)` / `("unpaused", admin)`, payload `{}`
 
 No new contract-level role came in with the M-of-N work: `releasers` is
 escrow data chosen by the payer at creation and immutable afterwards. There is
@@ -124,9 +124,6 @@ custodian's signature, are not idempotent (`AlreadyPaused`/`NotPaused`),
 and emit `Paused`/`Unpaused` events. There is no timelock on either
 direction and no unpause backdoor. Any future deposit path **must** apply
 the same check in the same PR.
-escrow data chosen by the payer at creation and immutable afterwards. There is still no admin, no owner and no upgrade path — OpenZeppelin's
-pausable/upgradeable/access modules were evaluated and rejected in
-`docs/adr/0006` precisely because they would add one.
 
 Pooled escrows (Phase E5, issue #113, `docs/adr/0011`) are additive: they
 live behind `create_pooled_escrow` and two appended storage keys
