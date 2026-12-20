@@ -210,16 +210,31 @@ The release workflow (`.github/workflows/release-sdk.yml`) then
    long-lived token in secrets), and
 4. attaches the `npm pack` tarball to the GitHub Release for existing consumers.
 
-Version bumps and changelogs are managed with [changesets](https://github.com/changesets/changesets). Add a changeset file
-with every SDK change:
+Version bumps and changelogs are managed with [changesets](https://github.com/changesets/changesets). The config lives at
+`.changeset/config.json` and the CLI (`@changesets/cli`) is pinned in the
+root `package.json`; run all changeset commands from the repository root.
+Add a changeset file with every SDK change:
 
 ```bash
 npx changeset add
 ```
 
-Commit the generated `.changeset/*.md` file with your PR. Release managers
-run `npx changeset version` to bump `sdk/package.json` and update
-`sdk/CHANGELOG.md`, then tag the resulting commit.
+Commit the generated `.changeset/*.md` file with your PR. To confirm your
+changesets parse (CI runs the same check):
+
+```bash
+npx changeset status
+```
+
+Release managers run, from the repository root:
+
+```bash
+npx changeset version
+```
+
+This bumps `sdk/package.json` and rewrites `sdk/CHANGELOG.md` from the
+pending `.changeset/*.md` files. Review the diff, then commit and tag the
+resulting commit.
 
 ### One-time human setup (npm org)
 

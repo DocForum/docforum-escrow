@@ -1,0 +1,8 @@
+{
+  "name": "docforum-escrow",
+  "private": true,
+  "workspaces": ["sdk"],
+  "devDependencies": {
+    "@changesets/cli": "3.2.0"
+  }
+}
