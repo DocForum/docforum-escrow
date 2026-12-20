@@ -566,6 +566,10 @@ jobs:
       - name: Verify CJS, ESM, and browser package entrypoints
         run: npm run smoke
 
+      - name: Check browser bundle-size budget
+        if: matrix.node-version == 24
+        run: npm run check:bundle-budget
+
       # The offline project includes every non-network SDK test automatically.
       # Never run the live project in PR CI (see the note at the end of this file).
       - run: npm run test:offline
