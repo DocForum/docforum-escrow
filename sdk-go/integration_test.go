@@ -548,3 +548,84 @@ func TestIntegrationUnknownEscrowIsNotFound(t *testing.T) {
 		t.Fatalf("errors.As did not expose contract code 1: %v", err)
 	}
 }
+
+func TestIntegrationExtendRefundAfterAndRotateReleaser(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	payer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherReleaser := contributorSigner(t)
+	payee := keypair.MustRandom().Address()
+
+	initialDeadline := uint64(time.Now().Unix()) + 3_600
+	created, err := client.CreateEscrow(ctx, escrow.CreateEscrowParams{
+		Payer:        payer.Address(),
+		Payee:        payee,
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       big.NewInt(10_000_000),
+		ConditionRef: fmt.Sprintf("go-sdk-amend-%d", time.Now().UnixNano()),
+		Releaser:     payer.Address(),
+		RefundAfter:  &initialDeadline,
+	})
+	if err != nil {
+		t.Fatalf("create escrow: %v", err)
+	}
+
+	// Same address in both roles (payer == releaser) needs one signature (#287).
+	extendedOnce := initialDeadline + 600
+	if _, err := client.ExtendRefundAfter(ctx, created.EscrowID, extendedOnce, payer, payer); err != nil {
+		t.Fatalf("extend_refund_after (same address): %v", err)
+	}
+	stored, err := client.GetEscrow(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get escrow after first extend: %v", err)
+	}
+	if stored.RefundAfter == nil || *stored.RefundAfter != extendedOnce {
+		t.Fatalf("refund_after = %v, want %d", stored.RefundAfter, extendedOnce)
+	}
+	if _, err := client.ExtendRefundAfter(ctx, created.EscrowID, extendedOnce, payer, payer); !errors.Is(err, escrow.ErrInvalidRefundExtension) {
+		t.Fatalf("non-later deadline = %v, want ErrInvalidRefundExtension", err)
+	}
+
+	// Rotate releaser from payer to otherReleaser (same address in both roles, #287).
+	if _, err := client.RotateReleaser(ctx, created.EscrowID, otherReleaser.Address(), payer, payer); err != nil {
+		t.Fatalf("rotate_releaser (same address): %v", err)
+	}
+	stored, err = client.GetEscrow(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get escrow after first rotate: %v", err)
+	}
+	if len(stored.Releasers) != 1 || stored.Releasers[0] != otherReleaser.Address() {
+		t.Fatalf("releasers = %v, want [%s]", stored.Releasers, otherReleaser.Address())
+	}
+
+	// Two distinct signers: payer and otherReleaser both authorize extend_refund_after.
+	extendedTwice := extendedOnce + 600
+	if _, err := client.ExtendRefundAfter(ctx, created.EscrowID, extendedTwice, payer, otherReleaser); err != nil {
+		t.Fatalf("extend_refund_after (two signers): %v", err)
+	}
+	stored, err = client.GetEscrow(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get escrow after second extend: %v", err)
+	}
+	if stored.RefundAfter == nil || *stored.RefundAfter != extendedTwice {
+		t.Fatalf("refund_after = %v, want %d", stored.RefundAfter, extendedTwice)
+	}
+
+	// Rotating to the payee is rejected by the contract with ErrInvalidReleaser.
+	if _, err := client.RotateReleaser(ctx, created.EscrowID, payee, otherReleaser, payer); !errors.Is(err, escrow.ErrInvalidReleaser) {
+		t.Fatalf("rotate to payee = %v, want ErrInvalidReleaser", err)
+	}
+
+	// Two distinct signers: rotate back to payer, then release.
+	if _, err := client.RotateReleaser(ctx, created.EscrowID, payer.Address(), otherReleaser, payer); err != nil {
+		t.Fatalf("rotate_releaser (two signers): %v", err)
+	}
+	if _, err := client.Release(ctx, created.EscrowID); err != nil {
+		t.Fatalf("release after rotation: %v", err)
+	}
+}
