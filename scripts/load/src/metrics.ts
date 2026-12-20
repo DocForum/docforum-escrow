@@ -84,6 +84,13 @@ export class FailureCounter {
     const classification = classifyFailure(error);
     this.byClass.set(classification, (this.byClass.get(classification) ?? 0) + 1);
     if (this.examples.length < 5) {
+      // Retain the original failure and wrapped SDK cause in the job log.
+      // Only the first five errors are logged to keep volume bounded.
+      let cause: unknown = error;
+      for (let depth = 0; depth < 4 && cause instanceof Error; depth += 1) {
+        console.error(`[load failure] ${phase} / ${classification} (cause ${depth}): ${cause.stack ?? cause.message}`);
+        cause = cause.cause;
+      }
       this.examples.push({
         phase,
         classification,
