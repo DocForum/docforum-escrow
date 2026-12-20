@@ -635,7 +635,7 @@ describe("useSettlementCheck (issue #561)", () => {
 
     await waitFor(() => expect(result.current.data?.reason).toBe("AcceptanceRequired"));
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: escrowKeys.detail("default", 60n) });
+      await queryClient.invalidateQueries({ queryKey: escrowKeys.detail("default", 60n), exact: true });
     });
     await waitFor(() => expect(result.current.data?.ok).toBe(true));
     expect(client.canRelease).toHaveBeenLastCalledWith({ escrowId: 60n, caller: "GRELEASER" });
