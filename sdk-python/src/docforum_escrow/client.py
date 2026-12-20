@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Any
+from typing import Any, Literal, overload
 
 from stellar_sdk import (
     Account,
@@ -64,6 +64,7 @@ from .errors import (
     EventCursorExpiredError,
     InvalidArgumentError,
     NetworkMismatchError,
+    NotFoundError,
     RequestTimeoutError,
     SignerRequiredError,
     SimulationFailure,
@@ -87,7 +88,7 @@ from .types import (
     WithdrawResult,
 )
 
-__all__ = ["EscrowClient", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
+__all__ = ["EscrowClient", "MAX_GET_ESCROWS", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
 
 TESTNET_RPC_URL = "https://soroban-testnet.stellar.org"
 TESTNET_PASSPHRASE = Network.TESTNET_NETWORK_PASSPHRASE
@@ -97,6 +98,8 @@ _PUBLIC_PASSPHRASE = Network.PUBLIC_NETWORK_PASSPHRASE
 _READ_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 #: ``MAX_RELEASERS`` in ``contracts/escrow/src/constants.rs``.
 MAX_RELEASERS = 10
+#: ``MAX_GET_ESCROWS`` in ``contracts/escrow/src/constants.rs``.
+MAX_GET_ESCROWS = 24
 #: Upper bound on the configurable auth-entry lifetime, in ledgers (~17 hours).
 MAX_APPROVAL_EXPIRATION_LEDGERS = 1_000
 
@@ -538,6 +541,79 @@ class EscrowClient:
     def get_escrow(self, escrow_id: int) -> Escrow:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
+
+    def next_escrow_id(self) -> int:
+        """The next id a creation call will assign (0 on an untouched contract)."""
+        return sv.decode_u64(self._read("next_escrow_id", []))
+
+    @overload
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: Literal[False] = False
+    ) -> dict[int, Escrow | None]: ...
+
+    @overload
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: Literal[True]
+    ) -> dict[int, Escrow | EscrowStatus | None]: ...
+
+    @overload
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: bool = False
+    ) -> dict[int, Escrow | EscrowStatus | None]: ...
+
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: bool = False
+    ) -> dict[int, Escrow | None] | dict[int, Escrow | EscrowStatus | None]:
+        """Read many escrows in chunks of :data:`MAX_GET_ESCROWS` (24).
+
+        Returns a dict keyed by escrow id in first-seen input order (duplicate
+        ids are deduplicated before sending). Funded escrows map to their
+        :class:`~docforum_escrow.types.Escrow` record; settled (reclaimed) and
+        unknown ids map to ``None``.
+
+        When ``with_status=True``, each id that returned ``None`` is looked up
+        with :meth:`get_status`: settled ids map to their terminal
+        :class:`~docforum_escrow.types.EscrowStatus`, while unknown ids
+        (``NotFoundError``) remain ``None``.
+        """
+        if not isinstance(with_status, bool):
+            raise InvalidArgumentError("with_status must be a bool")
+        if isinstance(ids, (str, bytes)) or not isinstance(ids, Iterable):
+            raise InvalidArgumentError("ids must be an iterable of u64 ints")
+
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for index, raw_id in enumerate(ids):
+            sv.u64(f"ids[{index}]", raw_id)
+            if raw_id not in seen:
+                seen.add(raw_id)
+                unique_ids.append(raw_id)
+
+        if not unique_ids:
+            return {}
+
+        result: dict[int, Escrow | EscrowStatus | None] = {}
+        for start in range(0, len(unique_ids), MAX_GET_ESCROWS):
+            chunk = unique_ids[start : start + MAX_GET_ESCROWS]
+            raw = self._read("get_escrows", [sv.u64_vec("ids", chunk)])
+            records = sv.decode_option_escrow_list(raw)
+            if len(records) != len(chunk):
+                raise SimulationFailure(
+                    f"get_escrows: expected {len(chunk)} results, got {len(records)}"
+                )
+            for escrow_id, record in zip(chunk, records, strict=True):
+                result[escrow_id] = record
+
+        if with_status:
+            for escrow_id, value in result.items():
+                if value is not None:
+                    continue
+                try:
+                    result[escrow_id] = self.get_status(escrow_id)
+                except NotFoundError:
+                    result[escrow_id] = None
+
+        return result
 
     def get_events(
         self,

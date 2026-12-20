@@ -43,6 +43,15 @@ def test_u64_and_u32_ranges() -> None:
         sv.u32("fee_bps", 2**32)
 
 
+def test_u64_vec_encodes_and_validates() -> None:
+    encoded = sv.u64_vec("ids", [0, 1, 2**64 - 1])
+    assert [scval.from_uint64(item) for item in encoded.vec.sc_vec] == [0, 1, 2**64 - 1]
+    assert sv.u64_vec("ids", []).vec.sc_vec == []
+    for bad in ("123", b"123", 42, [-1], [True], [2**64]):
+        with pytest.raises(InvalidArgumentError):
+            sv.u64_vec("ids", bad)  # type: ignore[arg-type]
+
+
 def test_addresses() -> None:
     account = Keypair.random().public_key
     assert scval.from_address(sv.address("payee", account)).address == account
@@ -237,3 +246,16 @@ def test_decode_vesting_info_missing_field_raises() -> None:
     )
     with pytest.raises(ValueError, match="claimable_amount"):
         sv.decode_vesting_info(raw)
+
+
+def test_decode_option_escrow_list() -> None:
+    built = _escrow_map()
+    record = scval.to_map({scval.to_symbol(k): v for k, v in built["fields"].items()})
+    decoded = sv.decode_option_escrow_list(scval.to_vec([record, scval.to_void(), record]))
+    assert len(decoded) == 3
+    assert decoded[0] is not None and decoded[0].payer == built["payer"]
+    assert decoded[1] is None
+    assert decoded[2] is not None and decoded[2].payee == built["payee"]
+    assert sv.decode_option_escrow_list(scval.to_vec([])) == []
+    with pytest.raises(ValueError, match="vector"):
+        sv.decode_option_escrow_list(scval.to_uint64(1))
