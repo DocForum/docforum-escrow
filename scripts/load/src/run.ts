@@ -51,6 +51,8 @@ async function main(): Promise<void> {
     contractId: config.contractId,
     rpcUrl: config.rpcUrl,
     networkPassphrase: config.networkPassphrase,
+    // parseConfig has already restricted the RPC URL to loopback hosts.
+    allowHttp: new URL(config.rpcUrl).protocol === "http:",
   });
 
   log(`funding ${config.channels} channel account(s) and ${config.payees} payee(s) via Friendbot`);
