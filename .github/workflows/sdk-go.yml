@@ -44,8 +44,15 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # Pinned to a release, not @latest, so CI stays reproducible. Bump it
+      # deliberately and fix or `//lint:ignore` (with a reason) what it reports.
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
       - name: go test (offline)
-        run: go test ./...
+        # -race needs cgo, which ubuntu-latest provides. -count=1 bypasses the
+        # test cache so the race detector always actually runs.
+        run: go test -race -count=1 ./...
 
   integration:
     name: Go SDK integration (local quickstart)

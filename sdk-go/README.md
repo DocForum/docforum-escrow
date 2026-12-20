@@ -422,7 +422,8 @@ before any fee is spent.
 cd sdk-go
 gofmt -l .
 go vet ./...
-go test ./...
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+go test -race -count=1 ./...
 ```
 
 These are fully offline and cover ScVal encoding/decoding (addresses, i128,
@@ -492,7 +493,8 @@ key is read from the environment only. Never commit it.
 
 `.github/workflows/sdk-go.yml` has two jobs:
 
-- **unit** — `gofmt` check, `go vet ./...`, `go test ./...`; no services, no
+- **unit** — `gofmt` check, `go vet ./...`, a pinned `staticcheck`,
+  `go test -race -count=1 ./...` (the race detector needs cgo); no services, no
   network, always expected to be green.
 - **integration** — starts `stellar/quickstart:latest` as a service on local
   mode (RPC at `http://localhost:8000/rpc`), builds the contract WASM with Rust,
