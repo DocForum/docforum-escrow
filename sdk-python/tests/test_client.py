@@ -211,7 +211,7 @@ def test_get_unique_escrow_decodes_id_and_uses_supplied_pair(keypair: Keypair) -
     invoke = tx.transaction.operations[0].host_function.invoke_contract
     assert invoke.function_name.sc_symbol.decode() == "get_unique_escrow"
     assert Address.from_xdr_sc_address(invoke.args[0].address).address == keypair.public_key
-    assert scval.from_string(invoke.args[1]) == "retry-42"
+    assert scval.to_native(invoke.args[1]) == "retry-42"
 
 
 def test_get_unique_escrow_returns_none_when_not_indexed(keypair: Keypair) -> None:
