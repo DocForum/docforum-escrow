@@ -3304,4 +3304,5 @@ export {
   type FakeFailure,
   type FakeFailureKind,
   type FakeOperation,
+  type FakeSettlement,
 } from "./testing.js";
