@@ -97,3 +97,11 @@ allows them. Within that window:
 Once the payee accepts, the review panel and both buttons disappear; the payer
 sees “Cancel is no longer available: the payee accepted this escrow”. After
 that point the release/refund rules are the same as an ordinary escrow.
+
+## Accessibility check (issue #598)
+
+`npm run test:a11y` serves the built demo (`npm run build` first) with no
+contract configured and runs axe-core through Playwright, failing on
+`serious` or `critical` violations. First run needs a browser:
+`npx playwright install chromium`. Playwright and `@axe-core/playwright` are
+dev dependencies only.

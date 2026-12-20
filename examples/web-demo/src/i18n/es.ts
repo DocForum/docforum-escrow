@@ -42,6 +42,8 @@ export const es: Messages = {
   refundDeadlineLabel: "Plazo de reembolso:",
   deadlinePassed: "vencido (cualquiera puede reembolsar, al destino del reembolso)",
   deadlineRemaining: "faltan {seconds} s",
+  refundNowOpen: "El reembolso ya está abierto.",
+  refundOpensSoon: "El reembolso se abrirá en menos de {seconds} segundos.",
   deadlineNone: "ninguno",
   payeeAcceptedAt: "El beneficiario aceptó el {time}.",
 

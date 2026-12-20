@@ -11,6 +11,10 @@ const fromRepo = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 export default defineConfig({
   plugins: [react()],
   resolve: {
+    // The hooks package has its own node_modules (dev copies of react and
+    // react-query). Without this the bundle holds two react-query copies and
+    // the app throws "No QueryClient set" at runtime.
+    dedupe: ["react", "react-dom", "@tanstack/react-query"],
     alias: [
       {
         find: "@docforum/escrow-sdk/signers/wallets-kit",

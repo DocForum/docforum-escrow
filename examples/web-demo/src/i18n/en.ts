@@ -40,6 +40,8 @@ export const en = {
   refundDeadlineLabel: "Refund deadline:",
   deadlinePassed: "passed (anyone may refund, back to the refund destination)",
   deadlineRemaining: "{seconds}s remaining",
+  refundNowOpen: "Refund is now open.",
+  refundOpensSoon: "Refund opens in under {seconds} seconds.",
   deadlineNone: "none",
   payeeAcceptedAt: "Payee accepted at {time}.",
 
