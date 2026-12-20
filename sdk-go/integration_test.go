@@ -548,3 +548,46 @@ func TestIntegrationUnknownEscrowIsNotFound(t *testing.T) {
 		t.Fatalf("errors.As did not expose contract code 1: %v", err)
 	}
 }
+
+func TestIntegrationUniqueCreateRetryRecoversEscrowID(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	signer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditionRef := fmt.Sprintf("go-sdk-unique-retry-%d", time.Now().UnixNano())
+	params := escrow.CreateEscrowParams{
+		Payer:        signer.Address(),
+		Payee:        keypair.MustRandom().Address(),
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       big.NewInt(10_000_000),
+		ConditionRef: conditionRef,
+		Releaser:     signer.Address(),
+		UniqueRef:    true,
+	}
+
+	created, err := client.CreateEscrow(ctx, params)
+	if err != nil {
+		t.Fatalf("first unique create: %v", err)
+	}
+	if created.TxHash == "" {
+		t.Fatal("first unique create returned an empty transaction hash")
+	}
+
+	// Simulate a caller retrying after it did not receive the first response.
+	// The contract rejects the duplicate pair without creating a second escrow.
+	if _, err := client.CreateEscrow(ctx, params); !errors.Is(err, escrow.ErrDuplicateConditionRef) {
+		t.Fatalf("retry error = %v, want ErrDuplicateConditionRef", err)
+	}
+
+	recovered, err := client.GetUniqueEscrow(ctx, signer.Address(), conditionRef)
+	if err != nil {
+		t.Fatalf("lookup unique escrow: %v", err)
+	}
+	if recovered == nil || *recovered != created.EscrowID {
+		t.Fatalf("recovered id = %v, want %d", recovered, created.EscrowID)
+	}
+}

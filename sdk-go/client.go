@@ -335,6 +335,22 @@ func (c *Client) GetStatus(ctx context.Context, escrowID uint64) (EscrowStatus, 
 	return decodeStatus(value)
 }
 
+// GetUniqueEscrow returns the escrow id indexed for a uniqueness-enabled
+// (payer, conditionRef) pair. The result is nil when no such escrow exists.
+// Use this after a retry returns ErrDuplicateConditionRef to recover the id
+// when the original create response was lost.
+func (c *Client) GetUniqueEscrow(ctx context.Context, payer, conditionRef string) (*uint64, error) {
+	payerValue, err := scvAddress(payer)
+	if err != nil {
+		return nil, err
+	}
+	value, err := c.readInvoke(ctx, "get_unique_escrow", []xdr.ScVal{payerValue, scvString(conditionRef)})
+	if err != nil {
+		return nil, err
+	}
+	return decodeOptionU64(value)
+}
+
 // GetEscrow returns the full stored record for escrowID.
 func (c *Client) GetEscrow(ctx context.Context, escrowID uint64) (Escrow, error) {
 	value, err := c.readInvoke(ctx, "get_escrow", []xdr.ScVal{scvU64(escrowID)})
@@ -425,7 +441,18 @@ func (c *Client) CreateEscrow(ctx context.Context, params CreateEscrowParams) (C
 	if err != nil {
 		return CreateEscrowResult{}, err
 	}
-	return c.executeCreate(ctx, "create_escrow", args)
+	method, args := selectCreateEscrowMethod(params.UniqueRef, args)
+	return c.executeCreate(ctx, method, args)
+}
+
+// selectCreateEscrowMethod preserves the original contract call unless the
+// caller explicitly opts into uniqueness. The uniqueness entry point takes
+// the same create arguments plus a final unique_ref flag.
+func selectCreateEscrowMethod(uniqueRef bool, args []xdr.ScVal) (string, []xdr.ScVal) {
+	if !uniqueRef {
+		return "create_escrow", args
+	}
+	return "create_escrow_with_uniqueness", append(args, scvBool(true))
 }
 
 // CreateEscrowWithReleasers creates an M-of-N escrow (1..10 distinct releasers,

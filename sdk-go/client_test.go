@@ -553,3 +553,44 @@ func TestCreateEscrowArgsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateEscrowUniqueRefRouting(t *testing.T) {
+	baseArgs := []xdr.ScVal{scvString("existing-argument")}
+	tests := []struct {
+		name       string
+		uniqueRef  bool
+		wantMethod string
+		wantArgs   int
+	}{
+		{name: "default preserves create_escrow", wantMethod: "create_escrow", wantArgs: 1},
+		{name: "opt-in uses uniqueness entry point", uniqueRef: true, wantMethod: "create_escrow_with_uniqueness", wantArgs: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			method, args := selectCreateEscrowMethod(tt.uniqueRef, append([]xdr.ScVal(nil), baseArgs...))
+			if method != tt.wantMethod {
+				t.Fatalf("method = %q, want %q", method, tt.wantMethod)
+			}
+			if len(args) != tt.wantArgs {
+				t.Fatalf("argument count = %d, want %d", len(args), tt.wantArgs)
+			}
+			if tt.uniqueRef {
+				unique, err := decodeBool(args[len(args)-1])
+				if err != nil || !unique {
+					t.Fatalf("unique_ref = %t, %v; want true", unique, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDuplicateConditionRefIsTyped(t *testing.T) {
+	err := NewContractError(60)
+	if !errors.Is(err, ErrDuplicateConditionRef) {
+		t.Fatalf("errors.Is(%v, ErrDuplicateConditionRef) = false", err)
+	}
+	var contractErr *ContractError
+	if !errors.As(err, &contractErr) || contractErr.Code != 60 || contractErr.Name != "DuplicateConditionRef" {
+		t.Fatalf("contract error = %#v, want code 60 DuplicateConditionRef", contractErr)
+	}
+}
