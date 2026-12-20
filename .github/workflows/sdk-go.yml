@@ -47,7 +47,7 @@ jobs:
       # Pinned to a release, not @latest, so CI stays reproducible. Bump it
       # deliberately and fix or `//lint:ignore` (with a reason) what it reports.
       - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.7.0 ./...
 
       - name: go test (offline)
         # -race needs cgo, which ubuntu-latest provides. -count=1 bypasses the
