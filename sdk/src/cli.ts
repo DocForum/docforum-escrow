@@ -5,12 +5,8 @@ import { emitKeypressEvents } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { Client } from "./generated/contract-client.js";
-import { parseArgs, type Options } from "./cli-args.js";
+import { parseArgs, resolveNetworkConfig, type Options } from "./cli-args.js";
 import { checkSolvency } from "./solvency.js";
-
-const TESTNET_RPC = "https://soroban-testnet.stellar.org";
-const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
-const MAINNET_PASSPHRASE = "Public Global Stellar Network ; September 2015";
 
 function output(value: unknown, json: boolean): void {
   if (json) console.log(JSON.stringify(value, (_key, item) => typeof item === "bigint" ? item.toString() : item, 2));
@@ -70,17 +66,13 @@ async function run(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const json = options.flags.has("json");
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --network <testnet|futurenet|local> --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\n  --network resolves RPC, passphrase and contract id (using latestDeployment from the bundled deployment record, or DOCFORUM_LOCAL_* env vars for local); explicit flags override individual values.\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
     output(help, false);
     return;
   }
-  const contractId = required(options, "contract-id");
-  const rpcUrl = options.values["rpc-url"] ?? TESTNET_RPC;
-  const rpcHost = new URL(rpcUrl).hostname.toLowerCase();
-  const mainnetRpc = rpcHost === "soroban.stellar.org" || /mainnet|pubnet/.test(rpcHost);
-  const networkPassphrase = options.values["network-passphrase"] ?? (mainnetRpc ? MAINNET_PASSPHRASE : TESTNET_PASSPHRASE);
-  if ((mainnetRpc || networkPassphrase === MAINNET_PASSPHRASE) && !options.flags.has("allow-mainnet")) {
-    throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
+  const { contractId, contractIdSource, rpcUrl, networkPassphrase } = resolveNetworkConfig(options);
+  if (!json) {
+    console.error(`Using contract ${contractId} (from ${contractIdSource})`);
   }
   const dryRun = options.flags.has("dry-run");
   const mutate = ["create", "release", "refund"].includes(options.command);
