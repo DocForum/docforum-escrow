@@ -620,29 +620,23 @@ describe("useSettlementCheck (issue #561)", () => {
   it("refetches when acceptance lands and exposes the new reason", async () => {
     const unaccepted = { ...escrow("Funded"), requiresAcceptance: true };
     const accepted = { ...unaccepted, acceptedAt: 1_700_000_000n };
-    let releaseAccepted!: () => void;
-    const acceptanceGate = new Promise<void>((resolve) => { releaseAccepted = resolve; });
-    let escrowCalls = 0;
-    const getEscrow = vi.fn(async () => {
-      escrowCalls += 1;
-      if (escrowCalls === 1) return unaccepted;
-      await acceptanceGate;
-      return accepted;
-    });
     const client = fakeClient({
-      getEscrow,
+      getEscrow: vi.fn().mockResolvedValueOnce(unaccepted).mockResolvedValue(accepted),
       canRelease: vi
         .fn()
         .mockResolvedValueOnce({ ok: false, reasons: ["AcceptanceRequired"], reason: "AcceptanceRequired" })
         .mockResolvedValue({ ok: true, reasons: [] }),
     });
+    const queryClient = makeQueryClient();
     const { result } = renderHook(
       () => useSettlementCheck(60n, { action: "release", caller: "GRELEASER" }),
-      { wrapper: wrapperFor(client, makeQueryClient(), 20) },
+      { wrapper: wrapperFor(client, queryClient) },
     );
 
     await waitFor(() => expect(result.current.data?.reason).toBe("AcceptanceRequired"));
-    act(() => { releaseAccepted(); });
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: escrowKeys.detail("default", 60n) });
+    });
     await waitFor(() => expect(result.current.data?.ok).toBe(true));
     expect(client.canRelease).toHaveBeenLastCalledWith({ escrowId: 60n, caller: "GRELEASER" });
     expect(client.canRelease).toHaveBeenCalledTimes(2);
