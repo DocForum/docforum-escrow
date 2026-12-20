@@ -65,6 +65,18 @@ export function fragmentBodies(dir, block = '') {
 
 const mentions = (text, name) => new RegExp(`(^|[^A-Za-z0-9_])${name}\\(`, 'm').test(text);
 
+const CREATION_MATRIX = path.join('docs', 'guides', 'creation-matrix.md');
+
+export function findMissingCreationMatrix(root) {
+  const spec = JSON.parse(fs.readFileSync(path.join(root, 'contract-spec.json'), 'utf8'));
+  const matrixPath = path.join(root, CREATION_MATRIX);
+  const matrix = fs.existsSync(matrixPath) ? fs.readFileSync(matrixPath, 'utf8') : '';
+  return spec.functions
+    .map((f) => f.name)
+    .filter((n) => n.startsWith('create_'))
+    .filter((n) => !new RegExp(`^\\|\\s*\`${n}\`\\s*\\|`, 'm').test(matrix));
+}
+
 export function findMissing(root) {
   const spec = JSON.parse(fs.readFileSync(path.join(root, 'contract-spec.json'), 'utf8'));
   const block = surfaceBlock(fs.readFileSync(path.join(root, DOC), 'utf8'));
@@ -143,8 +155,17 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
   const missing = findMissing(root);
   const unlisted = findUnlistedDocs(root);
+  const missingMatrix = fs.existsSync(path.join(root, CREATION_MATRIX))
+    ? findMissingCreationMatrix(root)
+    : [];
   if (missing.length) console.error(message(missing));
   if (unlisted.length) console.error(unlistedMessage(unlisted));
-  if (missing.length || unlisted.length) process.exit(1);
-  console.log('surface docs: every public function is covered, every doc is listed in the README');
+  if (missingMatrix.length) {
+    console.error(
+      `${missingMatrix.length} create_* function(s) in contract-spec.json have no row in ${CREATION_MATRIX}:\n` +
+        missingMatrix.map((n) => `  - ${n}`).join('\n'),
+    );
+  }
+  if (missing.length || unlisted.length || missingMatrix.length) process.exit(1);
+  console.log('surface docs: every public function, creation matrix entry, and doc is covered');
 }

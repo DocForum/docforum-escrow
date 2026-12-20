@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findMissing, message, findUnlistedDocs, unlistedMessage } from './check-surface-docs.mjs';
+import { fileURLToPath } from 'node:url';
+import {
+  findMissing,
+  findMissingCreationMatrix,
+  message,
+  findUnlistedDocs,
+  unlistedMessage,
+} from './check-surface-docs.mjs';
 
 function repo({ block, fragments = {} }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'surface-'));
@@ -79,4 +86,29 @@ test('a doc covered by a pending README fragment passes', () => {
   fs.writeFileSync(path.join(root, 'docs.d', '587-x.md'),
     '---\nfile: README.md\nsection: Documentation\n---\n| [`docs/new.md`](docs/new.md) | New. |\n');
   assert.deepEqual(findUnlistedDocs(root), []);
+});
+
+test('every create_* function in contract-spec.json has a row in docs/guides/creation-matrix.md', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  assert.deepEqual(findMissingCreationMatrix(repoRoot), []);
+});
+
+test('findMissingCreationMatrix flags any create_* function missing a matrix row', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-'));
+  fs.mkdirSync(path.join(root, 'docs', 'guides'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'contract-spec.json'),
+    JSON.stringify({
+      functions: [
+        { name: 'create_escrow' },
+        { name: 'create_schedule' },
+        { name: 'release' },
+      ],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(root, 'docs', 'guides', 'creation-matrix.md'),
+    '| Entry Point | SDK |\n| :--- | :--- |\n| `create_escrow` | `client.createEscrow(...)` |\n',
+  );
+  assert.deepEqual(findMissingCreationMatrix(root), ['create_schedule']);
 });
