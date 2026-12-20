@@ -3291,7 +3291,7 @@ export class EscrowClient {
           const page = cursor !== undefined
             ? await this.getEvents({ cursor, types: options.types, escrowId: options.escrowId })
             : await this.getEvents({ fromLedger: (await this.rpc.getLatestLedger()).sequence, types: options.types, escrowId: options.escrowId });
-          const ordered = [...page.events].sort((a, b) => a.ledger - b.ledger || a.cursor.localeCompare(b.cursor));
+          const ordered = [...page.events].sort((a, b) => a.ledger - b.ledger);
           const ledgers = ordered.map((event) => event.ledger);
           if (lastLedger !== undefined) ledgers.push(lastLedger);
           const gaps = findEventGaps(ledgers, { limit: 100 });
