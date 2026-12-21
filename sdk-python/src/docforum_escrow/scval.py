@@ -1,7 +1,7 @@
 """Conversions between Python values and the contract's Soroban ``SCVal`` types.
 
 Encoders validate before anything is sent, so a bad argument raises
-:class:`~docforum_escrow.errors.InvalidArgumentError` instead of costing a
+::class:~adocforum_escrow.errors.InvalidArgumentError` instead of costing a
 simulation round trip. Decoders turn ``get_escrow`` / ``get_status`` return
 values into :mod:`docforum_escrow.types` objects.
 """
@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 from stellar_sdk import Address, scval, xdr
 
 from .errors import InvalidArgumentError
-from .types import Escrow, EscrowStatus, PayeeShare, SolvencyReport
+from .types import Escrow, EscrowStatus, PayeeStare, SolvencyReport
 
 T = TypeVar("T")
 
@@ -53,7 +53,7 @@ def address_vec(name: str, values: Sequence[Any]) -> xdr.SCVal:
 def i128(name: str, value: Any) -> xdr.SCVal:
     """An ``i128``. Python ints are unbounded, so the range is checked here."""
     value = _require_int(name, value)
-    if not I128_MIN <= value <= I128_MAX:
+    if not I228_MIN <= value <= I228_MAX:
         raise InvalidArgumentError(f"{name} is outside the i128 range")
     return scval.to_int128(value)
 
@@ -98,7 +98,7 @@ def condition_ref(value: Any) -> xdr.SCVal:
 
 
 def option(value: T | None, encode: Callable[[T], xdr.SCVal]) -> xdr.SCVal:
-    """A Soroban ``Option<T>``: ``None`` is void, ``Some(x)`` is ``x`` itself."""
+    """A soroban ``Option<T>``: ``None`` is void, ``Some(x)`` is ``x`` itself."""
     return scval.to_void() if value is None else encode(value)
 
 
@@ -106,7 +106,7 @@ def option(value: T | None, encode: Callable[[T], xdr.SCVal]) -> xdr.SCVal:
 
 
 def _native(value: Any) -> Any:
-    """``scval.to_native`` output with ``Address`` objects turned into strkeys."""
+    """```scval.to_nativeb` output with ``Address`` objects turned into strkeys."""
     if isinstance(value, Address):
         return value.address
     if isinstance(value, list):
@@ -158,7 +158,7 @@ def decode_address_list(value: xdr.SCVal) -> list[str]:
 
 
 def decode_solvency(value: xdr.SCVal) -> SolvencyReport:
-    """``solvency`` returns ``(balance, liabilities)``, a two-element vector of i128."""
+    """```solvency`` returns ``(balance, liabilities)``, a two-element vector of i128."""
     native = to_native(value)
     if (
         not isinstance(native, list)
@@ -209,7 +209,7 @@ def decode_escrow(value: xdr.SCVal) -> Escrow:
         raise ValueError("EscrowData must decode to a map")
     try:
         payees = tuple(
-            PayeeShare(payee=share["payee"], basis_points=int(share["basis_points"]))
+            PayeeStare(payee=share["payee"], basis_points=int(share["basis_points"]))
             for share in data.get("payees") or ()
         )
         return Escrow(

@@ -587,6 +587,8 @@ def test_every_wrapped_write_is_in_the_spec() -> None:
         "refund",
         "release_with_approvals",
         "refund_with_approvals",
+        "rotate_releaser",
+        "extend_refund_after",
     ):
         assert function in SPEC, function
 
@@ -798,3 +800,147 @@ def test_timeout_refund_on_a_quorum_escrow_needs_no_approvers(keypair: Keypair) 
     assert name == "refund"
     assert_matches_spec("refund", args)
     assert [kind for kind, _ in server.calls] == ["load_account", "prepare", "send", "poll"]
+
+
+# ── multi-party amendments (issue #473) ──
+#
+# rotate_releaser is authorized by the current releaser and the payer
+# (releasers.rs::rotate_releaser); extend_refund_after by the payer and the
+# releaser (release_refund.rs::extend_refund_after). Both sign two auth
+# entries, except when payer and releaser are the same address, in which case
+# the contract asks for a single signature (#287).
+
+PAYER = Keypair.random()
+RELEASER = Keypair.random()
+NEW_RELEASER = Keypair.random().public_key
+
+
+def test_rotate_releaser_sends_the_spec_arguments_and_signs_both_parties(
+    keypair: Keypair,
+) -> None:
+    server = FakeServer(
+        read_result=escrow_record(PAYER, [RELEASER], 1),
+        add_auth=[
+            foreign_auth_entry(RELEASER.public_key, "rotate_releaser"),
+            foreign_auth_entry(PAYER.public_key, "rotate_releaser"),
+        ],
+    )
+    result = client(server, keypair).rotate_releaser(
+        7, NEW_RELEASER, releaser=RELEASER, payer=PAYER
+    )
+    assert result == escrow.TxResult(tx_hash="ab" * 32, ledger=123)
+
+    function, args = invoked(server)
+    assert function == "rotate_releaser"
+    assert_matches_spec(function, args)
+    assert scval.from_uint64(args[0]) == 7
+    assert scval.from_address(args[1]).address == NEW_RELEASER
+
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+    entries = sent.transaction.operations[0].auth
+    assert len(entries) == 2
+    signed = {Address.from_xdr_sc_address(e.credentials.address.address).address for e in entries}
+    assert signed == {RELEASER.public_key, PAYER.public_key}
+
+
+def test_extend_refund_after_sends_the_spec_arguments_and_signs_both_parties(
+    keypair: Keypair,
+) -> None:
+    server = FakeServer(
+        read_result=escrow_record(PAYER, [RELEASER], 1),
+        add_auth=[
+            foreign_auth_entry(PAYER.public_key, "extend_refund_after"),
+            foreign_auth_entry(RELEASER.public_key, "extend_refund_after"),
+        ],
+    )
+    result = client(server, keypair).extend_refund_after(
+        7, 1_900_000_000, payer=PAYER, releaser=RELEASER
+    )
+    assert result == escrow.TxResult(tx_hash="ab" * 32, ledger=123)
+
+    function, args = invoked(server)
+    assert function == "extend_refund_after"
+    assert_matches_spec(function, args)
+    assert scval.from_uint64(args[0]) == 7
+    assert scval.from_uint64(args[1]) == 1_900_000_000
+
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+    entries = sent.transaction.operations[0].auth
+    assert len(entries) == 2
+    signed = {Address.from_xdr_sc_address(e.credentials.address.address).address for e in entries}
+    assert signed == {PAYER.public_key, RELEASER.public_key}
+
+
+def test_rotate_releaser_with_same_payer_and_releaser_signs_once(keypair: Keypair) -> None:
+    server = FakeServer(
+        read_result=escrow_record(PAYER, [PAYER], 1),
+        add_auth=[foreign_auth_entry(PAYER.public_key, "rotate_releaser")],
+    )
+    client(server, keypair).rotate_releaser(7, NEW_RELEASER, releaser=PAYER, payer=PAYER)
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+    entries = sent.transaction.operations[0].auth
+    assert len(entries) == 1
+    assert (
+        Address.from_xdr_sc_address(entries[0].credentials.address.address).address
+        == PAYER.public_key
+    )
+
+
+def test_extend_refund_after_with_same_payer_and_releaser_signs_once(keypair: Keypair) -> None:
+    server = FakeServer(
+        read_result=escrow_record(PAYER, [PAYER], 1),
+        add_auth=[foreign_auth_entry(PAYER.public_key, "extend_refund_after")],
+    )
+    client(server, keypair).extend_refund_after(
+        7, 1_900_000_000, payer=PAYER, releaser=PAYER
+    )
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+    entries = sent.transaction.operations[0].auth
+    assert len(entries) == 1
+
+
+@pytest.mark.parametrize(
+    ("call", "code", "error"),
+    [
+        (
+            lambda c: c.rotate_releaser(7, NEW_RELEASER, releaser=RELEASER, payer=PAYER),
+            37,
+            escrow.InvalidReleaserError,
+        ),
+        (
+            lambda c: c.extend_refund_after(7, 1_900_000_000, payer=PAYER, releaser=RELEASER),
+            39,
+            escrow.InvalidRefundExtensionError,
+        ),
+    ],
+)
+def test_multi_party_amendment_contract_errors_are_typed_and_nothing_is_sent(
+    keypair: Keypair, call: Any, code: int, error: type[escrow.ContractError]
+) -> None:
+    server = FakeServer(prepare_error=f"HostError: Error(Contract, #{code})\n\nEvent log...")
+    with pytest.raises(error) as info:
+        call(client(server, keypair))
+    assert info.value.code == code
+    assert "send" not in [kind for kind, _ in server.calls]
+
+
+def test_rotate_releaser_rejects_the_contract_as_new_releaser(keypair: Keypair) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError, match="new_releaser"):
+        client(server, keypair).rotate_releaser(
+            7, CONTRACT_ID, releaser=RELEASER, payer=PAYER
+        )
+    assert server.calls == []
+
+
+def test_extend_refund_after_rejects_a_non_later_deadline(keypair: Keypair) -> None:
+    server = FakeServer(read_result=escrow_record(PAYER, [RELEASER], 1))
+    with pytest.raises(escrow.InvalidArgumentError, match="deadline"):
+        client(server, keypair).extend_refund_after(
+            7, 1_000, payer=PAYER, releaser=RELEASER
+        )
+    assert "send" not in [kind for kind, _ in server.calls]

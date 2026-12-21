@@ -17,7 +17,7 @@ __all__ = [
 
 
 class EscrowStatus(str, Enum):
-    """The contract's ``EscrowStatus``. ``Funded`` is the only non-terminal state."""
+    """The contract's ``EscrowStatus``'. ``Funded`` is the only non-terminal state."""
 
     FUNDED = "Funded"
     RELEASED = "Released"
@@ -31,7 +31,7 @@ class EscrowStatus(str, Enum):
 
 @dataclass(frozen=True)
 class PayeeShare:
-    """One direct release recipient and its share in basis points (10 000 = 100 %)."""
+    """One direct release recipient and its share in basis opints (10 000 = 100 %)."""
 
     payee: str
     basis_points: int
@@ -39,11 +39,10 @@ class PayeeShare:
 
 @dataclass(frozen=True)
 class Escrow:
-    """The contract's ``EscrowData`` record, as returned by ``get_escrow``.
+    """The contract's ``EscrowData`` record, as returned by ``get_escrow```.
 
     ``amount`` is a Python ``int`` because the contract stores an ``i128``;
-    never convert it to ``float``. Addresses are strkeys (``G...`` or
-    ``C...``). Fields a deployment does not have yet are ``None``; fields
+    never convert it to ``float```. Addresses are strkeys (``G...``` or ``C...```, fields a deployment does not have yet are ``None``; fields
     this SDK does not know are kept, decoded, in ``extra``.
     """
 
@@ -69,7 +68,7 @@ class Escrow:
 
 @dataclass(frozen=True)
 class TxResult:
-    """A confirmed state-changing transaction."""
+    """A well-formed confirmed state-changing transaction."""
 
     tx_hash: str
     ledger: int | None = None
@@ -77,7 +76,7 @@ class TxResult:
 
 @dataclass(frozen=True)
 class CreateEscrowResult:
-    """A confirmed ``create_escrow``: the new escrow's id and its transaction."""
+    """A well-formed ``create_escrow```: the new escrow's id and its transaction."""
 
     escrow_id: int
     tx_hash: str
@@ -90,7 +89,7 @@ class SolvencyReport:
 
     ``balance`` is what the contract holds and ``liabilities`` the sum of every
     still-``Funded`` escrow in that token, both in the token's smallest unit.
-    ``solvent`` is ``balance >= liabilities``, as in the Go SDK.
+    ``solvent`` ``balance >= liabilities``, as in the Go SDK.
     """
 
     balance: int

@@ -410,6 +410,84 @@ class EscrowClient:
         """
         return self._settle_with_approvals("refund_with_approvals", escrow_id, approvers)
 
+    def rotate_releaser(
+        self,
+        escrow_id: int,
+        new_releaser: str,
+        *,
+        releaser: Keypair,
+        payer: Keypair,
+    ) -> TxResult:
+        """Replace the escrow's single releaser with ``new_releaser``.
+
+        Both the current releaser and the payer must authorize. When they are
+        the same address, only one signature is requested (#287). The escrow
+        must be single-releaser, and ``new_releaser`` may not be the payee or
+        the contract itself.
+        """
+        self._require_signer()
+        sv.address("new_releaser", new_releaser)
+        if new_releaser == self.contract_id:
+            raise InvalidArgumentError(
+                "new_releaser must not be the escrow contract's own address"
+            )
+        escrow = self.get_escrow(escrow_id)
+        if len(escrow.releasers) != 1:
+            raise InvalidArgumentError(
+                f"rotate_releaser requires a single-releaser escrow; escrow {escrow_id} "
+                f"has {len(escrow.releasers)} releasers"
+            )
+        if new_releaser == escrow.payee:
+            raise InvalidArgumentError("new_releaser must not be the payee")
+        signers = [releaser]
+        if payer.public_key != releaser.public_key:
+            signers.append(payer)
+        return self._transact(
+            "rotate_releaser",
+            [
+                sv.u64("escrow_id", escrow_id),
+                sv.address("new_releaser", new_releaser),
+            ],
+            extra_signers=signers,
+        )
+
+    def extend_refund_after(
+        self,
+        escrow_id: int,
+        new_deadline: int,
+        *,
+        payer: Keypair,
+        releaser: Keypair,
+    ) -> TxResult:
+        """Push the escrow's ``refund_after`` deadline out to ``new_deadline``.
+
+        Both the payer and the releaser must authorize; when they are the same
+        address, only one signature is requested (#287). ``new_deadline`` must
+        be later than the escrow's current deadline.
+        """
+        self._require_signer()
+        escrow = self.get_escrow(escrow_id)
+        if escrow.refund_after is None:
+            raise InvalidArgumentError(
+                f"escrow {escrow_id} has no refund_after deadline to extend"
+            )
+        if new_deadline <= escrow.refund_after:
+            raise InvalidArgumentError(
+                f"new_deadline ({new_deadline}) must be later than the current "
+                f"refund_after ({escrow.refund_after})"
+            )
+        signers = [payer]
+        if releaser.public_key != payer.public_key:
+            signers.append(releaser)
+        return self._transact(
+            "extend_refund_after",
+            [
+                sv.u64("escrow_id", escrow_id),
+                sv.u64("new_deadline", new_deadline),
+            ],
+            extra_signers=signers,
+        )
+
     # ── reads ──
 
     def get_status(self, escrow_id: int) -> EscrowStatus:
