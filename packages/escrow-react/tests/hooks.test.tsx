@@ -54,6 +54,16 @@ function contribution(amount = 400_000n, refunded = false): ContributionRecord {
   return { amount, refunded };
 }
 
+function preparedExtend(pendingSigners = ["GPAYER", "GRELEASER"]) {
+  return {
+    method: "extend_refund_after" as const,
+    transaction: JSON.stringify({ method: "extend_refund_after" }),
+    source: "GPAYER",
+    pendingSigners,
+    expiresAtLedger: 1_000,
+  };
+}
+
 function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> = {}) {
   return {
     getEscrow: vi.fn(async () => escrow()),
@@ -69,6 +79,11 @@ function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> 
     topUp: vi.fn(async () => ({ txHash: "top-up-hash" })),
     contribute: vi.fn(async () => ({ txHash: "contribute-hash" })),
     claimRefund: vi.fn(async () => ({ txHash: "claim-hash" })),
+    transferPayee: vi.fn(async () => ({ txHash: "transfer-hash" })),
+    extendRefundAfter: vi.fn(async () => ({ txHash: "extend-hash" })),
+    prepareLifecycleCall: vi.fn(async () => preparedExtend()),
+    signLifecycleCall: vi.fn(async () => preparedExtend(["GRELEASER"])),
+    submitLifecycleCall: vi.fn(async () => ({ txHash: "submit-hash" })),
     getPooled: vi.fn(async () => pooledConfig()),
     getContribution: vi.fn(async () => contribution()),
     subscribe: vi.fn(() => () => {}),
@@ -370,6 +385,150 @@ describe("useEscrowActions", () => {
       },
     });
     expect(actions.result.current.error).toBeNull();
+  });
+
+  it("transfers the payee as the current payee and invalidates the escrow detail query", async () => {
+    const signer = { address: "GPAYEE", signTransaction: vi.fn() } as never;
+    const client = fakeClient();
+    const wrapper = wrapperFor(client);
+    const state = renderHook(() => useEscrow(36n), { wrapper });
+    await waitFor(() => expect(state.result.current.isSuccess).toBe(true));
+
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper });
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.transferPayee>>;
+    await act(async () => { outcome = await actions.result.current.transferPayee(36n, "GNEWPAYEE"); });
+
+    expect(outcome).toEqual({ status: "success", data: { txHash: "transfer-hash" } });
+    expect(client.transferPayee).toHaveBeenCalledWith({
+      escrowId: 36n,
+      currentPayee: signer,
+      newPayee: "GNEWPAYEE",
+    });
+    await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
+  });
+
+  it("maps InvalidNewPayee to a precondition result", async () => {
+    const signer = { address: "GPAYEE", signTransaction: vi.fn() } as never;
+    const failure = Object.assign(new Error("transfer_payee: newPayee must not be the payer or the contract id."), {
+      name: "EscrowPreconditionError",
+      code: "InvalidNewPayee",
+      method: "transfer_payee",
+    });
+    const client = fakeClient({ transferPayee: vi.fn(async () => { throw failure; }) });
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper: wrapperFor(client) });
+
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.transferPayee>>;
+    await act(async () => { outcome = await actions.result.current.transferPayee(37n, "GPAYER"); });
+
+    expect(outcome).toEqual({
+      status: "precondition",
+      error: {
+        name: "EscrowPreconditionError",
+        code: "InvalidNewPayee",
+        method: "transfer_payee",
+        message: "transfer_payee: newPayee must not be the payer or the contract id.",
+      },
+    });
+    expect(actions.result.current.error).toBeNull();
+  });
+
+  it("extends the refund deadline with one signer holding both roles and invalidates the detail query", async () => {
+    const signer = { address: "GPAYER", signTransaction: vi.fn() } as never;
+    const client = fakeClient();
+    const wrapper = wrapperFor(client);
+    const state = renderHook(() => useEscrow(38n), { wrapper });
+    await waitFor(() => expect(state.result.current.isSuccess).toBe(true));
+
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper });
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.extendRefundAfter>>;
+    await act(async () => { outcome = await actions.result.current.extendRefundAfter(38n, 9_000n); });
+
+    expect(outcome).toEqual({ status: "success", data: { txHash: "extend-hash" } });
+    expect(client.extendRefundAfter).toHaveBeenCalledWith({
+      escrowId: 38n,
+      newDeadline: 9_000n,
+      payer: signer,
+      releaser: signer,
+    });
+    await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
+  });
+
+  it("maps InvalidRefundExtension to a precondition result", async () => {
+    const signer = { address: "GPAYER", signTransaction: vi.fn() } as never;
+    const failure = Object.assign(new Error("extend_refund_after: refundAfter has already passed."), {
+      name: "EscrowPreconditionError",
+      code: "InvalidRefundExtension",
+      method: "extend_refund_after",
+    });
+    const client = fakeClient({ extendRefundAfter: vi.fn(async () => { throw failure; }) });
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper: wrapperFor(client) });
+
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.extendRefundAfter>>;
+    await act(async () => { outcome = await actions.result.current.extendRefundAfter(39n, 9_000n); });
+
+    expect(outcome).toEqual({
+      status: "precondition",
+      error: {
+        name: "EscrowPreconditionError",
+        code: "InvalidRefundExtension",
+        method: "extend_refund_after",
+        message: "extend_refund_after: refundAfter has already passed.",
+      },
+    });
+    expect(actions.result.current.error).toBeNull();
+  });
+
+  it("prepares, hands off for the second signature, and submits an extendRefundAfter call", async () => {
+    const payerSigner = { address: "GPAYER", signTransaction: vi.fn() } as never;
+    const releaserSigner = { address: "GRELEASER", signTransaction: vi.fn() } as never;
+    const client = fakeClient();
+    const wrapper = wrapperFor(client);
+    const state = renderHook(() => useEscrow(40n), { wrapper });
+    await waitFor(() => expect(state.result.current.isSuccess).toBe(true));
+
+    const payerActions = renderHook(() => useEscrowActions(payerSigner), { wrapper });
+    let prepared!: Awaited<ReturnType<typeof payerActions.result.current.prepareExtendRefundAfter>>;
+    await act(async () => {
+      prepared = await payerActions.result.current.prepareExtendRefundAfter(40n, 9_000n, {
+        releaser: "GRELEASER",
+      });
+    });
+    expect(prepared.status).toBe("success");
+    expect(client.prepareLifecycleCall).toHaveBeenCalledWith({
+      call: {
+        method: "extend_refund_after",
+        escrowId: 40n,
+        payer: "GPAYER",
+        releaser: "GRELEASER",
+        newDeadline: 9_000n,
+      },
+    });
+    expect(client.getEscrow).toHaveBeenCalledTimes(1);
+
+    const releaserActions = renderHook(() => useEscrowActions(releaserSigner), { wrapper });
+    let signed!: Awaited<ReturnType<typeof releaserActions.result.current.signExtendRefundAfter>>;
+    await act(async () => {
+      signed = await releaserActions.result.current.signExtendRefundAfter(
+        (prepared as { status: "success"; data: ReturnType<typeof preparedExtend> }).data,
+      );
+    });
+    expect(signed.status).toBe("success");
+    expect(client.signLifecycleCall).toHaveBeenCalledWith(expect.objectContaining({ method: "extend_refund_after" }), releaserSigner);
+
+    let submitted!: Awaited<ReturnType<typeof payerActions.result.current.submitExtendRefundAfter>>;
+    await act(async () => {
+      submitted = await payerActions.result.current.submitExtendRefundAfter(
+        (signed as { status: "success"; data: ReturnType<typeof preparedExtend> }).data,
+        40n,
+      );
+    });
+    expect(submitted).toEqual({ status: "success", data: { txHash: "submit-hash" } });
+    expect(client.submitLifecycleCall).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "extend_refund_after", pendingSigners: ["GRELEASER"] }),
+      payerSigner,
+      "extend_refund_after",
+    );
+    await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
   });
 
   it("still resolves a wallet rejection for accept", async () => {
