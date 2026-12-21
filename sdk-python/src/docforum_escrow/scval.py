@@ -13,8 +13,15 @@ from typing import Any, TypeVar
 
 from stellar_sdk import Address, scval, xdr
 
-from .errors import InvalidArgumentError
-from .types import Escrow, EscrowStatus, PayeeShare, SolvencyReport
+from .errors import InvalidArgumentError, InvalidVestingScheduleError
+from .types import (
+    Escrow,
+    EscrowStatus,
+    PayeeShare,
+    SolvencyReport,
+    VestingInfo,
+    VestingSchedule,
+)
 
 T = TypeVar("T")
 
@@ -102,6 +109,39 @@ def option(value: T | None, encode: Callable[[T], xdr.SCVal]) -> xdr.SCVal:
     return scval.to_void() if value is None else encode(value)
 
 
+def vesting_schedule(value: Any) -> xdr.SCVal:
+    """A ``VestingSchedule`` struct (``SCMap`` with sorted symbol keys).
+
+    Validates ``u64`` timestamp types first, then checks the contract's
+    schedule bounds (``start < end`` and ``start <= cliff <= end``), raising
+    :class:`~docforum_escrow.errors.InvalidVestingScheduleError` on invalid
+    bounds before any request is sent.
+    """
+    if not isinstance(value, VestingSchedule):
+        raise InvalidArgumentError(
+            f"schedule must be a VestingSchedule, got {type(value).__name__}"
+        )
+    start_val = u64("schedule.start", value.start)
+    end_val = u64("schedule.end", value.end)
+    cliff_val = option(value.cliff, lambda v: u64("schedule.cliff", v))
+    if value.start >= value.end:
+        raise InvalidVestingScheduleError(
+            "vesting schedule start must be before end (InvalidVestingSchedule)"
+        )
+    if value.cliff is not None and (value.cliff < value.start or value.cliff > value.end):
+        raise InvalidVestingScheduleError(
+            "vesting cliff must be between start and end (InvalidVestingSchedule)"
+        )
+    # Soroban encodes structs as SCMap with symbol keys in alphabetical order.
+    return scval.to_map(
+        {
+            scval.to_symbol("cliff"): cliff_val,
+            scval.to_symbol("end"): end_val,
+            scval.to_symbol("start"): start_val,
+        }
+    )
+
+
 # ── decoding ──
 
 
@@ -122,6 +162,10 @@ def to_native(value: xdr.SCVal) -> Any:
 
 def decode_u64(value: xdr.SCVal) -> int:
     return scval.from_uint64(value)
+
+
+def decode_i128(value: xdr.SCVal) -> int:
+    return scval.from_int128(value)
 
 
 def decode_string(value: xdr.SCVal) -> str:
@@ -234,3 +278,45 @@ def decode_escrow(value: xdr.SCVal) -> Escrow:
         )
     except KeyError as exc:
         raise ValueError(f"EscrowData is missing field {exc.args[0]!r}") from exc
+
+
+def _require_decoded_int(label: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{label} must be an int, got {type(value).__name__}")
+    return value
+
+
+def decode_vesting_schedule(value: xdr.SCVal | Any) -> VestingSchedule:
+    """``VestingSchedule`` (a struct, so an ``SCMap`` keyed by field symbols)."""
+    data = to_native(value) if isinstance(value, xdr.SCVal) else value
+    if not isinstance(data, dict):
+        raise ValueError("VestingSchedule must decode to a map")
+    try:
+        start = _require_decoded_int("VestingSchedule.start", data["start"])
+        end = _require_decoded_int("VestingSchedule.end", data["end"])
+    except KeyError as exc:
+        raise ValueError(f"VestingSchedule is missing field {exc.args[0]!r}") from exc
+    raw_cliff = data.get("cliff")
+    cliff = None if raw_cliff is None else _require_decoded_int("VestingSchedule.cliff", raw_cliff)
+    return VestingSchedule(start=start, end=end, cliff=cliff)
+
+
+def decode_vesting_info(value: xdr.SCVal) -> VestingInfo:
+    """``VestingInfo`` returned by ``get_vesting(escrow_id)``."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("VestingInfo must decode to a map")
+    try:
+        return VestingInfo(
+            schedule=decode_vesting_schedule(data["schedule"]),
+            total_amount=_require_decoded_int("VestingInfo.total_amount", data["total_amount"]),
+            vested_amount=_require_decoded_int("VestingInfo.vested_amount", data["vested_amount"]),
+            withdrawn_amount=_require_decoded_int(
+                "VestingInfo.withdrawn_amount", data["withdrawn_amount"]
+            ),
+            claimable_amount=_require_decoded_int(
+                "VestingInfo.claimable_amount", data["claimable_amount"]
+            ),
+        )
+    except KeyError as exc:
+        raise ValueError(f"VestingInfo is missing field {exc.args[0]!r}") from exc
