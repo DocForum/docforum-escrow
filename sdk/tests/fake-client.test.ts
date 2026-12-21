@@ -152,3 +152,166 @@ describe("FakeEscrowClient unique creation (issue #469)", () => {
     expect("existing" in second).toBe(false);
   });
 });
+
+describe("FakeEscrowClient contract fidelity (issue #613)", () => {
+  it("reclaims settled escrow records on Released, Refunded, and Cancelled while getStatus keeps answering", async () => {
+    const fake = client();
+    const payeeKp = Keypair.random();
+
+    const released = await fake.createEscrow({
+      payer,
+      payee: payeeKp.publicKey(),
+      token: "CTOKEN",
+      amount: 500n,
+      conditionRef: "reclaim-release",
+      releaser: releaser.publicKey(),
+    });
+    await fake.release({ escrowId: released.escrowId, caller: releaser });
+    expect(await fake.getStatus(released.escrowId)).toBe("Released");
+    await expect(fake.getEscrow(released.escrowId)).rejects.toMatchObject({ code: "NotFound" });
+    await expect(fake.release({ escrowId: released.escrowId, caller: releaser }))
+      .rejects.toMatchObject({ code: "NotFunded" });
+
+    const refunded = await fake.createEscrow({
+      payer,
+      payee: payeeKp.publicKey(),
+      token: "CTOKEN",
+      amount: 300n,
+      conditionRef: "reclaim-refund",
+      releaser: releaser.publicKey(),
+    });
+    await fake.refund({ escrowId: refunded.escrowId, caller: releaser });
+    expect(await fake.getStatus(refunded.escrowId)).toBe("Refunded");
+    await expect(fake.getEscrow(refunded.escrowId)).rejects.toMatchObject({ code: "NotFound" });
+
+    const cancelled = await fake.createEscrow({
+      payer,
+      payee: payeeKp.publicKey(),
+      token: "CTOKEN",
+      amount: 200n,
+      conditionRef: "reclaim-cancel",
+      releaser: releaser.publicKey(),
+      requiresAcceptance: true,
+    });
+    await fake.cancel({ escrowId: cancelled.escrowId, payer });
+    expect(await fake.getStatus(cancelled.escrowId)).toBe("Cancelled");
+    await expect(fake.getEscrow(cancelled.escrowId)).rejects.toMatchObject({ code: "NotFound" });
+  });
+
+  it("enforces AcceptanceRequired on release until the payee accepts", async () => {
+    const fake = client();
+    const payeeKp = Keypair.random();
+    const { escrowId } = await fake.createEscrow({
+      payer,
+      payee: payeeKp.publicKey(),
+      token: "CTOKEN",
+      amount: 500n,
+      conditionRef: "acceptance-gate",
+      releaser: releaser.publicKey(),
+      requiresAcceptance: true,
+    });
+
+    await expect(fake.release({ escrowId, caller: releaser }))
+      .rejects.toMatchObject({ code: "AcceptanceRequired" });
+    expect(await fake.getStatus(escrowId)).toBe("Funded");
+
+    await expect(fake.accept({ escrowId, payee: stranger }))
+      .rejects.toMatchObject({ code: "Unauthorized" });
+    await fake.accept({ escrowId, payee: payeeKp });
+    expect((await fake.getEscrow(escrowId)).acceptedAt).toBe(clock.now());
+
+    await expect(fake.accept({ escrowId, payee: payeeKp }))
+      .rejects.toMatchObject({ code: "AlreadyAccepted" });
+    await expect(fake.cancel({ escrowId, payer }))
+      .rejects.toMatchObject({ code: "AlreadyAccepted" });
+
+    await fake.release({ escrowId, caller: releaser });
+    expect(await fake.getStatus(escrowId)).toBe("Released");
+    expect(fake.getSettlement(escrowId)).toMatchObject({
+      status: "Released",
+      recipient: payeeKp.publicKey(),
+      amount: 500n,
+    });
+  });
+
+  it("enforces ReleaseTooEarly using the fake clock and validates releaseNotBefore on creation", async () => {
+    const fake = client();
+    const releaseNotBefore = clock.now() + 60n;
+    const refundAfter = clock.now() + 120n;
+
+    await expect(
+      fake.createEscrow({
+        payer,
+        payee: "GPAYEE",
+        token: "CTOKEN",
+        amount: 500n,
+        conditionRef: "invalid-rnb-past",
+        releaser: releaser.publicKey(),
+        releaseNotBefore: clock.now() - 1n,
+      }),
+    ).rejects.toMatchObject({ code: "InvalidReleaseNotBefore" });
+
+    await expect(
+      fake.createEscrow({
+        payer,
+        payee: "GPAYEE",
+        token: "CTOKEN",
+        amount: 500n,
+        conditionRef: "invalid-rnb-after-refund",
+        releaser: releaser.publicKey(),
+        releaseNotBefore: refundAfter + 1n,
+        refundAfter,
+      }),
+    ).rejects.toMatchObject({ code: "InvalidReleaseNotBefore" });
+
+    const { escrowId } = await fake.createEscrow({
+      payer,
+      payee: "GPAYEE",
+      token: "CTOKEN",
+      amount: 500n,
+      conditionRef: "time-locked-release",
+      releaser: releaser.publicKey(),
+      releaseNotBefore,
+      refundAfter,
+    });
+
+    await expect(fake.release({ escrowId, caller: releaser }))
+      .rejects.toMatchObject({ code: "ReleaseTooEarly" });
+
+    clock.advanceBy(59);
+    await expect(fake.release({ escrowId, caller: releaser }))
+      .rejects.toMatchObject({ code: "ReleaseTooEarly" });
+
+    clock.advanceBy(1);
+    await fake.release({ escrowId, caller: releaser });
+    expect(await fake.getStatus(escrowId)).toBe("Released");
+  });
+
+  it("allows voluntary payee refunds and records refundTo as the settlement recipient", async () => {
+    const fake = client();
+    const payeeKp = Keypair.random();
+    const sponsorRefundTo = Keypair.random().publicKey();
+
+    const { escrowId } = await fake.createEscrow({
+      payer,
+      payee: payeeKp.publicKey(),
+      token: "CTOKEN",
+      amount: 750n,
+      conditionRef: "payee-voluntary-refund",
+      releaser: releaser.publicKey(),
+      refundTo: sponsorRefundTo,
+    });
+
+    await fake.refund({ escrowId, caller: payeeKp });
+
+    expect(await fake.getStatus(escrowId)).toBe("Refunded");
+    await expect(fake.getEscrow(escrowId)).rejects.toMatchObject({ code: "NotFound" });
+    expect(fake.getSettlement(escrowId)).toEqual({
+      escrowId,
+      status: "Refunded",
+      token: "CTOKEN",
+      recipient: sponsorRefundTo,
+      amount: 750n,
+    });
+  });
+});
