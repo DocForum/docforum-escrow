@@ -8,9 +8,11 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { EscrowClient, networks } from "../src/index.js";
 import {
   beginPhase,
+  otelMeter,
   spanName,
   tracePhase,
   type EscrowInstrumentationEvent,
+  type EscrowMeter,
   type EscrowTracer,
 } from "../src/instrumentation.js";
 
@@ -189,5 +191,109 @@ describe("tracePhase / beginPhase helpers", () => {
   it("keeps a no-op handle when disabled", async () => {
     const handle = beginPhase(undefined, "submit", { "contract.id": "C1", "contract.function": "release" });
     expect(() => { handle.start(); handle.end(); }).not.toThrow();
+  });
+});
+
+function fakeMeter() {
+  const created: { kind: string; name: string; unit?: string }[] = [];
+  const durations: { value: number; attributes?: Record<string, string | number | boolean> }[] = [];
+  const errors: { value: number; attributes?: Record<string, string | number | boolean> }[] = [];
+  const meter: EscrowMeter = {
+    createHistogram(name, options) {
+      created.push({ kind: "histogram", name, unit: options?.unit });
+      return { record: (value, attributes) => durations.push({ value, attributes }) };
+    },
+    createCounter(name, options) {
+      created.push({ kind: "counter", name, unit: options?.unit });
+      return { add: (value, attributes) => errors.push({ value, attributes }) };
+    },
+  };
+  return { meter, created, durations, errors };
+}
+
+describe("phase metrics", () => {
+  it("records a duration histogram per phase when only a meter is given", async () => {
+    const { meter, created, durations, errors } = fakeMeter();
+    const { invoke } = invokeClient({
+      contractId,
+      rpcUrl: "https://rpc.example.test",
+      instrumentation: { meter, includeAddresses: true },
+    });
+
+    await invoke("release", 42n, async () => fakeTx(), { address: Keypair.random().publicKey() });
+
+    expect(created).toEqual([
+      { kind: "histogram", name: "escrow.phase.duration", unit: "ms" },
+      { kind: "counter", name: "escrow.phase.errors", unit: "{error}" },
+    ]);
+    expect(durations.map((entry) => entry.attributes?.["escrow.phase"])).toEqual([
+      "simulate",
+      "sign",
+      "submit",
+      "confirm",
+    ]);
+    for (const entry of durations) {
+      expect(typeof entry.value).toBe("number");
+      expect(entry.value).toBeGreaterThanOrEqual(0);
+      // Low cardinality only: no contract id, escrow id, hash or address,
+      // even with includeAddresses on.
+      expect(entry.attributes).toEqual({
+        "escrow.phase": entry.attributes?.["escrow.phase"],
+        "contract.function": "release",
+        "error.type": "none",
+      });
+    }
+    expect(errors).toEqual([]);
+  });
+
+  it("counts a failed phase by error class", async () => {
+    const { meter, durations, errors } = fakeMeter();
+    const { invoke } = invokeClient({
+      contractId,
+      rpcUrl: "https://rpc.example.test",
+      instrumentation: { meter },
+    });
+    const tx = fakeTx();
+    class RpcUnavailable extends Error {}
+    tx.send.mockRejectedValueOnce(new RpcUnavailable("RPC unavailable"));
+
+    await expect(invoke("release", 3n, async () => tx)).rejects.toThrow("RPC unavailable");
+
+    expect(errors.map((entry) => entry.attributes)).toEqual([
+      { "escrow.phase": "submit", "contract.function": "release", "error.type": "RpcUnavailable" },
+      { "escrow.phase": "confirm", "contract.function": "release", "error.type": "RpcUnavailable" },
+    ]);
+    expect(errors.every((entry) => entry.value === 1)).toBe(true);
+    const failed = durations.filter((entry) => entry.attributes?.["error.type"] !== "none");
+    expect(failed.map((entry) => entry.attributes?.["escrow.phase"])).toEqual(["submit", "confirm"]);
+  });
+
+  it("records nothing without a meter and ignores a throwing meter", async () => {
+    const { created, durations } = fakeMeter();
+    await tracePhase(
+      { onEvent: () => {} },
+      "simulate",
+      { "contract.id": "C1", "contract.function": "get_status" },
+      async () => "ok",
+    );
+    expect(created).toEqual([]);
+    expect(durations).toEqual([]);
+
+    const throwing: EscrowMeter = {
+      createHistogram: () => { throw new Error("meter boom"); },
+      createCounter: () => { throw new Error("meter boom"); },
+    };
+    await expect(
+      tracePhase(
+        { meter: throwing },
+        "simulate",
+        { "contract.id": "C1", "contract.function": "get_status" },
+        async () => "ok",
+      ),
+    ).resolves.toBe("ok");
+  });
+
+  it("otelMeter resolves to undefined when the optional peer is not installed", async () => {
+    await expect(otelMeter()).resolves.toBeUndefined();
   });
 });
