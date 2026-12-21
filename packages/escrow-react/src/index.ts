@@ -39,6 +39,7 @@ export {
   asError,
   isEscrowPreconditionError,
   isEventCursorExpiredError,
+  isNotFoundOrNotFundedError,
   isTerminalStatus,
   isUserRejection,
 } from "./errors.js";

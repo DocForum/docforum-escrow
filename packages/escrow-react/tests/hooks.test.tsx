@@ -224,6 +224,157 @@ describe("terminal statuses (issue #336)", () => {
   });
 });
 
+describe("reclaimed settled escrows (issue #557)", () => {
+  function sdkError(name: "NotFoundError" | "NotFundedError", contractError: "NotFound" | "NotFunded", code: number) {
+    return Object.assign(new Error(`Escrow contract rejected the call: ${contractError}`), {
+      name,
+      contractError,
+      code,
+    });
+  }
+
+  it("resolves a reclaimed escrow to its terminal status via getStatus and stops polling", async () => {
+    vi.useFakeTimers();
+    const initial = escrow("Funded", undefined, 2_500_000n);
+    const client = fakeClient({
+      getEscrow: vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockRejectedValue(sdkError("NotFoundError", "NotFound", 1)),
+      getStatus: vi.fn(async () => "Released" as EscrowStatus),
+    });
+
+    const { result } = renderHook(() => useEscrow(557n), {
+      wrapper: wrapperFor(client, makeQueryClient(), 5_000),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.isSuccess).toBe(true);
+    expect(result.current.data?.status).toBe("Funded");
+    expect(client.getEscrow).toHaveBeenCalledTimes(1);
+    expect(client.getStatus).not.toHaveBeenCalled();
+
+    // Advance one poll interval: getEscrow fails with NotFoundError after
+    // reclamation, so useEscrow falls back to getStatus and stops polling.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(result.current.isSuccess).toBe(true);
+    expect(result.current.error).toBeNull();
+    expect(result.current.data).toEqual({ ...initial, status: "Released" });
+    expect(client.getEscrow).toHaveBeenCalledTimes(2);
+    expect(client.getStatus).toHaveBeenCalledTimes(1);
+    expect(client.getStatus).toHaveBeenCalledWith(557n);
+
+    // Several more poll intervals must not trigger any further getEscrow or getStatus calls.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(client.getEscrow).toHaveBeenCalledTimes(2);
+    expect(client.getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles NotFundedError on reclamation and preserves the last snapshot", async () => {
+    vi.useFakeTimers();
+    const initial = escrow("Funded", 1_000n, 750_000n);
+    const client = fakeClient({
+      getEscrow: vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockRejectedValue(sdkError("NotFundedError", "NotFunded", 4)),
+      getStatus: vi.fn(async () => "Refunded" as EscrowStatus),
+    });
+
+    const { result } = renderHook(() => useEscrow(558n), {
+      wrapper: wrapperFor(client, makeQueryClient(), 5_000),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data?.status).toBe("Funded");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(result.current.isSuccess).toBe(true);
+    expect(result.current.data).toEqual({ ...initial, status: "Refunded" });
+    expect(client.getStatus).toHaveBeenCalledWith(558n);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(client.getEscrow).toHaveBeenCalledTimes(2);
+    expect(client.getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("still surfaces NotFound for an escrow id that never existed", async () => {
+    const notFound = sdkError("NotFoundError", "NotFound", 1);
+    const client = fakeClient({
+      getEscrow: vi.fn().mockRejectedValue(notFound),
+      getStatus: vi.fn(async () => "Released" as EscrowStatus),
+    });
+
+    const { result } = renderHook(() => useEscrow(999_999n, { pollIntervalMs: 0 }), {
+      wrapper: wrapperFor(client),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error).toBe(notFound);
+    expect(result.current.data).toBeUndefined();
+    expect(client.getStatus).not.toHaveBeenCalled();
+  });
+
+  it("keeps polling on transient non-not-found errors without calling getStatus", async () => {
+    vi.useFakeTimers();
+    const initial = escrow("Funded");
+    const rpcError = new Error("RPC connection dropped");
+    const client = fakeClient({
+      getEscrow: vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockRejectedValueOnce(rpcError)
+        .mockResolvedValueOnce(escrow("Funded", undefined, 1_500_000n)),
+      getStatus: vi.fn(async () => "Released" as EscrowStatus),
+    });
+
+    const { result } = renderHook(() => useEscrow(559n), {
+      wrapper: wrapperFor(client, makeQueryClient(), 5_000),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data?.status).toBe("Funded");
+    expect(result.current.error).toBeNull();
+    expect(result.current.isError).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(client.getEscrow).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBe(rpcError);
+    expect(result.current.isError).toBe(true);
+    expect(client.getStatus).not.toHaveBeenCalled();
+
+    // Still polling: recovers on the next interval.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(result.current.isSuccess).toBe(true);
+    expect(result.current.data?.amount).toBe(1_500_000n);
+    expect(client.getEscrow).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("useEscrowActions", () => {
   it("releases with the hook signer and invalidates the escrow cache", async () => {
     const signer = { address: "GSIGNER", signTransaction: vi.fn() } as never;
