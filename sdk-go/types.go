@@ -91,8 +91,8 @@ type CreateEscrowParams struct {
 }
 
 // CreateEscrowResult is returned by CreateEscrow, CreateEscrowWithReleasers,
-// CreateEscrowWithReleaseTime, CreateEscrowWithAcceptance and
-// CreatePooledEscrow.
+// CreateEscrowWithReleaseTime, CreateEscrowWithAcceptance,
+// CreatePooledEscrow and CreatePooledQuorumEscrow.
 type CreateEscrowResult struct {
 	EscrowID uint64
 	TxHash   string
@@ -157,9 +157,11 @@ type CreateEscrowWithAcceptanceParams struct {
 
 // CreatePooledEscrowParams are the arguments for a pooled escrow: one
 // agreement funded by many contributors (create_pooled_escrow, issue #113 and
-// docs/adr/0011). FundingTarget is in raw token units and must be positive;
-// FundingDeadline is unix seconds and must be in the future. The creator funds
-// nothing at creation.
+// docs/adr/0011; or create_pooled_release_deadline when ReleaseDeadline is set,
+// issue #288). FundingTarget is in raw token units and must be positive;
+// FundingDeadline is unix seconds and must be in the future. If ReleaseDeadline
+// is set, it must be strictly after FundingDeadline. The creator funds nothing
+// at creation.
 type CreatePooledEscrowParams struct {
 	// Creator is optional; it defaults to the configured signer's address.
 	Creator         string
@@ -168,6 +170,29 @@ type CreatePooledEscrowParams struct {
 	FundingTarget   *big.Int
 	ConditionRef    string
 	Releaser        string
+	FundingDeadline uint64
+	// ReleaseDeadline is an optional unix-seconds deadline strictly after
+	// FundingDeadline. When set, CreatePooledEscrow routes to
+	// create_pooled_release_deadline so contributors can claim_refund if a
+	// fully funded pool is not released in time; when nil, it calls
+	// create_pooled_escrow for backward compatibility with older deployments.
+	ReleaseDeadline *uint64
+}
+
+// CreatePooledQuorumEscrowParams are the arguments for a pooled escrow settled
+// by an M-of-N releaser set (create_pooled_quorum_escrow, issue #290). It takes
+// the same funding rules as CreatePooledEscrow, with 1..10 distinct releasers
+// and 1 <= Threshold <= len(Releasers); a fully funded round requires Threshold
+// approvals through ReleaseWithApprovals.
+type CreatePooledQuorumEscrowParams struct {
+	// Creator is optional; it defaults to the configured signer's address.
+	Creator         string
+	Payee           string
+	Token           string
+	FundingTarget   *big.Int
+	ConditionRef    string
+	Releasers       []string
+	Threshold       uint32
 	FundingDeadline uint64
 }
 

@@ -455,6 +455,116 @@ func TestIntegrationPooledFailedRoundTwoClaims(t *testing.T) {
 	}
 }
 
+func TestIntegrationPooledReleaseDeadlineAndCloseFailedRound(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	creator, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fundingDeadline := uint64(time.Now().Unix()) + 15
+	releaseDeadline := fundingDeadline + 120
+	created, err := client.CreatePooledEscrow(ctx, escrow.CreatePooledEscrowParams{
+		Creator:         creator.Address(),
+		Payee:           keypair.MustRandom().Address(),
+		Token:           os.Getenv("ESCROW_TOKEN_ID"),
+		FundingTarget:   big.NewInt(50_000_000),
+		ConditionRef:    fmt.Sprintf("go-sdk-pool-rd-%d", time.Now().UnixNano()),
+		Releaser:        creator.Address(),
+		FundingDeadline: fundingDeadline,
+		ReleaseDeadline: &releaseDeadline,
+	})
+	if err != nil {
+		t.Fatalf("create pooled escrow with release deadline: %v", err)
+	}
+
+	pooled, err := client.GetPooled(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get pooled: %v", err)
+	}
+	if pooled.ReleaseDeadline == nil || *pooled.ReleaseDeadline != releaseDeadline {
+		t.Fatalf("release deadline = %v, want %d", pooled.ReleaseDeadline, releaseDeadline)
+	}
+
+	// Invalid release deadline (<= funding deadline) is rejected by the contract.
+	badReleaseDeadline := fundingDeadline
+	if _, err := client.CreatePooledEscrow(ctx, escrow.CreatePooledEscrowParams{
+		Creator:         creator.Address(),
+		Payee:           keypair.MustRandom().Address(),
+		Token:           os.Getenv("ESCROW_TOKEN_ID"),
+		FundingTarget:   big.NewInt(50_000_000),
+		ConditionRef:    fmt.Sprintf("go-sdk-pool-bad-rd-%d", time.Now().UnixNano()),
+		Releaser:        creator.Address(),
+		FundingDeadline: fundingDeadline + 60,
+		ReleaseDeadline: &badReleaseDeadline,
+	}); !errors.Is(err, escrow.ErrInvalidReleaseDeadline) {
+		t.Fatalf("invalid release deadline = %v, want ErrInvalidReleaseDeadline", err)
+	}
+
+	// Zero-contribution failed round can be closed permissionlessly after fundingDeadline.
+	for uint64(time.Now().Unix()) <= fundingDeadline+3 {
+		time.Sleep(time.Second)
+	}
+	if _, err := client.CloseFailedRound(ctx, created.EscrowID); err != nil {
+		t.Fatalf("close failed round: %v", err)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status after close: %v", err)
+	} else if status != escrow.EscrowStatusRefunded {
+		t.Fatalf("status after close = %s, want Refunded", status)
+	}
+}
+
+func TestIntegrationPooledQuorumEscrow(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	creator, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contributor := contributorSigner(t)
+
+	deadline := uint64(time.Now().Unix()) + 120
+	created, err := client.CreatePooledQuorumEscrow(ctx, escrow.CreatePooledQuorumEscrowParams{
+		Creator:         creator.Address(),
+		Payee:           keypair.MustRandom().Address(),
+		Token:           os.Getenv("ESCROW_TOKEN_ID"),
+		FundingTarget:   big.NewInt(50_000_000),
+		ConditionRef:    fmt.Sprintf("go-sdk-pool-quorum-%d", time.Now().UnixNano()),
+		Releasers:       []string{creator.Address(), contributor.Address()},
+		Threshold:       2,
+		FundingDeadline: deadline,
+	})
+	if err != nil {
+		t.Fatalf("create pooled quorum escrow: %v", err)
+	}
+
+	stored, err := client.GetEscrow(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get escrow: %v", err)
+	}
+	if len(stored.Releasers) != 2 || stored.Threshold != 2 {
+		t.Fatalf("quorum config = %d releasers / threshold %d, want 2/2", len(stored.Releasers), stored.Threshold)
+	}
+
+	if _, err := client.Contribute(ctx, created.EscrowID, creator, big.NewInt(50_000_000)); err != nil {
+		t.Fatalf("contribute full target: %v", err)
+	}
+	if _, err := client.ReleaseWithApprovals(ctx, created.EscrowID, []escrow.Signer{creator, contributor}); err != nil {
+		t.Fatalf("release pooled quorum escrow: %v", err)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status: %v", err)
+	} else if status != escrow.EscrowStatusReleased {
+		t.Fatalf("status = %s, want Released", status)
+	}
+}
+
 func TestIntegrationBatchCreateAndSettle(t *testing.T) {
 	client := integrationClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
