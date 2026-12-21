@@ -47,15 +47,21 @@ cd sdk
 npm ci
 npm run typecheck
 npm run build
-npm run test:offline   # no network: event fixtures + quorum input validation
-npm test               # also runs the live-testnet suite — see below
+npm run test:offline   # offline: event fixtures + quorum input validation (same as `npm test`)
+npm test               # offline suite (alias for test:offline)
+npm run test:integration  # live testnet: funds accounts via Friendbot
+npm run test:futurenet    # futurenet suite
 ```
 
-`npm test` includes `tests/testnet-integration.test.ts`, which funds accounts
-through Friendbot and talks to the live testnet contract. CI deliberately runs
-only offline checks (`test:offline`, `test:runtime`, browser smoke) for the SDK;
-run `npm test` locally when your change touches network calls, and expect it to
-need a testnet deployment that actually has the methods you're testing.
+`npm test` and `npm run test:offline` run the offline project only;
+`tests/testnet-integration.test.ts` (run via `npm run test:integration`)
+funds accounts through Friendbot and talks to the live testnet contract, and
+`npm run test:futurenet` runs the futurenet project. CI deliberately runs only
+offline checks (`test:offline`, `test:runtime`, browser smoke) for the SDK;
+run `npm run test:integration` locally when your change touches network calls,
+and expect it to need a testnet deployment that actually has the methods you're
+testing. To run the SDK conformance suite against a local quickstart, use
+`make dev` from the repository root.
 
 The SDK is published to npm as `@docforum/escrow-sdk` via an automated,
 provenance-signed release workflow — see [Releasing the SDK](#releasing-the-sdk)
@@ -190,6 +196,23 @@ The `sdk-bindings` CI job rewrites nothing: it fails and tells you to
 regenerate. Full steps live in `sdk/src/generated/README.md`. A regenerated
 binding that changes the SDK's public surface is also a semver bump
 (hard rule 3) and needs a changeset.
+
+## SDK browser bundle-size budget
+
+`sdk-node` CI enforces raw and gzipped byte budgets on the browser smoke
+bundle (`sdk/bundle-budget.json`) for both the full bundle (`total`) and
+the SDK's own code with `@stellar/stellar-sdk` externalized (`sdkOnly`).
+
+To check locally after building the SDK:
+
+```bash
+cd sdk && npm run build && npm run check:bundle-budget
+```
+
+If an intentional feature or dependency change pushes the bundle past the
+budget, raise the affected `gzipBytes` / `rawBytes` limits in
+`sdk/bundle-budget.json` (keeping a small margin above the printed
+actuals) and explain why the growth is needed in your PR description.
 
 ## 4. Opening the PR
 
