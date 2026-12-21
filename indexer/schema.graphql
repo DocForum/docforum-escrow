@@ -22,6 +22,17 @@ type Escrow @entity {
   scheduleId: BigInt @index
 }
 
+type Contribution @entity {
+  id: ID!
+  escrowId: BigInt! @index
+  contributor: String! @index
+  amount: BigInt!
+  refunded: Boolean!
+  updatedLedger: BigInt!
+  """The last event folded into this record, so a replayed event is a no-op."""
+  lastEventId: String
+}
+
 type EscrowEvent @entity {
   id: ID!
   escrowId: BigInt! @index
