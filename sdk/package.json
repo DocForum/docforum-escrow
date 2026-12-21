@@ -21,12 +21,12 @@
       "import": "./dist/esm/testing.js"
     },
     "./signers/wallets-kit": {
-      "types": "./dist/signers/wallets-kit.d.ts",
-      "import": "./dist/signers/wallets-kit.js"
+      "types": "./dist/esm/signers/wallets-kit.d.ts",
+      "import": "./dist/esm/signers/wallets-kit.js"
     },
     "./signers/ledger": {
-      "types": "./dist/signers/ledger.d.ts",
-      "import": "./dist/signers/ledger.js"
+      "types": "./dist/esm/signers/ledger.d.ts",
+      "import": "./dist/esm/signers/ledger.js"
     }
   },
   "files": [
@@ -57,7 +57,8 @@
     "smoke:cjs": "node smoke/cjs.cjs",
     "smoke:esm": "node smoke/esm.mjs",
     "smoke:browser": "vite build --config smoke/browser/vite.config.mjs",
-    "smoke": "npm run smoke:cjs && npm run smoke:esm && npm run smoke:browser"
+    "smoke": "npm run smoke:cjs && npm run smoke:esm && npm run smoke:pack && npm run smoke:browser",
+    "smoke:pack": "node smoke/pack.mjs"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "^16.0.1"
