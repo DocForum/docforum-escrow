@@ -23,6 +23,10 @@
 // ("schedule", "created"); the bare name in prose does not. A `publish` whose
 // first topic is not a literal cannot be checked, so it is reported as well.
 // No dependencies.
+//
+// It also checks the README Documentation index (issue #587): every .md file
+// under docs/, except docs/adr/ and docs/futurenet-compatibility-reports/,
+// must be linked from README.md or a pending docs.d fragment targeting it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -236,13 +240,64 @@ export function eventsMessage(missing) {
   return out.join('\n');
 }
 
+// Doc files that must appear in the README index, as repo-relative paths.
+export function docFiles(root) {
+  const docsDir = path.join(root, 'docs');
+  if (!fs.existsSync(docsDir)) return [];
+  const out = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, e.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (e.isDirectory()) {
+        if (rel === 'docs/adr' || rel === 'docs/futurenet-compatibility-reports') continue;
+        walk(full);
+      } else if (e.name.endsWith('.md')) out.push(rel);
+    }
+  };
+  walk(docsDir);
+  return out;
+}
+
+export function findUnlistedDocs(root) {
+  const readmePath = path.join(root, 'README.md');
+  const readme = fs.existsSync(readmePath) ? fs.readFileSync(readmePath, 'utf8') : '';
+  const fragDir = path.join(root, 'docs.d');
+  let fragText = '';
+  if (fs.existsSync(fragDir)) {
+    for (const f of fs.readdirSync(fragDir).filter((n) => n.endsWith('.md') && n !== 'README.md').sort()) {
+      const text = fs.readFileSync(path.join(fragDir, f), 'utf8');
+      if (/^file:\s*README\.md\s*$/m.test(text)) fragText += text + '\n';
+    }
+  }
+  const linked = readme + '\n' + fragText;
+  return docFiles(root).filter((rel) => !linked.includes(`](${rel})`) && !linked.includes(`](./${rel})`));
+}
+
+export function unlistedMessage(missing) {
+  return [
+    `${missing.length} doc(s) under docs/ are not linked from the README Documentation table:`,
+    ...missing.map((n) => `  - ${n}`),
+    '',
+    'Add a row through a docs.d fragment (do not edit README.md directly), e.g.:',
+    '',
+    '---',
+    'file: README.md',
+    'section: Documentation',
+    '---',
+    ...missing.map((n) => `| [\`${n}\`](${n}) | One-line purpose. |`),
+  ].join('\n');
+}
+
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
   const missing = findMissing(root);
   const missingEvents = findMissingEvents(root);
+  const unlisted = findUnlistedDocs(root);
   if (missing.length) console.error(message(missing));
   if (missing.length && missingEvents.length) console.error('');
   if (missingEvents.length) console.error(eventsMessage(missingEvents));
-  if (missing.length || missingEvents.length) process.exit(1);
-  console.log('surface docs: every public function and published event is covered');
+  if (unlisted.length) console.error(unlistedMessage(unlisted));
+  if (missing.length || missingEvents.length || unlisted.length) process.exit(1);
+  console.log('surface docs: every public function and published event is covered, every doc is listed in the README');
 }

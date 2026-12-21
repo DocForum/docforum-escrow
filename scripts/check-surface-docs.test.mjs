@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { contractEvents, eventsMessage, findMissing, findMissingEvents, message, snakeCase } from './check-surface-docs.mjs';
+import { contractEvents, eventsMessage, findMissing, findMissingEvents, findUnlistedDocs, message, snakeCase, unlistedMessage } from './check-surface-docs.mjs';
 
 function repo({ block, fragments = {} }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'surface-'));
@@ -165,4 +165,28 @@ test('a publish whose first topic is not a literal is reported as unreadable', (
   const missing = findMissingEvents(eventRepo({ src, events: '`("action", id)`' }));
   assert.deepEqual(missing.map((e) => [e.topics, e.line]), [[[], 2], [[], 7]]);
   assert.match(eventsMessage(missing), /2 events\(\)\.publish call\(s\) have a first topic that is not a symbol_short!\/Symbol::new literal/);
+});
+
+test('a doc not linked from the README fails, adr and futurenet are exempt', () => {
+  const root = repo({ block: 'alpha(a) -> ()\nbeta(b) -> ()' });
+  fs.mkdirSync(path.join(root, 'docs', 'adr'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'docs', 'futurenet-compatibility-reports'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'docs', 'runbooks'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'listed.md'), '# Listed\n');
+  fs.writeFileSync(path.join(root, 'docs', 'runbooks', 'hidden.md'), '# Hidden\n');
+  fs.writeFileSync(path.join(root, 'docs', 'adr', '0001-x.md'), '# ADR\n');
+  fs.writeFileSync(path.join(root, 'docs', 'futurenet-compatibility-reports', 'p23.md'), '# P\n');
+  fs.writeFileSync(path.join(root, 'README.md'), '| [`docs/listed.md`](docs/listed.md) | Listed. |\n');
+  assert.deepEqual(findUnlistedDocs(root), ['docs/runbooks/hidden.md']);
+  assert.match(unlistedMessage(['docs/runbooks/hidden.md']), /section: Documentation/);
+});
+
+test('a doc covered by a pending README fragment passes', () => {
+  const root = repo({ block: 'alpha(a) -> ()\nbeta(b) -> ()' });
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'new.md'), '# New\n');
+  fs.writeFileSync(path.join(root, 'README.md'), '# R\n');
+  fs.writeFileSync(path.join(root, 'docs.d', '587-x.md'),
+    '---\nfile: README.md\nsection: Documentation\n---\n| [`docs/new.md`](docs/new.md) | New. |\n');
+  assert.deepEqual(findUnlistedDocs(root), []);
 });
