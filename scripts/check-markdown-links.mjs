@@ -64,7 +64,14 @@ function resolveTarget(root, sourceFile, href) {
     return { error: 'target escapes repository: ' + href };
   }
   let actual = target;
-  if (existsSync(actual) && statSync(actual).isDirectory()) actual = path.join(actual, 'README.md');
+  if (existsSync(actual) && statSync(actual).isDirectory()) {
+    // A directory link is valid on GitHub: it renders the directory listing.
+    const index = ['README.md', 'index.md']
+      .map((name) => path.join(target, name))
+      .find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+    if (!index) return null;
+    actual = index;
+  }
   if (!existsSync(actual) || !statSync(actual).isFile()) return { error: 'missing file: ' + href };
   if (fragment && path.extname(actual).toLowerCase() === '.md') {
     const anchors = headingAnchors(readFileSync(actual, 'utf8'));

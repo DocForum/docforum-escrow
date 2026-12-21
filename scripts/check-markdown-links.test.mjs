@@ -24,7 +24,16 @@ test('accepts relative files, same-file anchors, and GitHub heading slugs', (t) 
   assert.deepEqual(checkMarkdownLinks({ root, files: ['README.md', 'docs/guide.md'] }), []);
 });
 
-test('reports missing relative files and anchors', (t) => {
+test('accepts directory links, with or without a README', (t) => {
+  const root = fixture(t, {
+    'README.md': '[action](action) [sdk](sdk#usage)\n',
+    'action/action.yml': 'name: escrow\n',
+    'sdk/README.md': '## Usage\n',
+  });
+  assert.deepEqual(checkMarkdownLinks({ root, files: ['README.md', 'sdk/README.md'] }), []);
+});
+
+test('reports missing files and anchors', (t) => {
   const root = fixture(t, {
     'README.md': '[missing](nope.md) [anchor](docs/guide.md#not-here)\n',
     'docs/guide.md': '# Present\n',
