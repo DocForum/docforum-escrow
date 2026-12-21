@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "load": "tsx src/run.ts",
-    "test": "node --import tsx --test tests",
+    "test": "node --import tsx --test \"tests/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
