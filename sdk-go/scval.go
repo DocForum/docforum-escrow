@@ -142,6 +142,7 @@ func scvOptionU64(v *uint64) xdr.ScVal {
 	return scvU64(*v)
 }
 
+//lint:ignore U1000 string counterpart of scvOptionU64/scvOptionAddress, kept so the Option<String> encoders stay complete
 func scvOptionString(v *string) xdr.ScVal {
 	if v == nil {
 		return scvVoid()
@@ -233,6 +234,7 @@ func decodeOptionU64(v xdr.ScVal) (*uint64, error) {
 	return &decoded, nil
 }
 
+//lint:ignore U1000 string counterpart of decodeOptionU64/decodeOptionAddress, kept so the Option<String> decoders stay complete
 func decodeOptionString(v xdr.ScVal) (*string, error) {
 	if v.Type == xdr.ScValTypeScvVoid {
 		return nil, nil
@@ -670,4 +672,112 @@ func escrowDataScVal(e Escrow) (xdr.ScVal, error) {
 		{Key: scvSymbol("requires_acceptance"), Val: scvBool(e.RequiresAcceptance)},
 		{Key: scvSymbol("accepted_at"), Val: scvOptionU64(e.AcceptedAt)},
 	}), nil
+}
+
+// vestingScheduleScVal encodes the contracttype VestingSchedule struct
+// ({start: u64, end: u64, cliff: Option<u64>}). Soroban requires map keys in
+// ascending order, so the entries are cliff, end, start. An absent cliff is
+// written as a void value under its key, which is how the contract encodes
+// Option::None in a struct field.
+func vestingScheduleScVal(s VestingSchedule) xdr.ScVal {
+	return scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("cliff"), Val: scvOptionU64(s.Cliff)},
+		{Key: scvSymbol("end"), Val: scvU64(s.End)},
+		{Key: scvSymbol("start"), Val: scvU64(s.Start)},
+	})
+}
+
+// decodeVestingSchedule decodes the contracttype VestingSchedule struct. A
+// missing cliff field decodes as no cliff.
+func decodeVestingSchedule(v xdr.ScVal) (VestingSchedule, error) {
+	fields, err := decodeMap(v)
+	if err != nil {
+		return VestingSchedule{}, err
+	}
+	var schedule VestingSchedule
+	start, ok := fields["start"]
+	if !ok {
+		return VestingSchedule{}, fmt.Errorf("escrow: VestingSchedule missing field %q", "start")
+	}
+	if schedule.Start, err = decodeU64(start); err != nil {
+		return VestingSchedule{}, err
+	}
+	end, ok := fields["end"]
+	if !ok {
+		return VestingSchedule{}, fmt.Errorf("escrow: VestingSchedule missing field %q", "end")
+	}
+	if schedule.End, err = decodeU64(end); err != nil {
+		return VestingSchedule{}, err
+	}
+	if cliff, ok := fields["cliff"]; ok {
+		if schedule.Cliff, err = decodeOptionU64(cliff); err != nil {
+			return VestingSchedule{}, err
+		}
+	}
+	return schedule, nil
+}
+
+// decodeVestingInfo decodes the contracttype VestingInfo struct returned by
+// get_vesting.
+func decodeVestingInfo(v xdr.ScVal) (VestingInfo, error) {
+	fields, err := decodeMap(v)
+	if err != nil {
+		return VestingInfo{}, err
+	}
+	scheduleVal, ok := fields["schedule"]
+	if !ok {
+		return VestingInfo{}, fmt.Errorf("escrow: VestingInfo missing field %q", "schedule")
+	}
+	var info VestingInfo
+	if info.Schedule, err = decodeVestingSchedule(scheduleVal); err != nil {
+		return VestingInfo{}, err
+	}
+	for _, amount := range []struct {
+		name string
+		dest **big.Int
+	}{
+		{"total_amount", &info.TotalAmount},
+		{"vested_amount", &info.VestedAmount},
+		{"withdrawn_amount", &info.WithdrawnAmount},
+		{"claimable_amount", &info.ClaimableAmount},
+	} {
+		field, ok := fields[amount.name]
+		if !ok {
+			return VestingInfo{}, fmt.Errorf("escrow: VestingInfo missing field %q", amount.name)
+		}
+		if *amount.dest, err = decodeI128(field); err != nil {
+			return VestingInfo{}, err
+		}
+	}
+	return info, nil
+}
+
+// vestingInfoScVal is the inverse of decodeVestingInfo, with keys in the sorted
+// order Soroban requires. It is used by unit tests.
+func vestingInfoScVal(info VestingInfo) (xdr.ScVal, error) {
+	entries := []xdr.ScMapEntry{
+		{Key: scvSymbol("claimable_amount")},
+		{Key: scvSymbol("schedule"), Val: vestingScheduleScVal(info.Schedule)},
+		{Key: scvSymbol("total_amount")},
+		{Key: scvSymbol("vested_amount")},
+		{Key: scvSymbol("withdrawn_amount")},
+	}
+	amounts := map[string]*big.Int{
+		"claimable_amount": info.ClaimableAmount,
+		"total_amount":     info.TotalAmount,
+		"vested_amount":    info.VestedAmount,
+		"withdrawn_amount": info.WithdrawnAmount,
+	}
+	for i := range entries {
+		amount, ok := amounts[string(*entries[i].Key.Sym)]
+		if !ok {
+			continue
+		}
+		val, err := scvI128(amount)
+		if err != nil {
+			return xdr.ScVal{}, err
+		}
+		entries[i].Val = val
+	}
+	return scvMap(entries), nil
 }
