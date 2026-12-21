@@ -197,6 +197,23 @@ regenerate. Full steps live in `sdk/src/generated/README.md`. A regenerated
 binding that changes the SDK's public surface is also a semver bump
 (hard rule 3) and needs a changeset.
 
+## SDK browser bundle-size budget
+
+`sdk-node` CI enforces raw and gzipped byte budgets on the browser smoke
+bundle (`sdk/bundle-budget.json`) for both the full bundle (`total`) and
+the SDK's own code with `@stellar/stellar-sdk` externalized (`sdkOnly`).
+
+To check locally after building the SDK:
+
+```bash
+cd sdk && npm run build && npm run check:bundle-budget
+```
+
+If an intentional feature or dependency change pushes the bundle past the
+budget, raise the affected `gzipBytes` / `rawBytes` limits in
+`sdk/bundle-budget.json` (keeping a small margin above the printed
+actuals) and explain why the growth is needed in your PR description.
+
 ## 4. Opening the PR
 
 - Branch off `main`.
