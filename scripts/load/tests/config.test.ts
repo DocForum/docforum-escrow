@@ -58,6 +58,12 @@ describe("assertLocalRpc (loopback-only guard)", () => {
     assert.throws(() => assertLocalRpc("ws://127.0.0.1:8000/soroban/rpc"));
     assert.throws(() => assertLocalRpc("file://localhost/etc/passwd"));
   });
+
+  it("still allows https on loopback hosts", () => {
+    assert.doesNotThrow(() => assertLocalRpc("https://127.0.0.1:8000/soroban/rpc"));
+    assert.doesNotThrow(() => assertLocalRpc("https://localhost:8000/soroban/rpc"));
+    assert.doesNotThrow(() => assertLocalRpc("https://[::1]:8000/soroban/rpc"));
+  });
 });
 
 describe("parseConfig", () => {

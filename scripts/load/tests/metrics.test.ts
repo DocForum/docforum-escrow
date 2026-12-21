@@ -274,6 +274,12 @@ describe("classifyFailure", () => {
     const rpcPayload = { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "TRY_AGAIN_LATER" } };
     assert.equal(classifyFailure(rpcPayload), "rpc-throughput");
   });
+
+  it("falls back to String(error) on circular objects without throwing", () => {
+    const circular: Record<string, unknown> = { message: "TRY_AGAIN_LATER" };
+    circular.self = circular;
+    assert.equal(classifyFailure(circular), "other");
+  });
 });
 
 describe("FailureCounter and phaseResult", () => {
