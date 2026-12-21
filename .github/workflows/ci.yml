@@ -837,3 +837,63 @@ jobs:
         if: steps.indexer-changes.outputs.changed == 'true'
         working-directory: indexer
         run: npm test
+
+  # Issue #588: typecheck and unit-test the local load harness offline when
+  # scripts/load/** changes (or on the nightly schedule).
+  load-harness:
+    name: Load harness (typecheck + unit tests)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether the load harness changed
+        id: load-changes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const isLoadFile = (path) => path.startsWith('scripts/load/');
+            let files = [];
+            if (context.eventName === 'schedule') {
+              core.setOutput('changed', 'true');
+              return;
+            }
+            if (context.eventName === 'pull_request') {
+              files = await github.paginate(github.rest.pulls.listFiles, {
+                ...context.repo,
+                pull_number: context.payload.pull_request.number,
+                per_page: 100,
+              });
+            } else if (context.eventName === 'push') {
+              const comparison = await github.rest.repos.compareCommits({
+                ...context.repo,
+                base: context.payload.before,
+                head: context.sha,
+              });
+              files = comparison.data.files || [];
+            }
+            core.setOutput('changed', String(files.some((file) => isLoadFile(file.filename))));
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.load-changes.outputs.changed == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/load/package-lock.json
+
+      - name: Install load harness dependencies
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: scripts/load
+        run: npm ci
+
+      - name: Type-check load harness
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: scripts/load
+        run: npm run typecheck
+
+      - name: Run load harness unit tests
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: scripts/load
+        run: npm test
