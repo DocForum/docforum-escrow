@@ -1,9 +1,9 @@
 type Escrow @entity {
   id: ID!
   escrowId: BigInt!
-  payer: String!
-  payee: String!
-  token: String!
+  payer: String! @index
+  payee: String! @index
+  token: String! @index
   amount: BigInt!
   conditionRef: String!
   releasers: [String!]!
@@ -14,14 +14,15 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
-  status: String!
+  status: String! @index
   updatedLedger: BigInt!
 }
 
 type EscrowEvent @entity {
   id: ID!
-  escrowId: BigInt!
+  escrowId: BigInt! @index
   action: String!
   transactionHash: String!
   ledger: BigInt!
+  timestamp: Date!
 }

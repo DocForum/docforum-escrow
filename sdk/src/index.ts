@@ -121,9 +121,16 @@ export {
   toEscrowError,
 } from "./errors.js";
 export {
+  otelMeter,
   otelTracer,
   spanName,
+  PHASE_DURATION_METRIC,
+  PHASE_ERRORS_METRIC,
+  type EscrowCounter,
+  type EscrowHistogram,
   type EscrowInstrumentationEvent,
+  type EscrowMeter,
+  type EscrowMetricAttributes,
   type EscrowSpan,
   type EscrowSpanAttributes,
   type EscrowSpanName,
@@ -531,7 +538,7 @@ export class EscrowClient {
       await tx.sign();
     });
 
-    if (!this.instrumentation?.tracer && !this.instrumentation?.onEvent) {
+    if (!isInstrumentationEnabled(this.instrumentation)) {
       try {
         return await tx.send();
       } catch (error) {
