@@ -791,9 +791,9 @@ reason and exit condition in `docs/supply-chain.md`.
   `ChannelAccountPool`, and `.github/workflows/load-test.yml` runs the
   harness manually against Stellar Quickstart and publishes the report.
   `docs/performance.md` documents methodology, known bottlenecks and
-  recommendations. A reference run's numbers are still to be recorded: the
-  authoring environment had no Docker daemon, so no local network could be
-  booted. The harness refuses any non-loopback RPC URL.
+  recommendations. Reference numbers are now recorded for 250 escrows at 1
+  and 20 channels (issue #607); creation measured flat near one per ledger,
+  so a 2,000-escrow run is still open. It refuses any non-loopback RPC URL.
 - [x] **Worst-case resource profiles for the unbenchmarked entry points
   (issue #320)** — `create_escrows`, `settle_many`, `create_pooled_escrow`,
   `contribute`, `claim_refund`, `cancel`, `transfer_payee`, `pause`,

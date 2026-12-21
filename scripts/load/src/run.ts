@@ -51,6 +51,11 @@ async function main(): Promise<void> {
     contractId: config.contractId,
     rpcUrl: config.rpcUrl,
     networkPassphrase: config.networkPassphrase,
+    // The harness is loopback-only (config.ts rejects any non-loopback RPC
+    // URL), and a local Quickstart serves plain HTTP, so the client has to
+    // allow it just as makeServer() in network.ts already does. Without this
+    // the run cannot start at all.
+    allowHttp: true,
   });
 
   log(`funding ${config.channels} channel account(s) and ${config.payees} payee(s) via Friendbot`);
