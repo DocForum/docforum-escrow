@@ -125,6 +125,7 @@ jobs:
           npm ci --prefix scripts/load
 
       - name: Collect reproducibility metadata and check harness
+        id: reference_setup
         run: |
           set -euo pipefail
           mkdir -p scripts/load/out
@@ -174,6 +175,8 @@ jobs:
           if-no-files-found: warn
 
       - name: Deploy fresh contract for baseline
+        # Preserve baseline evidence even if the concurrent run fails.
+        if: ${{ !cancelled() && steps.reference_setup.outcome == 'success' }}
         id: redeploy
         run: |
           set -euo pipefail
@@ -195,6 +198,7 @@ jobs:
           echo "Deployed $CONTRACT_ID with native token $TOKEN_ID"
 
       - name: Run reference load test (1 channels)
+        if: ${{ !cancelled() && steps.redeploy.outcome == 'success' }}
         run: |
           set -euo pipefail
           npm run load --prefix scripts/load -- \
