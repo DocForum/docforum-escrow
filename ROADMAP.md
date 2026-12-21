@@ -3,7 +3,7 @@
 > Update this file on every contribution that starts/completes/blocks an
 > item below.
 
-**Status: Phase E1 done. Phase E2 done and live on testnet. Phase E3's `create_escrow`/`get_status`/`release`/`refund` wrapping done; SDK distribution decided (issue #5 closed — GitHub Release tarball, ADR 0003). Phase E4 (security review, issue #6) in progress: threat model drafted (`docs/threat-model.md`) and the timeout-refund item closed (issue #11 — ADR 0004 + implementation, live on testnet); independent review not yet done — blocking for any mainnet use. Phase E5 (contract features) now includes the OZ-library evaluation (ADR 0006, no library adopted) and the optional in-contract M-of-N releaser quorum (ADR 0007, SDK 0.5.0) — implemented, tested and pending a testnet redeploy. Phase E6 (npm publishing) in progress: automated `sdk-v*` release workflow with provenance, changesets, and a superseding ADR landed; the one-time human npm org/trusted-publishing setup is still pending, so `sdk-v0.3.0` is not yet on npm. Fee estimation and fee-bump sponsorship helpers (issue #70) are implemented in the SDK, `0.5.0`. Phase E7 (verification/release engineering) started: committed Soroban test snapshots with a CI drift check (issue #120) and a CI check that generated SDK bindings match the contract WASM (issue #121).**
+**Status: Phase E1 is complete. Phase E2 is complete and verified live on testnet. Phase E3's TypeScript SDK wrappers and distribution decision are complete (ADR 0003). Phase E4 remains in progress and blocks mainnet use: the threat model and timeout-refund work are complete, as are the closed-issue items #8, #9, #10, #13, #14 and #15, but independent security review and the 50+ escrow releaser-compromise testnet drill remain outstanding. Phase E5 contract features are implemented and tested; constructor-enabled testnet deployment is recorded, but live pause/unpause and release-while-paused verification remain open, as do other explicitly marked deployment and custodian decisions. Phase E6's SDK tooling and automated npm release workflow are implemented; one-time npm organization/trusted-publisher setup remains pending. Phase E7 verification and release engineering is underway: snapshot and generated-binding drift checks, resource profiling, fuzzing, and the local load harness are in place; the reference high-volume local-network run and remaining contract-test auth-tree conversions are still outstanding.**
 
 ## Payee acceptance (issue #25)
 
@@ -134,20 +134,23 @@ reason and exit condition in `docs/supply-chain.md`.
   `docs/runbooks/releaser-compromise.md` (linked from threat model T1) and the
   resumable `scripts/settle-outcomes.py` are in; the 50+ escrow testnet drill
   has not been run or recorded yet.
-- [ ] Rest of the `docs/threat-model.md` §6 pre-mainnet checklist, scoped
-  into issues: [#8](https://github.com/DocForum/docforum-escrow/issues/8) write status before transfer + reject
-  contract-self addresses (Trivial), [#9](https://github.com/DocForum/docforum-escrow/issues/9) events (Medium — **done**,
-  see `contracts/escrow/tests/events.rs` and `ARCHITECTURE_ESSENTIALS.md § Events`),
-  [#10](https://github.com/DocForum/docforum-escrow/issues/10) storage TTL (Medium — **done**, see `contracts/escrow/tests/ttl.rs` and `ARCHITECTURE_ESSENTIALS.md § Storage TTL & Archival`), [#15](https://github.com/DocForum/docforum-escrow/issues/15) integrator trust-model
-  docs (Trivial).
+- [x] Rest of the `docs/threat-model.md` §6 pre-mainnet checklist items tracked by
+  issues [#8](https://github.com/DocForum/docforum-escrow/issues/8), [#9](https://github.com/DocForum/docforum-escrow/issues/9),
+  [#10](https://github.com/DocForum/docforum-escrow/issues/10) and [#15](https://github.com/DocForum/docforum-escrow/issues/15)
+  are closed and implemented: checks-effects-interactions ordering and
+  contract-self address rejection (#8), lifecycle events (#9; see
+  `contracts/escrow/tests/events.rs` and `ARCHITECTURE_ESSENTIALS.md § Events`),
+  storage TTL handling (#10; see `contracts/escrow/tests/ttl.rs` and
+  `ARCHITECTURE_ESSENTIALS.md § Storage TTL & Archival`), and integrator
+  trust-model documentation (#15; see `README.md`).
 - [x] Integrator trust-model docs (issue #15): added a "Trust model for
   integrators" section to `README.md` covering T8, T5, T9 and the
   caller-supplied `contractId`, plus `condition_ref` privacy warnings on
   `EscrowData`/`create_escrow` in the contract and `createEscrow` in the SDK.
   Docs only — no behavior change.
-- [ ] Related, not in the checklist: [#13](https://github.com/DocForum/docforum-escrow/issues/13) `get_escrow`
-  full-record read (Medium), [#14](https://github.com/DocForum/docforum-escrow/issues/14) offline SDK unit tests in CI
-  (Medium).
+- [x] Related, not in the checklist: [#13](https://github.com/DocForum/docforum-escrow/issues/13) `get_escrow`
+  full-record read and [#14](https://github.com/DocForum/docforum-escrow/issues/14) offline SDK unit tests in CI
+  are implemented; both issues are closed.
 - [x] Emergency pause operational runbook (issue #361): operational guide
   covering multisig triggers, CLI/SDK signing, verification, and integrator
   communication in `docs/runbooks/emergency-pause.md`.
@@ -193,7 +196,7 @@ reason and exit condition in `docs/supply-chain.md`.
 ## Phase E5 — Contract features
 
 - [x] Split one escrow release across up to eight unique payees (issue #22, ADR 0014): positive basis-point shares total 10,000; fees are taken first, then rounding dust goes to the final payee. Tests: contracts/escrow/tests/split_payouts.rs. Not yet on testnet.
-- [x] Batch release and refund (issue #29, `docs/adr/0012`): `settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>)`, best-effort with one result per op, per-op auth against each escrow's own releasers, at most `MAX_SETTLE_OPS` = 20 (measured against the 16 KiB events budget). T1 response guidance updated. Tests: `contracts/escrow/tests/settle_many.rs`. **Not yet on testnet.**
+- [x] Batch release and refund (issue #29, `docs/adr/0012`): `settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>)`, best-effort with one result per op, per-op auth against each escrow's own releasers, at most `MAX_SETTLE_OPS` = 12 (current contract limit; measured against the 16 KiB events budget). T1 response guidance updated. Tests: `contracts/escrow/tests/settle_many.rs`. **Not yet on testnet.**
 - [x] Per-token liability accounting and an on-chain solvency view (issue #39): `solvency(token) -> (balance, liabilities)`; the counter moves in the same invocation as every value-moving state change and its TTL is extended on each write. Property test: `contracts/escrow/tests/liabilities.rs`. Monitoring guidance in `docs/threat-model.md`. **Not yet on testnet.**
 - [x] Optional escrow-wide earliest release time (issue #43, ADR 0009); refund path remains independent.
 - [x] Two-party releaser rotation (issue #23): current releaser and payer authorize; only funded single-releaser escrows can rotate. Contract and payee addresses are rejected.
@@ -310,9 +313,11 @@ reason and exit condition in `docs/supply-chain.md`.
   changeset with `pause`/`unpause`/`isPaused`/`getPauseAdmin` and
   regenerated bindings. Not yet redeployed to testnet — the current
   deployment predates the constructor and cannot pause.
-- [ ] Redeploy to testnet with the new constructor (`allowed_tokens`,
-  `pause_admin`) and verify `pause`/`unpause` live, including a release
-  while paused.
+- [ ] Verify `pause`/`unpause` live on the constructor-enabled testnet deployment,
+  including a successful `release` while paused. The 2026-11-18 deployment
+  record includes both constructor arguments in `docs/testnet-deployments.md`;
+  the 2026-12-12 deployment record includes create/release/refund checks but
+  no recorded live pause/unpause or release-while-paused verification.
 - [ ] Decide the mainnet custodian: a Stellar multisig account (2-of-3)
   held in a KMS/HSM — no contract change needed, it is the deploy-time
   `pause_admin` argument (threat model T12).
@@ -1328,7 +1333,7 @@ reason and exit condition in `docs/supply-chain.md`.
   decided in `docs/adr/0012`: one result per op in input order, `Err` means
   untouched, the same escrow twice gives `NotFunded` on the second op, and
   a failure after an op's transfer (a failing payee callback) reverts the
-  whole batch. Bound `MAX_SETTLE_OPS` = 20, measured: 656 bytes of events
+  whole batch. Bound `MAX_SETTLE_OPS` = 20 (later lowered to 12), measured: 656 bytes of events
   per release against the 16,384-byte events budget (13,120 at 20).
   Existing error codes unchanged (`BatchTooLarge` = 25 reused). T1
   response guidance in `docs/threat-model.md`. 13 tests in
