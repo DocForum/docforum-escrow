@@ -55,10 +55,18 @@ export class EscrowIndexerClient {
 
   /**
    * Fetches one page of indexed escrows (`first` between 1 and 100, default 50;
-   * `after` is a cursor from a prior page). Pass `payer` or `payee` to restrict
-   * the page to escrows with that participant.
+   * `after` is a cursor from a prior page). Pass `payer`, `payee`, `status` or
+   * `token` to restrict the page by that field. All four filters are indexed by
+   * the indexer schema.
    */
-  async listEscrows(options: { first?: number; after?: string | null; payer?: string; payee?: string } = {}): Promise<EscrowPage> {
+  async listEscrows(options: {
+    first?: number;
+    after?: string | null;
+    payer?: string;
+    payee?: string;
+    status?: IndexedEscrow["status"];
+    token?: string;
+  } = {}): Promise<EscrowPage> {
     const first = options.first ?? 50;
     if (!Number.isInteger(first) || first < 1 || first > 100) {
       throw new RangeError("first must be an integer between 1 and 100");
@@ -67,6 +75,8 @@ export class EscrowIndexerClient {
     const filter: Record<string, { equalTo: string }> = {};
     if (options.payer) filter.payer = { equalTo: options.payer };
     if (options.payee) filter.payee = { equalTo: options.payee };
+    if (options.status) filter.status = { equalTo: options.status };
+    if (options.token) filter.token = { equalTo: options.token };
 
     let response: Response;
     try {
