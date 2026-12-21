@@ -1,0 +1,73 @@
+{
+  "startedAt": "2026-12-21T07:56:16.617Z",
+  "finishedAt": "2026-12-21T08:33:05.477Z",
+  "durationMs": 2208858.438336,
+  "config": {
+    "contractId": "CBZMNNY4K75KWDXRDOX5JO5DFD6677KS3YUHDYUYLDO7WIST6OXC4GVH",
+    "token": "CDMLFMKMMD7MWZP3FKUBZPVHTUEDLSX4BYGYKH4GCESXYHS3IHQ4EIG4",
+    "rpcUrl": "http://localhost:8000/soroban/rpc",
+    "networkPassphrase": "Standalone Network ; February 2017",
+    "friendbotUrl": "http://localhost:8000/friendbot",
+    "escrows": 2000,
+    "channels": 20,
+    "payees": 5,
+    "amount": "1000",
+    "refundShare": 0.1,
+    "maxFailures": 0,
+    "verifyConcurrency": 10,
+    "outDir": "/home/runner/work/docforum-escrow/docforum-escrow/scripts/load/out/channels-20"
+  },
+  "phases": [
+    {
+      "name": "create",
+      "attempted": 2000,
+      "succeeded": 2000,
+      "failed": 0,
+      "durationMs": 2015624.01,
+      "throughputPerSecond": 0.99,
+      "latency": {
+        "count": 2000,
+        "minMs": 1016.46,
+        "p50Ms": 12977.99,
+        "p90Ms": 50083.49,
+        "p99Ms": 101054.58,
+        "maxMs": 190847.37,
+        "meanMs": 20000.81
+      }
+    },
+    {
+      "name": "settle",
+      "attempted": 2000,
+      "succeeded": 2000,
+      "failed": 0,
+      "durationMs": 147430.96,
+      "throughputPerSecond": 13.57,
+      "latency": {
+        "count": 2000,
+        "minMs": 1019.07,
+        "p50Ms": 1038.15,
+        "p90Ms": 1104.16,
+        "p99Ms": 2559.02,
+        "maxMs": 2607.12,
+        "meanMs": 1173.48
+      }
+    }
+  ],
+  "retries": {
+    "createPreflight": 0,
+    "settlePreflight": 6,
+    "createFootprint": 11490
+  },
+  "failures": {
+    "total": 0,
+    "byClass": {},
+    "examples": []
+  },
+  "verification": {
+    "checked": 2000,
+    "mismatches": [],
+    "passed": true,
+    "duplicateIds": []
+  },
+  "passed": true
+}
