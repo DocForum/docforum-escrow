@@ -238,6 +238,41 @@ func (c *Client) authorizedSigners(actor Signer) ([]Signer, error) {
 	return []Signer{c.signer, resolved}, nil
 }
 
+// authorizedTwoPartySigners returns the deduplicated signer list for a
+// two-party call authorized by first and second (either may be nil, meaning
+// Config.Signer). When Config.Signer is set it stays the transaction source and
+// pays the fee; any distinct party signs its own Soroban auth entry locally
+// (requiring a *KeypairSigner). When both roles share one address, that address
+// appears only once so a single signature satisfies both roles (issue #287).
+func (c *Client) authorizedTwoPartySigners(first, second Signer) ([]Signer, error) {
+	resolvedFirst, err := c.actorSigner(first)
+	if err != nil {
+		return nil, err
+	}
+	resolvedSecond, err := c.actorSigner(second)
+	if err != nil {
+		return nil, err
+	}
+
+	signers := make([]Signer, 0, 3)
+	seen := make(map[string]struct{}, 3)
+	add := func(s Signer) {
+		if s == nil {
+			return
+		}
+		addr := s.Address()
+		if _, ok := seen[addr]; ok {
+			return
+		}
+		seen[addr] = struct{}{}
+		signers = append(signers, s)
+	}
+	add(c.signer)
+	add(resolvedFirst)
+	add(resolvedSecond)
+	return signers, nil
+}
+
 // executeAuthorized runs a call whose contract authorization comes from actor
 // (nil means the configured signer) and returns its result.
 func (c *Client) executeAuthorized(ctx context.Context, method string, args []xdr.ScVal, actor Signer) (TxResult, error) {
@@ -696,6 +731,78 @@ func transferPayeeArgs(escrowID uint64, currentPayee, newPayee string) ([]xdr.Sc
 		return nil, err
 	}
 	return []xdr.ScVal{scvU64(escrowID), currentVal, newVal}, nil
+}
+
+// ExtendRefundAfter moves an active refund deadline later with both the payer's
+// and the single releaser's consent (contract `extend_refund_after`, issue
+// #157). Either signer may be nil to use Config.Signer. When the same address
+// holds both roles, only one signature is needed (issue #287). Rejects a
+// non-positive deadline client-side; the contract enforces that the escrow is
+// Funded, has an active unpassed refund_after deadline, and newDeadline is
+// strictly later (ErrInvalidRefundExtension).
+func (c *Client) ExtendRefundAfter(ctx context.Context, escrowID, newDeadline uint64, payer, releaser Signer) (TxResult, error) {
+	args, err := extendRefundAfterArgs(escrowID, newDeadline)
+	if err != nil {
+		return TxResult{}, err
+	}
+	signers, err := c.authorizedTwoPartySigners(payer, releaser)
+	if err != nil {
+		return TxResult{}, err
+	}
+	_, result, err := c.execute(ctx, "extend_refund_after", args, signers)
+	return result, err
+}
+
+func extendRefundAfterArgs(escrowID, newDeadline uint64) ([]xdr.ScVal, error) {
+	if newDeadline == 0 {
+		return nil, fmt.Errorf("%w: newDeadline must be positive", ErrInvalidArgument)
+	}
+	return []xdr.ScVal{scvU64(escrowID), scvU64(newDeadline)}, nil
+}
+
+// RotateReleaser replaces a Funded single-releaser escrow's releaser with
+// newReleaser (contract `rotate_releaser`). Both the current releaser and the
+// payer must authorize the change; either signer may be nil to use
+// Config.Signer. When the same address holds both roles, only one signature is
+// needed (issue #287). Rejects a no-op rotation (newReleaser == current
+// releaser) and rotating to the escrow contract itself client-side; the
+// contract additionally rejects rotating to the payee (ErrInvalidReleaser).
+func (c *Client) RotateReleaser(ctx context.Context, escrowID uint64, newReleaser string, releaser, payer Signer) (TxResult, error) {
+	currentReleaser, err := c.actorSigner(releaser)
+	if err != nil {
+		return TxResult{}, err
+	}
+	args, err := rotateReleaserArgs(escrowID, currentReleaser.Address(), newReleaser, c.contractID)
+	if err != nil {
+		return TxResult{}, err
+	}
+	signers, err := c.authorizedTwoPartySigners(releaser, payer)
+	if err != nil {
+		return TxResult{}, err
+	}
+	_, result, err := c.execute(ctx, "rotate_releaser", args, signers)
+	return result, err
+}
+
+func rotateReleaserArgs(escrowID uint64, currentReleaser, newReleaser, contractID string) ([]xdr.ScVal, error) {
+	if newReleaser == "" {
+		return nil, fmt.Errorf("%w: newReleaser is required", ErrInvalidArgument)
+	}
+	if newReleaser == currentReleaser {
+		return nil, fmt.Errorf("%w: newReleaser must differ from current releaser", ErrInvalidArgument)
+	}
+	if contractID != "" && newReleaser == contractID {
+		return nil, fmt.Errorf("%w: newReleaser cannot be the escrow contract", ErrInvalidArgument)
+	}
+	callerVal, err := scvAddress(currentReleaser)
+	if err != nil {
+		return nil, err
+	}
+	newVal, err := scvAddress(newReleaser)
+	if err != nil {
+		return nil, err
+	}
+	return []xdr.ScVal{scvU64(escrowID), callerVal, newVal}, nil
 }
 
 // CreatePooledEscrow creates a pooled escrow: one agreement funded by many

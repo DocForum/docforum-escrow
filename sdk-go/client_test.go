@@ -8,6 +8,7 @@ import (
 
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/network"
+	protocol "github.com/stellar/go-stellar-sdk/protocols/rpc"
 	"github.com/stellar/go-stellar-sdk/txnbuild"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -552,4 +553,206 @@ func TestCreateEscrowArgsValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExtendRefundAfterArgs(t *testing.T) {
+	args, err := extendRefundAfterArgs(42, 1_900_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 2 {
+		t.Fatalf("extend_refund_after arg count = %d, want 2", len(args))
+	}
+	if got, err := decodeU64(args[0]); err != nil || got != 42 {
+		t.Fatalf("escrow id = %d, %v", got, err)
+	}
+	if got, err := decodeU64(args[1]); err != nil || got != 1_900_000_000 {
+		t.Fatalf("new deadline = %d, %v", got, err)
+	}
+	if _, err := extendRefundAfterArgs(42, 0); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("zero deadline error = %v, want ErrInvalidArgument", err)
+	}
+}
+
+func TestRotateReleaserArgs(t *testing.T) {
+	current := keypair.MustRandom().Address()
+	replacement := keypair.MustRandom().Address()
+
+	args, err := rotateReleaserArgs(7, current, replacement, testContractID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 3 {
+		t.Fatalf("rotate_releaser arg count = %d, want 3", len(args))
+	}
+	if got, err := decodeU64(args[0]); err != nil || got != 7 {
+		t.Fatalf("escrow id = %d, %v", got, err)
+	}
+	if got, err := decodeAddress(args[1]); err != nil || got != current {
+		t.Fatalf("caller = %q, %v", got, err)
+	}
+	if got, err := decodeAddress(args[2]); err != nil || got != replacement {
+		t.Fatalf("new releaser = %q, %v", got, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		next string
+	}{
+		{name: "empty", next: ""},
+		{name: "no-op same releaser", next: current},
+		{name: "contract address", next: testContractID},
+		{name: "invalid strkey", next: "GNOTANADDRESS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := rotateReleaserArgs(7, current, tc.next, testContractID); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("error = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+}
+
+func TestAuthorizedTwoPartySigners(t *testing.T) {
+	source := NewKeypairSignerFromKeypair(keypair.MustRandom(), network.TestNetworkPassphrase)
+	other := NewKeypairSignerFromKeypair(keypair.MustRandom(), network.TestNetworkPassphrase)
+	third := NewKeypairSignerFromKeypair(keypair.MustRandom(), network.TestNetworkPassphrase)
+
+	client, err := New(Config{ContractID: testContractID, Signer: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same address in both roles deduplicates to a single signer (issue #287).
+	same, err := client.authorizedTwoPartySigners(source, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(same) != 1 || same[0].Address() != source.Address() {
+		t.Fatalf("same-address signers = %d, want 1 (%s)", len(same), source.Address())
+	}
+
+	// Nil signers fall back to Config.Signer and deduplicate.
+	nilBoth, err := client.authorizedTwoPartySigners(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nilBoth) != 1 || nilBoth[0].Address() != source.Address() {
+		t.Fatalf("nil signers = %d, want 1", len(nilBoth))
+	}
+
+	// Two distinct parties where one is Config.Signer: source first, then other.
+	two, err := client.authorizedTwoPartySigners(source, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(two) != 2 || two[0].Address() != source.Address() || two[1].Address() != other.Address() {
+		t.Fatalf("two signers = %v, want [source, other]", two)
+	}
+
+	// Two distinct parties where neither is Config.Signer: Config.Signer stays fee source.
+	three, err := client.authorizedTwoPartySigners(other, third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(three) != 3 || three[0].Address() != source.Address() || three[1].Address() != other.Address() || three[2].Address() != third.Address() {
+		t.Fatalf("three signers = %v, want [source, other, third]", three)
+	}
+
+	// Client without Config.Signer returns ErrSignerRequired when a role is nil.
+	noSignerClient, err := New(Config{ContractID: testContractID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noSignerClient.authorizedTwoPartySigners(nil, other); !errors.Is(err, ErrSignerRequired) {
+		t.Fatalf("nil signer without Config.Signer = %v, want ErrSignerRequired", err)
+	}
+}
+
+func TestPrepareAuthEntriesTwoSigners(t *testing.T) {
+	payer := NewKeypairSignerFromKeypair(keypair.MustRandom(), network.TestNetworkPassphrase)
+	releaser := NewKeypairSignerFromKeypair(keypair.MustRandom(), network.TestNetworkPassphrase)
+
+	client, err := New(Config{ContractID: testContractID, Signer: payer})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeAuthEntryXDR := func(addr string) string {
+		t.Helper()
+		scAddr, err := parseScAddress(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := xdr.SorobanAuthorizationEntry{
+			Credentials: xdr.SorobanCredentials{
+				Type: xdr.SorobanCredentialsTypeSorobanCredentialsAddress,
+				Address: &xdr.SorobanAddressCredentials{
+					Address: scAddr,
+					Nonce:   12345,
+				},
+			},
+			RootInvocation: xdr.SorobanAuthorizedInvocation{
+				Function: xdr.SorobanAuthorizedFunction{
+					Type: xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn,
+					ContractFn: &xdr.InvokeContractArgs{
+						ContractAddress: client.contractAddress,
+						FunctionName:    xdr.ScSymbol("extend_refund_after"),
+					},
+				},
+			},
+		}
+		encoded, err := xdr.MarshalBase64(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+
+	t.Run("two distinct signers", func(t *testing.T) {
+		rawAuth := []string{
+			makeAuthEntryXDR(payer.Address()),
+			makeAuthEntryXDR(releaser.Address()),
+		}
+		sim := protocol.SimulateTransactionResponse{
+			LatestLedger: 1000,
+			Results:      []protocol.SimulateHostFunctionResult{{AuthXDR: &rawAuth}},
+		}
+		entries, err := client.prepareAuthEntries(sim, []Signer{payer, releaser}, payer.Address())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 2 {
+			t.Fatalf("entries = %d, want 2", len(entries))
+		}
+		if entries[0].Credentials.Type != xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
+			t.Fatalf("entry 0 credentials = %s, want SourceAccount", entries[0].Credentials.Type)
+		}
+		if entries[1].Credentials.Type != xdr.SorobanCredentialsTypeSorobanCredentialsAddress {
+			t.Fatalf("entry 1 credentials = %s, want Address", entries[1].Credentials.Type)
+		}
+		if entries[1].Credentials.Address.SignatureExpirationLedger != 1100 {
+			t.Fatalf("entry 1 expiration = %d, want 1100", entries[1].Credentials.Address.SignatureExpirationLedger)
+		}
+		if entries[1].Credentials.Address.Signature.Type != xdr.ScValTypeScvVec {
+			t.Fatalf("entry 1 signature type = %s, want ScvVec", entries[1].Credentials.Address.Signature.Type)
+		}
+	})
+
+	t.Run("same address in both roles needs one signature", func(t *testing.T) {
+		rawAuth := []string{makeAuthEntryXDR(payer.Address())}
+		sim := protocol.SimulateTransactionResponse{
+			LatestLedger: 1000,
+			Results:      []protocol.SimulateHostFunctionResult{{AuthXDR: &rawAuth}},
+		}
+		entries, err := client.prepareAuthEntries(sim, []Signer{payer}, payer.Address())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("entries = %d, want 1", len(entries))
+		}
+		if entries[0].Credentials.Type != xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
+			t.Fatalf("entry 0 credentials = %s, want SourceAccount", entries[0].Credentials.Type)
+		}
+	})
 }

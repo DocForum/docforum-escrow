@@ -138,6 +138,8 @@ func (*Client) CreateEscrowWithAcceptance(ctx context.Context, CreateEscrowWithA
 func (*Client) Accept(ctx context.Context, escrowID uint64, payee Signer) (TxResult, error)
 func (*Client) Cancel(ctx context.Context, escrowID uint64, payer Signer) (TxResult, error)
 func (*Client) TransferPayee(ctx context.Context, escrowID uint64, currentPayee Signer, newPayee string) (TxResult, error)
+func (*Client) ExtendRefundAfter(ctx context.Context, escrowID, newDeadline uint64, payer, releaser Signer) (TxResult, error)
+func (*Client) RotateReleaser(ctx context.Context, escrowID uint64, newReleaser string, releaser, payer Signer) (TxResult, error)
 func (*Client) GetStatus(ctx context.Context, escrowID uint64) (EscrowStatus, error)
 func (*Client) GetEscrow(ctx context.Context, escrowID uint64) (Escrow, error)
 func (*Client) Release(ctx context.Context, escrowID uint64) (TxResult, error)
@@ -226,6 +228,23 @@ _, err = client.TransferPayee(ctx, escrowID, currentPayeeSigner, newPayeeAddress
 `newPayee` may not be the payer or the contract itself (`ErrInvalidNewPayee`),
 and a `notify_payee` escrow has that flag cleared by the transfer so the new
 payee does not need the callback hook.
+
+## Two-party amendments (`ExtendRefundAfter` and `RotateReleaser`)
+
+Two-party amendments require both the payer and the single releaser to authorize
+the same invocation. When the same address holds both roles, only one signature
+is needed (issue #287). Passing `nil` for either signer uses `Config.Signer`;
+any signer other than `Config.Signer` signs its own Soroban auth entry locally
+and must be a `*KeypairSigner`.
+
+```go
+// Move an active refund deadline strictly later (ErrInvalidRefundExtension otherwise).
+_, err = client.ExtendRefundAfter(ctx, escrowID, laterDeadline, payerSigner, releaserSigner)
+
+// Replace the single releaser (cannot be the current releaser, payee, or contract;
+// ErrInvalidReleaser on contract rejection).
+_, err = client.RotateReleaser(ctx, escrowID, newReleaserAddress, releaserSigner, payerSigner)
+```
 
 ## Pooled escrows
 
