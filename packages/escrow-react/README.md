@@ -67,6 +67,11 @@ const {
   topUp,
   contribute,
   claimRefund,
+  transferPayee,
+  extendRefundAfter,
+  prepareExtendRefundAfter,
+  signExtendRefundAfter,
+  submitExtendRefundAfter,
   isPending,
   error,
 } = useEscrowActions(signer);
@@ -89,6 +94,33 @@ if (result.status === "precondition") {
   `claimRefund(escrowId)` pulls the signer's own contribution back from a
   failed pool.
 - `releaseWithApprovals` / `refundWithApprovals` default to `[signer]`.
+- `transferPayee(escrowId, newPayee)` moves the payout address as the
+  current payee. The new payee must not be the payer or the contract id; the
+  SDK refuses that as `{ status: "precondition" }` with code
+  `InvalidNewPayee`.
+- `extendRefundAfter(escrowId, newDeadline)` moves a refund deadline later
+  when one local signer holds both the payer and releaser roles. A missing,
+  passed or earlier deadline is refused as `{ status: "precondition" }` with
+  code `InvalidRefundExtension`.
+- When the payer and releaser are different parties, extend the deadline with
+  the prepared multi-party flow. The hook keeps no second-party signature in
+  React state; the prepared call is portable JSON:
+
+  ```tsx
+  // Payer: prepare, then hand the result to the releaser.
+  const prepared = await payerActions.prepareExtendRefundAfter(escrowId, newDeadline, {
+    releaser: releaserAddress,
+  });
+  // Releaser: sign only its auth entry and return the updated prepared call.
+  const signed = await releaserActions.signExtendRefundAfter(prepared.data);
+  // Payer: submit and refresh the escrow detail.
+  await payerActions.submitExtendRefundAfter(signed.data, escrowId);
+  ```
+
+  `prepareExtendRefundAfter` defaults `payer` to the hook signer's address,
+  `releaser` to `payer`, and `source` to the payer. A successful
+  `submitExtendRefundAfter` invalidates the escrow detail (or every escrow
+  query when `escrowId` is omitted).
 - A successful call invalidates the matching query (`useEscrow`'s detail
   entry, plus both `usePooledEscrow` and `useContribution` for the pooled
   actions), so status, phase and timeline update without extra wiring.
@@ -201,3 +233,6 @@ The timer stops when the deadline passes or the escrow becomes terminal
 - `EscrowClientLike.subscribe` is optional: the query and action hooks work
   with any partial client, and only `useEscrowEvents` needs `subscribe`.
 - Testnet only, consistent with the SDK and `ARCHITECTURE_ESSENTIALS.md`.
+- Version 0.2.0 adds `transferPayee`, `extendRefundAfter` and the prepared
+  `extendRefundAfter` flow (`prepareExtendRefundAfter`, `signExtendRefundAfter`,
+  `submitExtendRefundAfter`). No breaking changes.
