@@ -305,3 +305,69 @@ type SettleManyResult struct {
 	Results  []SettleOpResult
 	TxHashes []string
 }
+
+// VestingSchedule is a linear vesting schedule, as stored by the contract's
+// create_streamed_escrow (ADR 0012). Start and End are ledger timestamps in
+// unix seconds: nothing vests before Start, the full amount is vested at End,
+// and it vests linearly in between. Cliff, when set, is a timestamp inside
+// [Start, End] before which nothing is claimable; at the cliff the amount
+// accrued since Start becomes claimable at once.
+type VestingSchedule struct {
+	Start uint64
+	End   uint64
+	Cliff *uint64
+}
+
+// Validate applies the same rule as the contract's InvalidVestingSchedule
+// check: Start must be before End, and any Cliff must lie within [Start, End].
+// The error is errors.Is-able to both ErrInvalidVestingSchedule and
+// ErrInvalidArgument, so callers can handle a client-side rejection the same
+// way as the contract's.
+func (s VestingSchedule) Validate() error {
+	if s.Start >= s.End {
+		return fmt.Errorf("%w: %w: Start (%d) must be before End (%d)", ErrInvalidArgument, ErrInvalidVestingSchedule, s.Start, s.End)
+	}
+	if s.Cliff != nil && (*s.Cliff < s.Start || *s.Cliff > s.End) {
+		return fmt.Errorf("%w: %w: Cliff (%d) must be within [Start (%d), End (%d)]", ErrInvalidArgument, ErrInvalidVestingSchedule, *s.Cliff, s.Start, s.End)
+	}
+	return nil
+}
+
+// CreateStreamedEscrowParams are the arguments for CreateStreamedEscrow. Payer
+// is optional: when empty, the configured signer's address is used, and it
+// must match the signer. Amount is the fixed total that vests along Schedule.
+type CreateStreamedEscrowParams struct {
+	Payer        string
+	Payee        string
+	Token        string
+	Amount       *big.Int
+	ConditionRef string
+	// Releaser is the address authorized to settle (release or refund) what
+	// has not been withdrawn.
+	Releaser string
+	// RefundAfter is an optional unix-seconds deadline after which anyone may
+	// refund. nil means no timeout.
+	RefundAfter *uint64
+	Schedule    VestingSchedule
+}
+
+// VestingInfo is a stream's vesting state, as returned by GetVesting. The
+// amounts are *big.Int because the contract stores i128 values; never convert
+// them to int64. VestedAmount is computed at the ledger time of the read.
+// ClaimableAmount is VestedAmount minus WithdrawnAmount while the stream is
+// Funded, and zero once it has settled.
+type VestingInfo struct {
+	Schedule        VestingSchedule
+	TotalAmount     *big.Int
+	VestedAmount    *big.Int
+	WithdrawnAmount *big.Int
+	ClaimableAmount *big.Int
+}
+
+// WithdrawResult is returned by Withdraw: the amount the contract paid to the
+// payee and the transaction that did it.
+type WithdrawResult struct {
+	Amount *big.Int
+	TxHash string
+	Ledger uint32
+}
