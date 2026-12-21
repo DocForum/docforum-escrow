@@ -134,15 +134,11 @@ reason and exit condition in `docs/supply-chain.md`.
   `docs/runbooks/releaser-compromise.md` (linked from threat model T1) and the
   resumable `scripts/settle-outcomes.py` are in; the 50+ escrow testnet drill
   has not been run or recorded yet.
-- [x] Rest of the `docs/threat-model.md` §6 pre-mainnet checklist items tracked by
-  issues [#8](https://github.com/DocForum/docforum-escrow/issues/8), [#9](https://github.com/DocForum/docforum-escrow/issues/9),
-  [#10](https://github.com/DocForum/docforum-escrow/issues/10) and [#15](https://github.com/DocForum/docforum-escrow/issues/15)
-  are closed and implemented: checks-effects-interactions ordering and
-  contract-self address rejection (#8), lifecycle events (#9; see
-  `contracts/escrow/tests/events.rs` and `ARCHITECTURE_ESSENTIALS.md § Events`),
-  storage TTL handling (#10; see `contracts/escrow/tests/ttl.rs` and
-  `ARCHITECTURE_ESSENTIALS.md § Storage TTL & Archival`), and integrator
-  trust-model documentation (#15; see `README.md`).
+- [x] Rest of the `docs/threat-model.md` §6 pre-mainnet checklist: [#8](https://github.com/DocForum/docforum-escrow/issues/8) status-before-transfer and
+  contract-self address rejection (implemented); [#9](https://github.com/DocForum/docforum-escrow/issues/9) events (implemented; see
+  `contracts/escrow/tests/events.rs` and `ARCHITECTURE_ESSENTIALS.md § Events`); [#10](https://github.com/DocForum/docforum-escrow/issues/10) storage TTL
+  (implemented; see `contracts/escrow/tests/ttl.rs` and `ARCHITECTURE_ESSENTIALS.md § Storage TTL & Archival`); [#15](https://github.com/DocForum/docforum-escrow/issues/15) integrator trust-model
+  docs (implemented; see `README.md`). All four issues are closed.
 - [x] Integrator trust-model docs (issue #15): added a "Trust model for
   integrators" section to `README.md` covering T8, T5, T9 and the
   caller-supplied `contractId`, plus `condition_ref` privacy warnings on
@@ -313,11 +309,10 @@ reason and exit condition in `docs/supply-chain.md`.
   changeset with `pause`/`unpause`/`isPaused`/`getPauseAdmin` and
   regenerated bindings. Not yet redeployed to testnet — the current
   deployment predates the constructor and cannot pause.
-- [ ] Verify `pause`/`unpause` live on the constructor-enabled testnet deployment,
-  including a successful `release` while paused. The 2026-11-18 deployment
-  record includes both constructor arguments in `docs/testnet-deployments.md`;
-  the 2026-12-12 deployment record includes create/release/refund checks but
-  no recorded live pause/unpause or release-while-paused verification.
+- [ ] Verify live `pause`/`unpause` and a successful `release` while paused
+  on the constructor-enabled testnet deployment. The 2026-11-18 record lists
+  both constructor args in `docs/testnet-deployments.md`; 2026-12-12 lifecycle
+  checks do not verify pause/unpause or release-while-paused.
 - [ ] Decide the mainnet custodian: a Stellar multisig account (2-of-3)
   held in a KMS/HSM — no contract change needed, it is the deploy-time
   `pause_admin` argument (threat model T12).
