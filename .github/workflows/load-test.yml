@@ -10,6 +10,10 @@ name: Load test (local network)
 on:
   workflow_dispatch:
     inputs:
+      reference_pair:
+        description: "Run both reference configurations (2,000 escrows each) on the same runner"
+        type: boolean
+        default: false
       escrows:
         description: "Escrows to create and settle"
         required: false
@@ -42,7 +46,7 @@ jobs:
   load:
     name: Create + settle at volume, then verify
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: ${{ inputs.reference_pair && 360 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -141,42 +145,51 @@ jobs:
           } | tee scripts/load/out/reference-env.txt
           npm run typecheck --prefix scripts/load
 
-      - name: Run reference load test (20 channels)
+      - name: Run load test (20 channels in reference mode)
+        env:
+          RUN_ESCROWS: ${{ inputs.reference_pair && '2000' || inputs.escrows }}
+          RUN_CHANNELS: ${{ inputs.reference_pair && '20' || inputs.channels }}
+          RUN_PAYEES: ${{ inputs.reference_pair && '5' || inputs.payees }}
+          RUN_AMOUNT: ${{ inputs.reference_pair && '1000' || inputs.amount_stroops }}
+          RUN_REFUND_SHARE: ${{ inputs.reference_pair && '0.1' || inputs.refund_share }}
+          RUN_OUT: ${{ inputs.reference_pair && 'scripts/load/out/channels-20' || 'scripts/load/out/single' }}
         run: |
           set -euo pipefail
           npm run load --prefix scripts/load -- \
             --contract-id "${{ steps.deploy.outputs.contract_id }}" \
             --token "${{ steps.deploy.outputs.token_id }}" \
-            --escrows "2000" \
-            --channels "20" \
-            --payees "5" \
-            --amount "1000" \
-            --refund-share "0.1" \
+            --escrows "$RUN_ESCROWS" \
+            --channels "$RUN_CHANNELS" \
+            --payees "$RUN_PAYEES" \
+            --amount "$RUN_AMOUNT" \
+            --refund-share "$RUN_REFUND_SHARE" \
             --rpc-url http://localhost:8000/soroban/rpc \
             --friendbot-url http://localhost:8000/friendbot \
             --network-passphrase "$NETWORK_PASSPHRASE" \
-            --out-dir "$GITHUB_WORKSPACE/scripts/load/out/channels-20"
+            --out-dir "$GITHUB_WORKSPACE/$RUN_OUT"
 
-      - name: Publish 20-channel report
+      - name: Publish load test report
         if: always()
+        env:
+          RUN_OUT: ${{ inputs.reference_pair && 'scripts/load/out/channels-20' || 'scripts/load/out/single' }}
         run: |
-          if [ -f scripts/load/out/channels-20/load-report.md ]; then
-            cat scripts/load/out/channels-20/load-report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUN_OUT/load-report.md" ]; then
+            cat "$RUN_OUT/load-report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload 20-channel reference evidence
+      - name: Upload load test evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reference-20-channels
+          name: ${{ inputs.reference_pair && 'reference-20-channels' || 'load-test-report' }}
           path: |
             scripts/load/out/reference-env.txt
-            scripts/load/out/channels-20/
+            ${{ inputs.reference_pair && 'scripts/load/out/channels-20/' || 'scripts/load/out/single/' }}
           if-no-files-found: warn
 
       - name: Deploy fresh contract for baseline
         # Preserve baseline evidence even if the concurrent run fails.
-        if: ${{ !cancelled() && steps.reference_setup.outcome == 'success' }}
+        if: ${{ inputs.reference_pair && !cancelled() && steps.reference_setup.outcome == 'success' }}
         id: redeploy
         run: |
           set -euo pipefail
@@ -198,7 +211,7 @@ jobs:
           echo "Deployed $CONTRACT_ID with native token $TOKEN_ID"
 
       - name: Run reference load test (1 channels)
-        if: ${{ !cancelled() && steps.redeploy.outcome == 'success' }}
+        if: ${{ inputs.reference_pair && !cancelled() && steps.redeploy.outcome == 'success' }}
         run: |
           set -euo pipefail
           npm run load --prefix scripts/load -- \
@@ -215,14 +228,14 @@ jobs:
             --out-dir "$GITHUB_WORKSPACE/scripts/load/out/channels-1"
 
       - name: Publish 1-channel report
-        if: always()
+        if: ${{ always() && inputs.reference_pair }}
         run: |
           if [ -f scripts/load/out/channels-1/load-report.md ]; then
             cat scripts/load/out/channels-1/load-report.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload 1-channel reference evidence
-        if: always()
+        if: ${{ always() && inputs.reference_pair }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-1-channels
