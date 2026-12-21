@@ -1255,6 +1255,7 @@ func TestGetEscrowsChunkErrorCancelsRemainingAndContextCancellation(t *testing.T
 			ids[i] = uint64(i + 1)
 		}
 
+		siblingEntered := make(chan struct{}, 1)
 		var canceledSiblings atomic.Int32
 		f := &bulkFakeRPC{
 			simulateFunc: func(ctx context.Context, _ string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
@@ -1263,7 +1264,18 @@ func TestGetEscrowsChunkErrorCancelsRemainingAndContextCancellation(t *testing.T
 					return protocol.SimulateTransactionResponse{}, err
 				}
 				if chunkIDs[0] == 1 {
+					// Wait until at least one sibling chunk is in-flight so we
+					// deterministically verify mid-flight cancellation.
+					select {
+					case <-siblingEntered:
+					case <-time.After(2 * time.Second):
+						return protocol.SimulateTransactionResponse{}, errors.New("timed out waiting for sibling chunk")
+					}
 					return protocol.SimulateTransactionResponse{Error: "HostError: Error(Contract, #25)"}, nil
+				}
+				select {
+				case siblingEntered <- struct{}{}:
+				default:
 				}
 				select {
 				case <-ctx.Done():
