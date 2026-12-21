@@ -231,7 +231,7 @@ import { type ClaimRefundParams, type CloseFailedRoundOptions, type ContributePa
 import { canRefund as evaluateRefund, canRelease as evaluateRelease, type SettlementCheck, type SettlementCheckParams } from "./preflight.js";
 import { DEFAULT_SUBMIT_MAX_FEE, OFFLINE_PREPARED_TX_TTL_LEDGERS, PREPARED_TX_TTL_LEDGERS, type PrepareCreateEscrowParams, type PrepareSettlementParams, type SubmitSignedOptions, type SubmitSignedResult } from "./prepare-submit.js";
 import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthorizationParams, isRelayedAuthExpired } from "./relayed-auth.js";
-import { type PrepareRotateReleaserParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
+import { type PrepareRotateReleaserParams, type PrepareRotateReleaserWithApprovalsParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
 import { type ApproveScheduleAllowanceParams, type CancelScheduleParams, type CreateScheduleParams, type FundNextOptions, type RecurringSchedule, ScheduleParamsError } from "./recurring.js";
 import { RpcProviderPool } from "./rpc-providers.js";
 import { resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
@@ -2895,12 +2895,100 @@ export class EscrowClient {
   }
 
   /**
-   * Signs `signer`'s own auth entry in a prepared rotation and nothing else:
-   * no other party's entry and not the envelope. Refuses if the entry
-   * authorizes anything but a single `rotate_releaser` on this contract, if
-   * `signer` has no unsigned entry, or if the authorization has expired
-   * (`AuthorizationExpiredError`). Parties can sign the same prepared copy in
-   * turn or separate copies in parallel; {@link submitRotation} merges them.
+   * Prepares an M-of-N releaser rotation (issue #536). The approvers must be
+   * distinct current releasers and meet the escrow threshold. The outgoing
+   * releaser remains eligible to approve this rotation. The payer must also
+   * authorize unless included among the approvers.
+   *
+   * Validates the escrow and all membership constraints before simulation.
+   * The resulting authorization uses the same sign → submit flow as
+   * {@link prepareRotateReleaser}.
+   */
+  async prepareRotateReleaserWithApprovals(
+    params: PrepareRotateReleaserWithApprovalsParams,
+  ): Promise<RotationAuthorization> {
+    const authValidForLedgers = params.authValidForLedgers ?? ROTATION_AUTH_TTL_LEDGERS;
+    assertLedgerWindow("authValidForLedgers", authValidForLedgers);
+
+    if (params.approvers.length === 0) {
+      throw new RotationPreconditionError("InsufficientApprovers", "At least one releaser approval is required.");
+    }
+
+    const approverAddresses = params.approvers.map(signerAddress);
+    if (new Set(approverAddresses).size !== approverAddresses.length) {
+      throw new RotationPreconditionError("DuplicateApprovers", "Each releaser may approve the rotation only once.");
+    }
+
+    const escrow = await this.getEscrow(params.escrowId);
+    if (escrow.status !== "Funded") {
+      throw new RotationPreconditionError(
+        "NotFunded",
+        `Escrow ${params.escrowId} is ${escrow.status}; only a Funded escrow can rotate its releasers.`,
+      );
+    }
+    if (escrow.releasers.length < 2 || escrow.threshold < 1 || escrow.threshold > escrow.releasers.length) {
+      throw new RotationPreconditionError(
+        "NotQuorum",
+        `Escrow ${params.escrowId} does not have a valid multi-member releaser set.`,
+      );
+    }
+    if (!escrow.releasers.includes(params.oldReleaser)) {
+      throw new RotationPreconditionError(
+        "OldReleaserNotMember",
+        "The releaser being replaced is not a current member of this escrow.",
+      );
+    }
+    if (approverAddresses.length < escrow.threshold) {
+      throw new RotationPreconditionError(
+        "InsufficientApprovers",
+        `This escrow requires ${escrow.threshold} distinct releaser approvals.`,
+      );
+    }
+    for (const address of approverAddresses) {
+      if (!escrow.releasers.includes(address)) {
+        throw new RotationPreconditionError(
+          "ApproverNotMember",
+          `${address} is not a current releaser of this escrow.`,
+        );
+      }
+    }
+    if (escrow.releasers.includes(params.newReleaser)) {
+      throw new RotationPreconditionError(
+        "NewReleaserAlreadyMember",
+        "The new releaser is already a member of this escrow.",
+      );
+    }
+    if (params.newReleaser === escrow.payee) {
+      throw new RotationPreconditionError("NewReleaserIsPayee", "The new releaser cannot be the escrow's payee.");
+    }
+    if (params.newReleaser === this.contractId) {
+      throw new RotationPreconditionError("NewReleaserIsContract", "The new releaser cannot be the escrow contract.");
+    }
+
+    const tx = await this.publicContractClient(params.source).rotate_releaser_with_approvals({
+      escrow_id: params.escrowId,
+      approvers: approverAddresses,
+      old_releaser: params.oldReleaser,
+      new_releaser: params.newReleaser,
+    });
+    if (tx.isReadCall) {
+      throw new Error("rotate_releaser_with_approvals was simulated as a read call; no transaction was assembled.");
+    }
+
+    const latest = await this.rpc.getLatestLedger();
+    return {
+      transaction: tx.toJSON(),
+      expiresAtLedger: latest.sequence + authValidForLedgers,
+      pendingSigners: tx.needsNonInvokerSigningBy(),
+    };
+  }
+
+  /**
+   * Signs `signer`'s own auth entry in a prepared releaser rotation and
+   * nothing else. Refuses unsupported invocations, missing unsigned entries,
+   * or expired authorizations (`AuthorizationExpiredError`). Each required
+   * signer can sign the same copy in turn or separate copies in parallel;
+   * {@link submitRotation} merges them.
    */
   async signRotationAuth(authorization: RotationAuthorization, signer: EscrowSigner): Promise<RotationAuthorization> {
     parseRotationTransaction(authorization);
@@ -2928,12 +3016,10 @@ export class EscrowClient {
   }
 
   /**
-   * Merges the signed copies of a rotation, signs the envelope as `submitter`
-   * (the `source` given to {@link prepareRotateReleaser}) and submits it. The
-   * submitter needs neither the releaser's nor the payer's key. Checks the
-   * expiration ledger first and throws `AuthorizationExpiredError` once it
-   * has passed, and throws {@link RotationAuthorizationError} if any party's
-   * entry is still unsigned. Returns the transaction hash.
+   * Merges signed copies of a prepared releaser rotation and submits the
+   * transaction using `submitter`. The submitter needs neither the releasers'
+   * nor the payer's key. Checks expiry and rejects any missing required
+   * authorization. Returns the transaction hash.
    */
   async submitRotation(
     authorizations: RotationAuthorization | RotationAuthorization[],

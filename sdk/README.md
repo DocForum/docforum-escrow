@@ -211,6 +211,41 @@ await client.createEscrow({ payer, payee, token, amount, conditionRef, releaser 
 
 The amount helpers are additive and follow strict semver for the SDK. Existing callers that pass raw `bigint` amounts continue to work unchanged.
 
+## Releaser rotation
+
+For a funded single-releaser escrow, use `prepareRotateReleaser`. For an
+M-of-N escrow, use `prepareRotateReleaserWithApprovals` and provide at least
+the configured threshold of distinct current releasers. The outgoing
+releaser may approve its own replacement. The payer must also authorize
+unless the payer is included among the approvers.
+
+The prepare call validates escrow status, quorum, and releaser membership
+before simulation. Each required signer signs their own authorization entry.
+Merge the signed copies and submit them using the transaction source:
+
+```ts
+const prepared = await client.prepareRotateReleaserWithApprovals({
+  escrowId,
+  approvers: [releaserA, releaserB],
+  oldReleaser: releaserA.publicKey(),
+  newReleaser: replacement.publicKey(),
+  source: submitter.publicKey(),
+});
+
+const signedByA = await client.signRotationAuth(prepared, releaserA);
+const signedByB = await client.signRotationAuth(prepared, releaserB);
+const signedByPayer = await client.signRotationAuth(prepared, payer);
+
+await client.submitRotation(
+  [signedByA, signedByB, signedByPayer],
+  submitter,
+);
+```
+
+If the payer is one of the approvers, that signer signs only once. Authorization
+entries expire after the configured ledger window; collect signatures and
+submit before `expiresAtLedger`.
+
 ## Transaction lifecycle
 
 `submitSigned` owns the submit-and-confirm lifecycle, so callers don't have to
