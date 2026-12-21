@@ -26,6 +26,8 @@ export interface ExtendRefundAfterParams {
   payer: EscrowSigner;
   /** The escrow's single releaser. Signs its own auth entry. */
   releaser: EscrowSigner;
+  /** See `LifecycleCallOptions.checkPreconditions`. Default `true`. */
+  checkPreconditions?: boolean;
 }
 
 /** Everything the contract stores about one escrow — what `getEscrow` returns. */

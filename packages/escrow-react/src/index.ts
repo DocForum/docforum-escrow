@@ -20,6 +20,7 @@ export {
   type CreateEscrowActionParams,
   type CreateQuorumEscrowActionParams,
   type EscrowActionResult,
+  type ExtendRefundAfterActionOptions,
 } from "./useEscrowActions.js";
 export {
   useEscrowTimeline,
@@ -65,6 +66,7 @@ export type {
   EscrowStatus,
   PooledEscrow,
   PooledEscrowPhase,
+  PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
   TxResult,
