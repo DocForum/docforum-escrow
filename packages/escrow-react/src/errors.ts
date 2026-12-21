@@ -91,6 +91,39 @@ export function preconditionFailure(
 }
 
 /**
+ * True for the SDK's `NotFoundError` or `NotFundedError` (contract codes 1 and
+ * 4) — the error `getEscrow` raises both for an unknown id and for a settled
+ * escrow whose full record has been reclaimed (ADR 0013).
+ *
+ * Detected structurally so the package keeps its no-runtime-SDK-import
+ * guarantee.
+ */
+export function isNotFoundOrNotFundedError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as {
+    name?: unknown;
+    contractError?: unknown;
+    code?: unknown;
+  };
+  if (candidate.name === "NotFoundError" || candidate.name === "NotFundedError") {
+    return true;
+  }
+  if (candidate.contractError === "NotFound" || candidate.contractError === "NotFunded") {
+    return true;
+  }
+  if (candidate.name === "ContractError" && (candidate.code === 1 || candidate.code === 4)) {
+    return true;
+  }
+  if (
+    candidate.name === "FakeEscrowError" &&
+    (candidate.code === "NotFound" || candidate.code === "NotFunded")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * True for the SDK's `EventCursorExpiredError`: the requested cursor is older
  * than the RPC server's retention window. `useEscrowEvents` surfaces it as
  * state so an expired persisted cursor never crashes the component tree.
