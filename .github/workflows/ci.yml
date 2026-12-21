@@ -58,6 +58,11 @@ jobs:
         run: |
           node --test scripts/releaser-account-config.test.mjs
           node --test scripts/deploy-releaser-account.test.mjs
+      # Issue #585: nightly job-summary generation, tested off the live runs.
+      - name: Nightly job summary tests
+        run: |
+          node --test scripts/soak-summary.test.mjs
+          node --test scripts/mutation-baseline.test.mjs
 
   contract-fuzz:
     name: Contract cargo-fuzz (${{ github.event_name == 'schedule' && 'nightly' || 'PR' }})
@@ -565,6 +570,10 @@ jobs:
       - run: npm run typecheck:examples
       - name: Verify CJS, ESM, and browser package entrypoints
         run: npm run smoke
+
+      - name: Check browser bundle-size budget
+        if: matrix.node-version == 24
+        run: npm run check:bundle-budget
 
       # The offline project includes every non-network SDK test automatically.
       # Never run the live project in PR CI (see the note at the end of this file).
