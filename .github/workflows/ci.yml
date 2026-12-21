@@ -766,6 +766,18 @@ jobs:
         working-directory: examples/web-demo
         run: npx vite build
 
+      # Issue #598: axe-core against the built demo with no contract configured;
+      # fails on serious or critical violations.
+      - name: Install Playwright browser
+        if: steps.web-demo-changes.outputs.changed == 'true'
+        working-directory: examples/web-demo
+        run: npx playwright install --with-deps chromium
+
+      - name: Accessibility check (axe)
+        if: steps.web-demo-changes.outputs.changed == 'true'
+        working-directory: examples/web-demo
+        run: npm run test:a11y
+
   # Issue #347: the indexer has its own pinned dependencies and tests. The job
   # only does work when indexer/** changed (or on the nightly schedule), so an
   # unrelated PR does not pay for codegen + build + tests.
