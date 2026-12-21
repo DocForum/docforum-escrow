@@ -158,8 +158,10 @@ func (*Client) AuthorizeRelease(ctx context.Context, escrowID uint64, relayer st
 func (*Client) AuthorizeRefund(ctx context.Context, escrowID uint64, relayer string) (RelayedAuthorization, error)
 func (*Client) SubmitRelayed(ctx context.Context, settlement SettlementMethod, authorization RelayedAuthorization, relayer Signer) (TxResult, error)
 func (*Client) CreatePooledEscrow(ctx context.Context, CreatePooledEscrowParams) (CreateEscrowResult, error)
+func (*Client) CreatePooledQuorumEscrow(ctx context.Context, CreatePooledQuorumEscrowParams) (CreateEscrowResult, error)
 func (*Client) Contribute(ctx context.Context, escrowID uint64, payer Signer, amount *big.Int) (TxResult, error)
 func (*Client) ClaimRefund(ctx context.Context, escrowID uint64, contributor Signer) (TxResult, error)
+func (*Client) CloseFailedRound(ctx context.Context, escrowID uint64) (TxResult, error)
 func (*Client) GetPooled(ctx context.Context, escrowID uint64) (PooledData, error)
 func (*Client) GetContribution(ctx context.Context, escrowID uint64, contributor string) (*Contribution, error)
 func (*Client) CreateEscrows(ctx context.Context, CreateEscrowsParams) (CreateEscrowsResult, error)
@@ -236,6 +238,7 @@ refunded per contributor, pull-based.
 
 ```go
 deadline := uint64(time.Now().Unix()) + 3600
+releaseDeadline := deadline + 7200
 created, err := client.CreatePooledEscrow(ctx, escrow.CreatePooledEscrowParams{
     Creator:         creator.Address(),
     Payee:           payee,
@@ -244,6 +247,9 @@ created, err := client.CreatePooledEscrow(ctx, escrow.CreatePooledEscrowParams{
     ConditionRef:    "group-order-42",
     Releaser:        creator.Address(),
     FundingDeadline: deadline,
+    // Optional: routes to create_pooled_release_deadline (#288). If unset, calls
+    // create_pooled_escrow for backward compatibility with older deployments.
+    ReleaseDeadline: &releaseDeadline,
 })
 
 // Anyone may contribute before the deadline, up to the target only.
@@ -258,6 +264,23 @@ _, err = client.Release(ctx, created.EscrowID)
 pooled, err := client.GetPooled(ctx, created.EscrowID) // { FundingTarget, FundingDeadline, ReleaseDeadline (nil if unset) }
 _, err = client.ClaimRefund(ctx, created.EscrowID, aliceSigner)
 _, err = client.ClaimRefund(ctx, created.EscrowID, bobSigner)
+
+// An empty failed round (zero contributions) can be closed permissionlessly
+// once the funding deadline has passed (close_failed_round, #289):
+_, err = client.CloseFailedRound(ctx, created.EscrowID)
+
+// For M-of-N pooled settlement (create_pooled_quorum_escrow, #290), pass
+// Releasers and Threshold, then settle with ReleaseWithApprovals:
+quorumPool, err := client.CreatePooledQuorumEscrow(ctx, escrow.CreatePooledQuorumEscrowParams{
+    Creator:         creator.Address(),
+    Payee:           payee,
+    Token:           token,
+    FundingTarget:   big.NewInt(100_000_000),
+    ConditionRef:    "quorum-pool-42",
+    Releasers:       []string{releaser1, releaser2},
+    Threshold:       2,
+    FundingDeadline: deadline,
+})
 ```
 
 `GetContribution` returns one contributor's `*Contribution` record and is `nil`
@@ -454,6 +477,11 @@ unless `ESCROW_INTEGRATION=1`. It covers:
   deadline passes below the target → two `claim_refund`s (one per contributor)
   → `EscrowStatusRefunded`, both records marked refunded, a second claim is
   `ErrAlreadyRefunded`
+- pooled escrow with `ReleaseDeadline` → `GetPooled().ReleaseDeadline` decoded
+  → invalid release deadline rejected (`ErrInvalidReleaseDeadline`) → empty
+  failed round closed with `CloseFailedRound` → `EscrowStatusRefunded`
+- pooled quorum escrow (`CreatePooledQuorumEscrow`, 2-of-2) → full contribution
+  → `ReleaseWithApprovals` → `EscrowStatusReleased`
 - `create_escrows` of two items → `settle_many` with two releases and one
   duplicate op (`ErrNotFunded` in `Results`, in input order)
 - unknown id → `ErrNotFound` (contract code 1)
