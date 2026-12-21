@@ -1,6 +1,6 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import type { SorobanEvent } from "@subql/types-stellar";
-import { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
+import { Contribution, Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
 import {
   ESCROW_TOPIC_NAMESPACE,
   PARTIAL_TOPICS,
@@ -124,6 +124,11 @@ async function applyPartial(event: SorobanEvent, action: PartialAction, rawId: u
     if (!applied) return;
     record.updatedLedger = ledger;
     await record.save();
+    // Pooled escrows also keep one record per contributor (issue #595), under
+    // the same ordering guard as the escrow it belongs to.
+    if (action === "contrib" || action === "claimed") {
+      await applyContribution(event, action, escrowId, values, ledger);
+    }
   }
 
   await recordEvent(event, escrowId, action, ledger);
@@ -180,6 +185,58 @@ function applyPartialFields(action: PartialAction, values: unknown[], record: Es
       return true;
     }
   }
+}
+
+/**
+ * Folds one `contrib` or `claimed` event into the contributor's record. The
+ * escrow's `amount` is only a running total, so who funded a pooled escrow and
+ * who has already claimed from a failed round would otherwise be lost.
+ *
+ * `contrib (payer, amount, funded)` carries the delta this payer added, not the
+ * pool total, so the record accumulates it. `claimed (contributor,
+ * refund_amount)` marks that contributor's record refunded.
+ */
+async function applyContribution(
+  event: SorobanEvent,
+  action: "contrib" | "claimed",
+  escrowId: bigint,
+  values: unknown[],
+  ledger: bigint,
+): Promise<void> {
+  if (values.length < 2) return;
+  const [rawContributor] = values;
+  if (rawContributor == null) return;
+
+  const contributor = String(rawContributor);
+  const delta = action === "contrib" ? toBigInt(values[1]) : undefined;
+  if (action === "contrib" && delta === undefined) return;
+
+  const id = contributionId(escrowId, contributor);
+  const record =
+    (await Contribution.get(id)) ?? new Contribution(id, escrowId, contributor, 0n, false, ledger);
+
+  // Replay protection: a replayed block must not add the same delta twice.
+  const eventId = `${event.txHash}-${event.id}`;
+  if (record.lastEventId === eventId) return;
+  // Same ledger-ordering guard as the escrow record: an older event must never
+  // move a record a newer event already applied.
+  if (ledger < record.updatedLedger) return;
+
+  record.escrowId = escrowId;
+  record.contributor = contributor;
+  if (delta === undefined) {
+    record.refunded = true;
+  } else {
+    record.amount = (record.amount ?? 0n) + delta;
+  }
+  record.updatedLedger = ledger;
+  record.lastEventId = eventId;
+  await record.save();
+}
+
+/** A contribution is keyed by the escrow and the contributing address. */
+function contributionId(escrowId: bigint, contributor: string): string {
+  return `${escrowId.toString()}-${contributor}`;
 }
 
 /** Replaces one releaser in place, keeping the set's order and uniqueness. */

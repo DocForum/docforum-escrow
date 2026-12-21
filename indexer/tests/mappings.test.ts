@@ -14,6 +14,7 @@ import {
 // database or network.
 const store = vi.hoisted(() => ({
   escrows: new Map<string, Record<string, unknown>>(),
+  contributions: new Map<string, Record<string, unknown>>(),
   events: [] as Record<string, unknown>[],
   schedules: new Map<string, Record<string, unknown>>(),
   periods: new Map<string, Record<string, unknown>>(),
@@ -101,7 +102,32 @@ vi.mock("../src/entities", () => {
       store.periods.set(this.id, { ...this });
     }
   }
-  return { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod };
+  class Contribution {
+    id: string;
+    escrowId!: bigint;
+    contributor!: string;
+    amount!: bigint;
+    refunded!: boolean;
+    updatedLedger!: bigint;
+    lastEventId?: string;
+    constructor(id: string, escrowId: bigint, contributor: string, amount: bigint, refunded: boolean, updatedLedger: bigint) {
+      this.id = id;
+      this.escrowId = escrowId;
+      this.contributor = contributor;
+      this.amount = amount;
+      this.refunded = refunded;
+      this.updatedLedger = updatedLedger;
+    }
+    static async get(id: string): Promise<Contribution | undefined> {
+      const saved = store.contributions.get(id);
+      if (!saved) return undefined;
+      return Object.assign(new Contribution(id, 0n, "", 0n, false, 0n), saved);
+    }
+    async save(): Promise<void> {
+      store.contributions.set(this.id, { ...this });
+    }
+  }
+  return { Contribution, Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod };
 });
 
 const { handleEscrowEvent } = await import("../src/mappings/index.js");
@@ -227,6 +253,7 @@ const scheduleCancel = (id: bigint, periodsFunded: number, ledger = 100) =>
 
 beforeEach(() => {
   store.escrows.clear();
+  store.contributions.clear();
   store.events.length = 0;
   store.schedules.clear();
   store.periods.clear();
@@ -753,5 +780,87 @@ describe("contract golden snapshots (issue #615)", () => {
       expect(store.escrows.size).toBe(0);
       expect(store.events).toHaveLength(0);
     });
+  });
+});
+
+describe("pooled contributions", () => {
+  it("accumulates repeat contributions from the same payer", async () => {
+    seedEscrow(20n, { amount: 0n });
+
+    await handleEscrowEvent(partial("contrib", 20n, [address(PAYER), i128(300n), i128(300n)], 101));
+    await handleEscrowEvent(partial("contrib", 20n, [address(PAYER), i128(200n), i128(500n)], 102));
+
+    expect(store.contributions.get(`20-${PAYER}`)).toMatchObject({
+      escrowId: 20n,
+      contributor: PAYER,
+      amount: 500n,
+      refunded: false,
+      updatedLedger: 102n,
+    });
+  });
+
+  it("keeps one record per contributor and sums them to the escrow amount", async () => {
+    seedEscrow(21n, { amount: 0n });
+
+    await handleEscrowEvent(partial("contrib", 21n, [address(PAYER), i128(300n), i128(300n)], 101));
+    await handleEscrowEvent(partial("contrib", 21n, [address(OTHER_PAYEE), i128(450n), i128(750n)], 102));
+
+    const total = [...store.contributions.values()].reduce((sum, item) => sum + (item.amount as bigint), 0n);
+    expect(store.contributions.size).toBe(2);
+    expect(total).toBe(750n);
+    expect(total).toBe(store.escrows.get("21")?.amount);
+  });
+
+  it("marks only the claiming contributor refunded", async () => {
+    seedEscrow(22n, { amount: 750n });
+
+    await handleEscrowEvent(partial("contrib", 22n, [address(PAYER), i128(300n), i128(300n)], 101));
+    await handleEscrowEvent(partial("contrib", 22n, [address(OTHER_PAYEE), i128(450n), i128(750n)], 102));
+    await handleEscrowEvent(partial("claimed", 22n, [address(PAYER), i128(300n)], 103));
+
+    expect(store.contributions.get(`22-${PAYER}`)).toMatchObject({
+      amount: 300n,
+      refunded: true,
+      updatedLedger: 103n,
+    });
+    expect(store.contributions.get(`22-${OTHER_PAYEE}`)).toMatchObject({
+      amount: 450n,
+      refunded: false,
+      updatedLedger: 102n,
+    });
+  });
+
+  it("does not double-count a replayed contribution event", async () => {
+    seedEscrow(23n, { amount: 0n });
+    const contributed = partial("contrib", 23n, [address(PAYER), i128(300n), i128(300n)], 101);
+
+    await handleEscrowEvent(contributed);
+    await handleEscrowEvent(contributed);
+
+    expect(store.contributions.get(`23-${PAYER}`)).toMatchObject({ amount: 300n, updatedLedger: 101n });
+    expect(store.escrows.get("23")).toMatchObject({ amount: 300n });
+  });
+
+  it("never lets an older contribution overwrite a newer one", async () => {
+    seedEscrow(24n, { amount: 0n });
+    store.contributions.set(`24-${PAYER}`, {
+      id: `24-${PAYER}`,
+      escrowId: 24n,
+      contributor: PAYER,
+      amount: 900n,
+      refunded: false,
+      updatedLedger: 200n,
+    });
+
+    await handleEscrowEvent(partial("contrib", 24n, [address(PAYER), i128(100n), i128(900n)], 150));
+
+    expect(store.contributions.get(`24-${PAYER}`)).toMatchObject({ amount: 900n, updatedLedger: 200n });
+  });
+
+  it("skips contributions for escrows created before the start ledger", async () => {
+    await handleEscrowEvent(partial("contrib", 99n, [address(PAYER), i128(100n), i128(100n)]));
+
+    expect(store.contributions.size).toBe(0);
+    expect(store.escrows.size).toBe(0);
   });
 });
