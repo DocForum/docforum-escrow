@@ -15,23 +15,29 @@ from .errors import *  # noqa: F403 - the error classes are part of the public A
 from .errors import __all__ as _errors_all
 from .types import (
     CreateEscrowResult,
+    CreateScheduleResult,
     Escrow,
     EscrowStatus,
+    FundNextResult,
     PayeeShare,
+    RecurringSchedule,
     SolvencyReport,
     TxResult,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "EscrowClient",
     "TESTNET_RPC_URL",
     "TESTNET_PASSPHRASE",
     "CreateEscrowResult",
+    "CreateScheduleResult",
     "Escrow",
     "EscrowStatus",
+    "FundNextResult",
     "PayeeShare",
+    "RecurringSchedule",
     "SolvencyReport",
     "SUPPORTED_CONTRACT_VERSION_MIN",
     "SUPPORTED_CONTRACT_VERSION_MAX",

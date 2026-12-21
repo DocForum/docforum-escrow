@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from stellar_sdk import Address, Keypair, Network, scval, xdr
+from stellar_sdk import Address, Keypair, Network, StrKey, scval, xdr
 from stellar_sdk.soroban_rpc import GetTransactionStatus, SendTransactionStatus
 
 import docforum_escrow as escrow
@@ -798,3 +798,291 @@ def test_timeout_refund_on_a_quorum_escrow_needs_no_approvers(keypair: Keypair) 
     assert name == "refund"
     assert_matches_spec("refund", args)
     assert [kind for kind, _ in server.calls] == ["load_account", "prepare", "send", "poll"]
+
+
+# ── recurring schedules ──
+
+
+def schedule_value(**overrides: Any) -> xdr.SCVal:
+    payer = Keypair.random().public_key
+    fields: dict[str, Any] = {
+        "payer": scval.to_address(payer),
+        "payee": scval.to_address(Keypair.random().public_key),
+        "token": scval.to_address(TOKEN_ID),
+        "amount": scval.to_int128(250),
+        "condition_ref": scval.to_string("sub-1"),
+        "releaser": scval.to_address(payer),
+        "refund_after_seconds": scval.to_void(),
+        "period_seconds": scval.to_uint64(86_400),
+        "total_periods": scval.to_uint32(12),
+        "periods_funded": scval.to_uint32(2),
+        "next_due": scval.to_uint64(1_900_000_000),
+        "cancelled": scval.to_bool(False),
+    }
+    fields.update(overrides)
+    entries = [
+        xdr.SCMapEntry(scval.to_symbol(name), value) for name, value in sorted(fields.items())
+    ]
+    return xdr.SCVal(xdr.SCValType.SCV_MAP, map=xdr.SCMap(entries))
+
+
+def schedule_kwargs(**overrides: Any) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "payee": Keypair.random().public_key,
+        "token": TOKEN_ID,
+        "amount": 250,
+        "condition_ref": "sub-1",
+        "period_seconds": 86_400,
+        "total_periods": 12,
+        "first_due": 1_900_000_000,
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_create_schedule_sends_the_spec_arguments_and_returns_the_id(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(7))
+    kwargs = schedule_kwargs(refund_after_seconds=3_600)
+    result = client(server, keypair).create_schedule(**kwargs)
+    assert result.schedule_id == 7
+    assert result.tx_hash == "ab" * 32
+
+    function, args = invoked(server)
+    assert function == "create_schedule"
+    assert_matches_spec("create_schedule", args)
+    assert scval.from_address(args[0]).address == keypair.public_key  # payer
+    assert scval.from_address(args[1]).address == kwargs["payee"]
+    assert scval.from_int128(args[3]) == 250
+    assert scval.from_address(args[5]).address == keypair.public_key  # releaser default
+    assert scval.from_uint64(args[6]) == 3_600
+    assert scval.from_uint64(args[7]) == 86_400
+    assert scval.from_uint32(args[8]) == 12
+    assert scval.from_uint64(args[9]) == 1_900_000_000
+
+
+def test_create_schedule_without_refund_window_sends_void(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(1))
+    client(server, keypair).create_schedule(**schedule_kwargs())
+    _, args = invoked(server)
+    assert args[6].type == xdr.SCValType.SCV_VOID
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"amount": 0},
+        {"amount": True},
+        {"period_seconds": 0},
+        {"total_periods": 0},
+        {"total_periods": 2**32},
+        {"first_due": -1},
+        {"refund_after_seconds": 0},
+        {"condition_ref": "x" * 65},
+        {"payee": CONTRACT_ID},
+        {"releaser": CONTRACT_ID},
+        {"payer": Keypair.random().public_key},
+        {"first_due": 2**64 - 10, "period_seconds": 5, "total_periods": 3},
+    ],
+)
+def test_create_schedule_validates_before_any_request(
+    keypair: Keypair, overrides: dict[str, Any]
+) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(server, keypair).create_schedule(**schedule_kwargs(**overrides))
+    assert server.calls == []
+
+
+def test_fund_next_is_permissionless_and_the_signer_only_pays_fees(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(99))
+    # The schedule's payer is somebody else entirely: the keeper signs alone.
+    result = client(server, keypair).fund_next(5)
+    assert result.escrow_id == 99
+    function, args = invoked(server)
+    assert function == "fund_next"
+    assert_matches_spec("fund_next", args)
+    assert scval.from_uint64(args[0]) == 5
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+    assert sent.transaction.source.account_id == keypair.public_key
+
+
+def test_fund_next_without_a_signer_is_refused() -> None:
+    with pytest.raises(escrow.SignerRequiredError):
+        client(FakeServer()).fund_next(1)
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        (55, escrow.ScheduleTooEarlyError),
+        (56, escrow.ScheduleCompleteError),
+        (57, escrow.ScheduleCancelledError),
+        (58, escrow.AllowanceExhaustedError),
+    ],
+)
+def test_fund_next_errors_are_typed_from_simulation(
+    keypair: Keypair, code: int, error: type[escrow.ContractError]
+) -> None:
+    server = FakeServer(prepare_error=f"HostError: Error(Contract, #{code})")
+    with pytest.raises(error):
+        client(server, keypair).fund_next(1)
+    assert not any(kind == "send" for kind, _ in server.calls)
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [(55, escrow.ScheduleTooEarlyError), (56, escrow.ScheduleCompleteError)],
+)
+def test_fund_next_errors_are_typed_after_submission(
+    keypair: Keypair, code: int, error: type[escrow.ContractError]
+) -> None:
+    server = FakeServer(
+        final_status=GetTransactionStatus.FAILED, failed_events=[contract_error_event(code)]
+    )
+    with pytest.raises(error):
+        client(server, keypair).fund_next(1)
+
+
+def test_cancel_schedule_sends_the_spec_arguments(keypair: Keypair) -> None:
+    server = FakeServer()
+    result = client(server, keypair).cancel_schedule(3, payer=keypair.public_key)
+    assert result.tx_hash == "ab" * 32
+    function, args = invoked(server)
+    assert function == "cancel_schedule"
+    assert_matches_spec("cancel_schedule", args)
+    assert scval.from_uint64(args[0]) == 3
+    assert scval.from_address(args[1]).address == keypair.public_key
+
+
+def test_cancel_schedule_rejects_another_payer(keypair: Keypair) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(server, keypair).cancel_schedule(3, payer=Keypair.random().public_key)
+    assert server.calls == []
+
+
+def test_cancel_schedule_on_a_cancelled_schedule_is_typed(keypair: Keypair) -> None:
+    server = FakeServer(prepare_error="HostError: Error(Contract, #57)")
+    with pytest.raises(escrow.ScheduleCancelledError):
+        client(server, keypair).cancel_schedule(3)
+
+
+def test_get_schedule_decodes_without_a_signer() -> None:
+    server = FakeServer(read_result=schedule_value())
+    schedule = client(server).get_schedule(4)
+    assert schedule.amount == 250
+    assert schedule.token == TOKEN_ID
+    assert schedule.condition_ref == "sub-1"
+    assert schedule.refund_after_seconds is None
+    assert (schedule.period_seconds, schedule.total_periods) == (86_400, 12)
+    assert (schedule.periods_funded, schedule.next_due) == (2, 1_900_000_000)
+    assert schedule.cancelled is False
+    assert schedule.allowance_total == 3_000
+    assert schedule.allowance_remaining == 2_500
+    _, args = invoked(server, "simulate")
+    assert scval.from_uint64(args[0]) == 4
+
+
+def test_get_schedule_decodes_a_refund_window_and_cancellation() -> None:
+    server = FakeServer(
+        read_result=schedule_value(
+            refund_after_seconds=scval.to_uint64(600), cancelled=scval.to_bool(True)
+        )
+    )
+    schedule = client(server).get_schedule(4)
+    assert schedule.refund_after_seconds == 600
+    assert schedule.cancelled is True
+    assert schedule.allowance_remaining == 0
+
+
+def test_get_schedule_unknown_id_is_not_found() -> None:
+    server = FakeServer(read_error="HostError: Error(Contract, #1)")
+    with pytest.raises(escrow.NotFoundError):
+        client(server).get_schedule(404)
+
+
+def test_get_schedule_rejects_a_record_missing_a_field() -> None:
+    value = xdr.SCVal(xdr.SCValType.SCV_MAP, map=xdr.SCMap([]))
+    with pytest.raises(ValueError, match="missing field"):
+        client(FakeServer(read_result=value)).get_schedule(1)
+
+
+def approve_args(server: FakeServer) -> list[xdr.SCVal]:
+    tx = next(tx for kind, tx in server.calls if kind == "prepare")
+    invoke = tx.transaction.operations[0].host_function.invoke_contract
+    assert Address.from_xdr_sc_address(invoke.contract_address).address == TOKEN_ID
+    assert invoke.function_name.sc_symbol.decode() == "approve"
+    return list(invoke.args)
+
+
+def test_approve_schedule_allowance_calls_the_token_with_an_explicit_amount(
+    keypair: Keypair,
+) -> None:
+    server = FakeServer()
+    result = client(server, keypair).approve_schedule_allowance(TOKEN_ID, 5_000, 123_456)
+    assert result.tx_hash == "ab" * 32
+    args = approve_args(server)
+    assert scval.from_address(args[0]).address == keypair.public_key  # from
+    assert scval.from_address(args[1]).address == CONTRACT_ID  # spender
+    assert scval.from_int128(args[2]) == 5_000
+    assert scval.from_uint32(args[3]) == 123_456
+    # An explicit amount needs no schedule read.
+    assert not any(kind == "simulate" for kind, _ in server.calls)
+
+
+def test_approve_schedule_allowance_defaults_to_total_periods_times_amount(
+    keypair: Keypair,
+) -> None:
+    server = FakeServer(read_result=schedule_value())  # 12 periods x 250
+    client(server, keypair).approve_schedule_allowance(TOKEN_ID, None, 123_456, schedule_id=4)
+    assert scval.from_int128(approve_args(server)[2]) == 12 * 250
+
+
+def test_approve_schedule_allowance_zero_revokes(keypair: Keypair) -> None:
+    server = FakeServer()
+    client(server, keypair).approve_schedule_allowance(TOKEN_ID, 0, 1)
+    assert scval.from_int128(approve_args(server)[2]) == 0
+
+
+def test_approve_schedule_allowance_default_needs_a_schedule_id(keypair: Keypair) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError, match="schedule_id"):
+        client(server, keypair).approve_schedule_allowance(TOKEN_ID, None, 10)
+    assert server.calls == []
+
+
+def test_approve_schedule_allowance_default_rejects_a_token_mismatch(keypair: Keypair) -> None:
+    other = StrKey.encode_contract(b"\x01" * 32)
+    server = FakeServer(read_result=schedule_value())
+    with pytest.raises(escrow.InvalidArgumentError, match="uses token"):
+        client(server, keypair).approve_schedule_allowance(other, None, 10, schedule_id=1)
+    assert not any(kind == "send" for kind, _ in server.calls)
+
+
+@pytest.mark.parametrize(
+    ("amount", "ledger"),
+    [(-1, 10), (True, 10), (1.5, 10), (10, -1), (10, 2**32), (10, "9")],
+)
+def test_approve_schedule_allowance_validates_before_any_request(
+    keypair: Keypair, amount: Any, ledger: Any
+) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(server, keypair).approve_schedule_allowance(TOKEN_ID, amount, ledger)
+    assert server.calls == []
+
+
+def test_approve_schedule_allowance_rejects_a_bad_token(keypair: Keypair) -> None:
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(FakeServer(), keypair).approve_schedule_allowance("nope", 1, 10)
+
+
+def test_approve_schedule_allowance_needs_a_signer() -> None:
+    with pytest.raises(escrow.SignerRequiredError):
+        client(FakeServer()).approve_schedule_allowance(TOKEN_ID, 1, 10)
+
+
+def test_schedule_writes_still_refuse_the_public_network() -> None:
+    with pytest.raises(escrow.NetworkMismatchError):
+        EscrowClient(CONTRACT_ID, network_passphrase=Network.PUBLIC_NETWORK_PASSPHRASE)
