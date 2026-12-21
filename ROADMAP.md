@@ -309,10 +309,9 @@ reason and exit condition in `docs/supply-chain.md`.
   changeset with `pause`/`unpause`/`isPaused`/`getPauseAdmin` and
   regenerated bindings. Not yet redeployed to testnet — the current
   deployment predates the constructor and cannot pause.
-- [ ] Verify live `pause`/`unpause` and a successful `release` while paused
-  on the constructor-enabled testnet deployment. The 2026-11-18 record lists
-  both constructor args in `docs/testnet-deployments.md`; 2026-12-12 lifecycle
-  checks do not verify pause/unpause or release-while-paused.
+- [ ] Verify live `pause`/`unpause` and `release` while paused on the
+  constructor-enabled testnet deployment (2026-11-18 constructor args in
+  `docs/testnet-deployments.md`; 2026-12-12 record has no pause verification).
 - [ ] Decide the mainnet custodian: a Stellar multisig account (2-of-3)
   held in a KMS/HSM — no contract change needed, it is the deploy-time
   `pause_admin` argument (threat model T12).
