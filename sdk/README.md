@@ -288,3 +288,30 @@ Retry semantics:
   reported as success. If its status is still unknown it throws
   `TransactionPendingError` with `hash`: check that hash later before retrying.
 - An on-chain failure throws `TransactionFailedError` with `hash`.
+
+## Pooled quorum creation
+
+`createPooledQuorumEscrow` creates a pooled escrow settled by an M-of-N
+releaser set. Creation moves no tokens. Contributors call `contribute` until
+the `fundingTarget` is reached; then the required number of distinct
+releasers can approve the release with `releaseWithApprovals`.
+
+```ts
+const { closeTime } = await client.getLedgerTime({ maxAgeMs: 0 });
+const { escrowId, txHash } = await client.createPooledQuorumEscrow({
+  creator,
+  payee,
+  token,
+  fundingTarget: 1_000_000n,
+  conditionRef: "order-123",
+  releasers: [releaserA, releaserB, releaserC],
+  threshold: 2,
+  fundingDeadline: closeTime + 3_600n,
+});
+```
+
+`fundingDeadline` is unix seconds and must be later than the latest ledger
+close time. The SDK reads that ledger time immediately before creation.
+`releasers` must contain 1 to `MAX_RELEASERS` distinct addresses, and
+`threshold` must be an integer between 1 and the set size. The method returns
+the new `escrowId` and submitted transaction's `txHash`.

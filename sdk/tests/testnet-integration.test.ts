@@ -64,6 +64,9 @@ const FACTORY_ID = process.env.TESTNET_FACTORY_ID ?? "CBCYSOQ3HKYQDHLSHTFNIAA7X2
 // The repo ships no factory contract, so the live factory suites only run when
 // a factory is actually deployed and TESTNET_FACTORY_ID points at it.
 const describeFactory = process.env.TESTNET_FACTORY_ID ? describe : describe.skip;
+// Pooled quorum is opt-in so callers must explicitly select a deployment that
+// includes create_pooled_quorum_escrow (issue #290 / #535).
+const describePooledQuorum = process.env.TESTNET_POOLED_QUORUM === "1" ? describe : describe.skip;
 
 // The 2026-10-24 testnet deployment, which predates `version()`.
 const LEGACY_CONTRACT_ID = "CDX2JEMA5SO7GZVXDNGDDB35GPV43J7BUTYYH77ALAT72S65GOW5KNEO";
@@ -1008,5 +1011,42 @@ describeE6("Phase E6 SDK: recurring, unique creation and pooled deadlines (opt-i
     // Nobody contributed: anyone may give the failed round its terminal status.
     await client.closeFailedRound(escrowId, { source: contributor });
     expect(await client.getStatus(escrowId)).toBe("Refunded");
+  }, 120_000);
+});
+
+describePooledQuorum("Pooled quorum creation (opt-in; issue #535)", () => {
+  it("creates, fully funds, and releases a pooled quorum escrow", async () => {
+    const { payer, payee, releaser, secondPayee, contributor } = await soak();
+    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const { closeTime } = await client.getLedgerTime({ maxAgeMs: 0 });
+    const fundingDeadline = closeTime + 3_600n;
+    const releasers = [releaser.publicKey(), secondPayee.publicKey(), contributor.publicKey()];
+
+    const { escrowId, txHash } = await client.createPooledQuorumEscrow({
+      creator: payer,
+      payee: payee.publicKey(),
+      token: NATIVE_XLM_SAC,
+      fundingTarget: 100_000n,
+      conditionRef: "sdk-integration-test-pooled-quorum",
+      releasers,
+      threshold: 2,
+      fundingDeadline,
+    });
+    expect(txHash).toBeTruthy();
+    expect(await client.getEscrow(escrowId)).toMatchObject({
+      amount: 0n,
+      releasers,
+      threshold: 2,
+    });
+    expect(await client.getPooled(escrowId)).toMatchObject({
+      fundingTarget: 100_000n,
+      fundingDeadline,
+    });
+    expect((await client.getPooledPhase(escrowId)).phase).toBe("open");
+
+    await client.contribute({ escrowId, payer, amount: 100_000n });
+    expect((await client.getPooledPhase(escrowId)).phase).toBe("funded");
+    await client.releaseWithApprovals({ escrowId, approvers: [releaser, contributor] });
+    expect(await client.getStatus(escrowId)).toBe("Released");
   }, 120_000);
 });
