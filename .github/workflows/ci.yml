@@ -33,6 +33,82 @@ jobs:
           node --test scripts/check-surface-docs.test.mjs
           node scripts/check-surface-docs.mjs
 
+  # Issue #581: typecheck, test and bundle the GitHub Action when its
+  # implementation or the SDK source it imports changes.
+  action:
+    name: GitHub Action (typecheck + test + bundle)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether the action or SDK source changed
+        id: action-changes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const prefixes = ['action/', 'sdk/src/'];
+            let files = [];
+            if (context.eventName === 'schedule') {
+              core.setOutput('changed', 'true');
+              return;
+            }
+            if (context.eventName === 'pull_request') {
+              files = await github.paginate(github.rest.pulls.listFiles, {
+                ...context.repo,
+                pull_number: context.payload.pull_request.number,
+                per_page: 100,
+              });
+            } else if (context.eventName === 'push') {
+              const comparison = await github.rest.repos.compareCommits({
+                ...context.repo,
+                base: context.payload.before,
+                head: context.sha,
+              });
+              files = comparison.data.files || [];
+            }
+            core.setOutput('changed', String(files.some((file) => prefixes.some((prefix) => file.filename.startsWith(prefix)))));
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.action-changes.outputs.changed == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            action/package-lock.json
+
+      - name: Install SDK dependencies
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: sdk
+        run: npm ci
+
+      - name: Install action dependencies
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm ci
+
+      - name: Type-check the GitHub Action
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm run typecheck
+
+      - name: Run GitHub Action unit tests
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm test
+
+      - name: Build the GitHub Action bundle
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm run build
+
+      - name: Verify the distributable bundle exists
+        if: steps.action-changes.outputs.changed == 'true'
+        run: test -s action/dist/index.js
+
   config-guards:
     name: Verifier configuration guards
     runs-on: ubuntu-latest
@@ -47,6 +123,10 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_check_github_action_pins.py'
       - name: Require immutable GitHub Actions pins
         run: python3 scripts/check_github_action_pins.py
+      - name: Check Markdown relative links and heading anchors
+        run: |
+          node --test scripts/check-markdown-links.test.mjs
+          node scripts/check-markdown-links.mjs
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -58,6 +138,11 @@ jobs:
         run: |
           node --test scripts/releaser-account-config.test.mjs
           node --test scripts/deploy-releaser-account.test.mjs
+      # Issue #585: nightly job-summary generation, tested off the live runs.
+      - name: Nightly job summary tests
+        run: |
+          node --test scripts/soak-summary.test.mjs
+          node --test scripts/mutation-baseline.test.mjs
 
   contract-fuzz:
     name: Contract cargo-fuzz (${{ github.event_name == 'schedule' && 'nightly' || 'PR' }})
@@ -638,6 +723,10 @@ jobs:
       - run: npm run typecheck:examples
       - name: Verify CJS, ESM, and browser package entrypoints
         run: npm run smoke
+
+      - name: Check browser bundle-size budget
+        if: matrix.node-version == 24
+        run: npm run check:bundle-budget
 
       # The offline project includes every non-network SDK test automatically.
       # Never run the live project in PR CI (see the note at the end of this file).

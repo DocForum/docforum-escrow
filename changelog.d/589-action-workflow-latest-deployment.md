@@ -1,0 +1,1 @@
+Issue #589 (Phase E7): updated `.github/workflows/escrow-action-testnet.yml` to resolve the latest `testnet` contract ID from `deployments.json` at run time (refusing non-testnet records), added an optional `contract_id` dispatch input override and `token` input with the existing default, and wrote the resolved contract ID and source to `$GITHUB_STEP_SUMMARY`.
