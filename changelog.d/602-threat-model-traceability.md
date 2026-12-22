@@ -1,0 +1,1 @@
+Issue #602: corrected the threat model §8 traceability table. The T6 row now cites `tests/ttl.rs`, rows for T12, T20, T21, T22, T23, T25 and T26 are added through `docs.d/` fragments in ID order, and the T24 row cites the current cancel race test names. No threat rating changed.
