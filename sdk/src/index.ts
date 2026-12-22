@@ -225,7 +225,7 @@ import { type ArchivedEntryBehavior, ArchivedEntryError } from "./archived-entri
 import { type BatchCreateItem, type BatchItemResult, type BatchOptions, BatchPartialFailureError, type BatchSettleOperation, MAX_BATCH_SIZE, MAX_SETTLE_OPS } from "./batch.js";
 import { type EscrowClientConfig } from "./client-config.js";
 import { UnsupportedContractVersionError, isSupportedContractVersion } from "./contract-version.js";
-import { type CancelParams, type CreatedEscrow, type CreateEscrowParams, type CreateQuorumEscrowParams, type Escrow, type EscrowStatus, type ExtendRefundAfterParams, MAX_CONDITION_REF_LENGTH, MAX_FEE_BPS, MAX_RELEASERS, type ReleaseOrRefundParams, type SettlementApprovalsParams, TERMINAL_ESCROW_STATUSES, type UniqueCreateEscrowParams, type UniqueCreateEscrowResult } from "./escrow-types.js";
+import { type CancelParams, type CreatedEscrow, type CreateEscrowParams, type CreateQuorumEscrowParams, type Escrow, type EscrowStatus, type ExtendRefundAfterParams, type GetRecentEscrowsOptions, MAX_CONDITION_REF_LENGTH, MAX_FEE_BPS, MAX_RELEASERS, type RecentEscrow, type ReleaseOrRefundParams, type SettlementApprovalsParams, TERMINAL_ESCROW_STATUSES, type UniqueCreateEscrowParams, type UniqueCreateEscrowResult } from "./escrow-types.js";
 import { type EscrowEvent, type EscrowLifecycleEventType, EventCursorExpiredError, type GetEventsParams, type GetEventsResult, type SubscribeOptions } from "./events.js";
 import { type EstimateCallParams, type FeeBumpOptions, type FeeBumpResult, type FeeEstimate, type GuardResult, MaxFeeExceededError, SponsorshipGuardError, computeFeeEstimate } from "./fees.js";
 import { EMPTY_SPAN_ATTRIBUTES, MISSING_FUNCTION_ERROR, TESTNET_NETWORK_PASSPHRASE, TESTNET_RPC_URL, U32_MAX, U64_MAX, abortReason, assertLedgerWindow, assertPositiveAmount, batchErrorMessage, contractAddressOf, decodeNonLifecycleEvent, isContractError, isRetentionError, lifecycleCallSigner, safeScValToNative, sendErrorName, trancheOf, utf8ByteLength } from "./internal.js";
@@ -269,6 +269,52 @@ function assertUniqueCreatable(params: UniqueCreateEscrowParams): void {
         + " is single-releaser with no acceptance gate or release time.",
     );
   }
+}
+
+/**
+ * Default ids per `getEscrows` batch used by
+ * {@link EscrowClient.getRecentEscrows}: one chunk is one `getLedgerEntries`
+ * call, matching the SDK read path's 200-key RPC cap.
+ */
+export const RECENT_ESCROWS_CHUNK_SIZE = 200;
+
+/**
+ * Cap on parallel chunked reads in {@link EscrowClient.getRecentEscrows}, so a
+ * large `count` walks the id range briskly without flooding the RPC.
+ */
+export const RECENT_ESCROWS_MAX_CONCURRENCY = 8;
+
+/**
+ * The ids `getRecentEscrows(count, { before })` should read, newest first.
+ *
+ * Contract ids are dense and start at 0: `[0, nextEscrowId)` covers every escrow
+ * ever created, and `nextEscrowId() === 0n` means none exist. `before` is an
+ * exclusive upper bound, clamped to the live counter; `count` entries are
+ * returned, or fewer when the walked range is shorter than `count`.
+ *
+ * @param nextEscrowId The contract's live `next_escrow_id()` counter.
+ * @param count How many recent escrows were requested; non-negative.
+ * @param before Optional exclusive upper id bound.
+ * @returns The ids to read, strictly descending.
+ */
+export function recentEscrowIds(
+  nextEscrowId: bigint,
+  count: number,
+  before?: bigint,
+): bigint[] {
+  if (!Number.isInteger(count) || count < 0) {
+    throw new RangeError(`count must be a non-negative integer, got ${count}`);
+  }
+  if (before !== undefined && before < 0n) {
+    throw new RangeError(`before must be a non-negative escrow id, got ${before}`);
+  }
+  if (nextEscrowId <= 0n || count === 0) return [];
+
+  const upper = before === undefined || before > nextEscrowId ? nextEscrowId : before;
+  const total = upper <= BigInt(count) ? upper : BigInt(count);
+  const ids: bigint[] = [];
+  for (let id = upper - 1n; ids.length < Number(total); id -= 1n) ids.push(id);
+  return ids;
 }
 
 /**
@@ -1085,6 +1131,96 @@ export class EscrowClient {
     }
 
     return result;
+  }
+
+  /**
+   * Read-only: the next id a creation entry point will assign, from the
+   * contract's `next_escrow_id()` counter view (issue #537). Ids are dense and
+   * start at 0, so `0n` means no escrow exists yet and `n` means ids
+   * `[0, n)` were all assigned — exactly the range a dashboard without an
+   * indexer needs to walk.
+   */
+  async nextEscrowId(): Promise<bigint> {
+    try {
+      const client = this.contractClient();
+      const tx = await tracePhase(
+        this.instrumentation,
+        "simulate",
+        this.spanAttributesIfEnabled("next_escrow_id"),
+        () => client.next_escrow_id(),
+      );
+      return BigInt(tx.result);
+    } catch (error) {
+      throw toEscrowError(error);
+    }
+  }
+
+  /**
+   * Read-only: the `count` most recent escrows, newest first (issue #537).
+   *
+   * Reads {@link nextEscrowId} once, then walks ids downwards through the
+   * batched {@link getEscrows} read path in chunks of
+   * {@link RECENT_ESCROWS_CHUNK_SIZE} ids, with at most
+   * {@link RECENT_ESCROWS_MAX_CONCURRENCY} chunks in flight so a large
+   * `count` cannot flood the RPC. Each entry carries `{ id, escrow, status }`:
+   * `escrow` is the full stored record while it exists and `undefined` for a
+   * settled escrow whose record was reclaimed (docs/adr/0013), in which case
+   * `status` still answers via {@link getStatus}. Fewer than `count` entries
+   * come back when the walked range is shorter, including `[]` when the
+   * contract has no escrows.
+   *
+   * @param count How many recent escrows to return; a non-negative integer.
+   * @param options Optional exclusive `before` id bound plus chunk size and
+   * concurrency overrides for testing.
+   */
+  async getRecentEscrows(
+    count: number,
+    options: GetRecentEscrowsOptions = {},
+  ): Promise<RecentEscrow[]> {
+    const ids = recentEscrowIds(await this.nextEscrowId(), count, options.before);
+    if (ids.length === 0) return [];
+
+    const chunkSize = Math.min(
+      Math.max(Math.trunc(options.chunkSize ?? RECENT_ESCROWS_CHUNK_SIZE), 1),
+      RECENT_ESCROWS_CHUNK_SIZE,
+    );
+    const concurrency = Math.min(
+      Math.max(Math.trunc(options.concurrency ?? RECENT_ESCROWS_MAX_CONCURRENCY), 1),
+      RECENT_ESCROWS_MAX_CONCURRENCY,
+    );
+
+    // One chunk per getEscrows batch keeps each RPC call at/below the read
+    // path's 200-key cap; chunks are collected into per-chunk buckets so the
+    // returned order stays strictly newest-first regardless of which bounded
+    // worker finishes first.
+    const chunks: bigint[][] = [];
+    for (let start = 0; start < ids.length; start += chunkSize) {
+      chunks.push(ids.slice(start, start + chunkSize));
+    }
+    const buckets: RecentEscrow[][] = chunks.map(() => []);
+
+    let nextChunk = 0;
+    const workers = Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
+      for (;;) {
+        const index = nextChunk;
+        nextChunk += 1;
+        if (index >= chunks.length) return;
+        const chunk = chunks[index];
+        const bucket = buckets[index];
+        const records = await this.getEscrows(chunk);
+        for (const id of chunk) {
+          const escrow = records.get(id);
+          bucket.push({
+            id,
+            escrow,
+            status: escrow !== undefined ? escrow.status : await this.getStatus(id),
+          });
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    return buckets.flat();
   }
 
   /**

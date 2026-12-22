@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import { ArchivedEntryError, EscrowClient, NotFoundError } from "../src/index.js";
+import { ArchivedEntryError, EscrowClient, NotFoundError, recentEscrowIds } from "../src/index.js";
 import { decodeEscrowDataFromScVal, escrowDataKey, escrowLedgerKey } from "../src/escrow-data.js";
 
 function field(name: string, value: xdr.ScVal): xdr.ScMapEntry {
@@ -264,5 +264,143 @@ describe("getEscrows (batched getLedgerEntries)", () => {
     );
 
     await expect(client.getEscrows([1n])).rejects.toThrow(ArchivedEntryError);
+  });
+});
+
+describe("nextEscrowId and getRecentEscrows (issue #537)", () => {
+  function offlineClient(overrides: Record<string, unknown>) {
+    const client = new EscrowClient({
+      contractId: "CAHQ4J3T23WSIBBG6SI6EAYR5Q2HIPKG5YMC4SMZBOTYA6MYK2VADEV5",
+      rpcUrl: "https://127.0.0.1:1",
+    });
+    return Object.assign(client, {
+      ensureNetworkVerified: vi.fn(async () => {}),
+      ...overrides,
+    });
+  }
+
+  it("computes the walked id window at every paging boundary", () => {
+    // No escrows yet: the counter is zero, so there is nothing to walk.
+    expect(recentEscrowIds(0n, 10)).toEqual([]);
+    expect(recentEscrowIds(0n, 0)).toEqual([]);
+
+    // Dense ids from 0: the full range walks newest-first.
+    expect(recentEscrowIds(5n, 10)).toEqual([4n, 3n, 2n, 1n, 0n]);
+
+    // A `before` bound is exclusive and clamps to the live counter.
+    expect(recentEscrowIds(5n, 10, 99n)).toEqual([4n, 3n, 2n, 1n, 0n]);
+    expect(recentEscrowIds(5n, 10, 3n)).toEqual([2n, 1n, 0n]);
+    expect(recentEscrowIds(5n, 10, 0n)).toEqual([]);
+
+    // `count` larger than the escrows that exist returns all of them.
+    expect(recentEscrowIds(2n, 50)).toEqual([1n, 0n]);
+    expect(recentEscrowIds(2n, 1)).toEqual([1n]);
+
+    // Invalid arguments fail before any RPC call is made.
+    expect(() => recentEscrowIds(5n, -1)).toThrow(RangeError);
+    expect(() => recentEscrowIds(5n, 1.5)).toThrow(RangeError);
+    expect(() => recentEscrowIds(5n, 1, -1n)).toThrow(RangeError);
+  });
+
+  it("nextEscrowId returns the contract counter as a bigint", async () => {
+    const client = offlineClient({
+      contractClient: () => ({
+        next_escrow_id: async () => ({ result: 7n }),
+      }),
+    });
+
+    expect(await client.nextEscrowId()).toBe(7n);
+  });
+
+  it("returns [] without reading records when the contract has no escrows", async () => {
+    const getEscrows = vi.fn(async () => new Map());
+    const client = offlineClient({
+      contractClient: () => ({ next_escrow_id: async () => ({ result: 0n }) }),
+      getEscrows,
+    });
+
+    expect(await client.getRecentEscrows(10)).toEqual([]);
+    expect(getEscrows).not.toHaveBeenCalled();
+  });
+
+  it("walks ids newest-first and falls back to getStatus for reclaimed records", async () => {
+    const contractId = "CAHQ4J3T23WSIBBG6SI6EAYR5Q2HIPKG5YMC4SMZBOTYA6MYK2VADEV5";
+    const { record } = legacyEscrowRecord();
+
+    const ledgerEntry = (id: bigint) => ({
+      key: escrowLedgerKey(contractId, id),
+      val: xdr.LedgerEntryData.contractData(
+        new xdr.ContractDataEntry({
+          ext: new xdr.ExtensionPoint(0),
+          contract: Address.fromString(contractId).toScAddress(),
+          key: escrowDataKey(id),
+          durability: xdr.ContractDataDurability.persistent(),
+          val: record,
+        }),
+      ),
+      liveUntilLedgerSeq: 2000,
+    });
+
+    // Records exist for every id except 2, whose settlement reclaimed it. The
+    // batch read maps returned entries back onto requested ids by key, so
+    // supplying the live entries is enough.
+    const liveIds = [4n, 3n, 1n, 0n];
+    const getLedgerEntries = vi.fn(async () => ({
+      latestLedger: 1000,
+      entries: liveIds.map(ledgerEntry),
+    }));
+
+    const client = offlineClient({
+      contractClient: () => ({
+        next_escrow_id: async () => ({ result: 5n }),
+        get_status: async ({ escrow_id }: { escrow_id: bigint }) => {
+          if (escrow_id !== 2n) throw new Error(`unexpected get_status for ${escrow_id}`);
+          return { result: { unwrap: () => ({ tag: "Released" }) } };
+        },
+      }),
+      rpc: { getLedgerEntries },
+    });
+
+    const recent = await client.getRecentEscrows(10);
+
+    expect(recent.map((entry) => entry.id)).toEqual([4n, 3n, 2n, 1n, 0n]);
+    // The reclaimed id has no stored record, but its terminal status answers.
+    expect(recent[2]).toEqual({ id: 2n, escrow: undefined, status: "Released" });
+    // Funded ids carry the full decoded record plus its status.
+    expect(recent[0].escrow?.conditionRef).toBe("legacy-layout");
+    expect(recent[0].status).toBe("Released");
+    expect(recent[1].escrow?.payer).toBe(recent[0].escrow?.payer);
+    // One batched read covered the whole walked range.
+    expect(getLedgerEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds chunked reads in flight and preserves newest-first order", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const getEscrows = vi.fn(async (ids: readonly bigint[]) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return new Map(ids.map((id) => [id, undefined]));
+    });
+
+    const client = offlineClient({
+      contractClient: () => ({
+        next_escrow_id: async () => ({ result: 6n }),
+        get_status: async () => ({ result: { unwrap: () => ({ tag: "Funded" }) } }),
+      }),
+      getEscrows,
+    });
+
+    const recent = await client.getRecentEscrows(6, { chunkSize: 2, concurrency: 2 });
+
+    expect(recent.map((entry) => entry.id)).toEqual([5n, 4n, 3n, 2n, 1n, 0n]);
+    expect(getEscrows).toHaveBeenCalledTimes(3);
+    expect(maxInFlight).toBe(2);
+    for (const entry of recent) {
+      expect(entry.status).toBe("Funded");
+      expect(entry.escrow).toBeUndefined();
+    }
   });
 });
