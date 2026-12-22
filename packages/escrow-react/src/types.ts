@@ -42,6 +42,7 @@ export type {
 export type EscrowClientLike = Pick<
   EscrowClient,
   | "getEscrow"
+  | "getEscrows"
   | "getStatus"
   | "createEscrow"
   | "createQuorumEscrow"
