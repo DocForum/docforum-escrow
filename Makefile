@@ -1,11 +1,14 @@
 DEV_NETWORK := escrow-local
 DEV_RPC := http://quickstart:8000/rpc
+DEV_FRIENDBOT := $(patsubst %/rpc,%/friendbot,$(patsubst %/soroban/rpc,%/rpc,$(DEV_RPC)))
 DEV_PASSPHRASE := Standalone Network ; February 2017
 WASM := contracts/escrow/target/wasm32v1-none/release/docforum_escrow.wasm
 
-.PHONY: dev dev-build dev-deploy dev-sdk-test
+.PHONY: dev dev-all dev-build dev-deploy dev-sdk-test dev-go-test dev-python-test
 
 dev: dev-build dev-deploy dev-sdk-test
+
+dev-all: dev-build dev-deploy dev-sdk-test dev-go-test dev-python-test
 
 dev-build:
 	cd contracts/escrow && cargo test
@@ -39,6 +42,7 @@ dev-deploy:
 	contract_id=$$(stellar contract alias show escrow --network "$(DEV_NETWORK)"); \
 	{ \
 	  printf 'DOCFORUM_LOCAL_RPC_URL=%s\n' "$(DEV_RPC)"; \
+	  printf 'DOCFORUM_LOCAL_FRIENDBOT_URL=%s\n' "$(DEV_FRIENDBOT)"; \
 	  printf 'DOCFORUM_LOCAL_NETWORK_PASSPHRASE=%s\n' "'$(DEV_PASSPHRASE)'"; \
 	  printf 'DOCFORUM_LOCAL_CONTRACT_ID=%s\n' "$$contract_id"; \
 	  printf 'DOCFORUM_LOCAL_PAYER_SECRET=%s\n' "$$(stellar keys secret payer)"; \
@@ -61,3 +65,37 @@ dev-sdk-test:
 	. ../.dev-env.local; \
 	set +a; \
 	npx vitest run tests/contract-conformance.test.ts
+
+dev-go-test:
+	@set -eu; \
+	test -f .dev-env.local || { echo "missing .dev-env.local; run make dev-deploy first" >&2; exit 1; }; \
+	. ./.dev-env.local; \
+	cd sdk-go; \
+	ESCROW_INTEGRATION=1 \
+	ESCROW_CONTRACT_ID="$$DOCFORUM_LOCAL_CONTRACT_ID" \
+	ESCROW_TOKEN_ID="$$DOCFORUM_LOCAL_TOKEN_ID" \
+	STELLAR_RPC_URL="$$DOCFORUM_LOCAL_RPC_URL" \
+	STELLAR_NETWORK_PASSPHRASE="$$DOCFORUM_LOCAL_NETWORK_PASSPHRASE" \
+	STELLAR_SECRET_KEY="$$DOCFORUM_LOCAL_PAYER_SECRET" \
+	STELLAR_CONTRIBUTOR_SECRET_KEY="$$DOCFORUM_LOCAL_RELEASER_SECRET" \
+	go test -tags=integration -count=1 -v ./...
+
+dev-python-test:
+	@set -eu; \
+	test -f .dev-env.local || { echo "missing .dev-env.local; run make dev-deploy first" >&2; exit 1; }; \
+	. ./.dev-env.local; \
+	rpc_base="$${DOCFORUM_LOCAL_RPC_URL%/soroban/rpc}"; \
+	rpc_base="$${rpc_base%/rpc}"; \
+	friendbot_url="$${DOCFORUM_LOCAL_FRIENDBOT_URL:-$${rpc_base}/friendbot}"; \
+	cd sdk-python; \
+	if [ ! -x .venv/bin/python ]; then \
+	  python3 -m venv .venv; \
+	fi; \
+	.venv/bin/python -m pip install --disable-pip-version-check -q -e ".[dev]"; \
+	ESCROW_INTEGRATION=1 \
+	ESCROW_CONTRACT_ID="$$DOCFORUM_LOCAL_CONTRACT_ID" \
+	ESCROW_TOKEN_ID="$$DOCFORUM_LOCAL_TOKEN_ID" \
+	STELLAR_RPC_URL="$$DOCFORUM_LOCAL_RPC_URL" \
+	STELLAR_NETWORK_PASSPHRASE="$$DOCFORUM_LOCAL_NETWORK_PASSPHRASE" \
+	FRIENDBOT_URL="$$friendbot_url" \
+	.venv/bin/pytest -m integration -v

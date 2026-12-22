@@ -31,6 +31,12 @@ const QUERY_VERSION = "2.25.0";
 //   claimed   -> (escrow_id) (contributor, refund_amount)
 const PARTIAL_TOPICS = ["pay_xfer", "rotate", "top_up", "accepted", "contrib", "claimed"] as const;
 
+// Recurring schedules (issue #594) publish `(schedule, action, schedule_id)`:
+//   created -> (payer, payee, token, amount, period_seconds, total_periods, first_due)
+//   funded  -> (escrow_id, periods_funded, next_due)
+//   cancel  -> (payer, periods_funded)
+const SCHEDULE_TOPIC = "schedule";
+
 const project: StellarProject = {
   specVersion: "1.0.0",
   name: "docforum-escrow-indexer",
@@ -69,6 +75,14 @@ const project: StellarProject = {
               topics: [topic],
             },
           })),
+          {
+            handler: "handleEscrowEvent",
+            kind: StellarHandlerKind.Event,
+            filter: {
+              contractId,
+              topics: [SCHEDULE_TOPIC],
+            },
+          },
         ],
       },
     },

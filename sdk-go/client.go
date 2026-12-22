@@ -699,12 +699,15 @@ func transferPayeeArgs(escrowID uint64, currentPayee, newPayee string) ([]xdr.Sc
 }
 
 // CreatePooledEscrow creates a pooled escrow: one agreement funded by many
-// contributors (`create_pooled_escrow`, issue #113 and docs/adr/0011). Nothing
-// is funded at creation — FundingTarget must be positive, FundingDeadline must
-// be a future unix timestamp, and contributors then call Contribute until the
-// target is reached (releasable) or the deadline passes below it (failed, so
-// every contributor calls ClaimRefund). The creator authorizes creation and
-// must be the configured signer.
+// contributors (`create_pooled_escrow`, issue #113 and docs/adr/0011; or
+// `create_pooled_release_deadline` when ReleaseDeadline is set, issue #288).
+// Nothing is funded at creation — FundingTarget must be positive,
+// FundingDeadline must be a future unix timestamp, and contributors then call
+// Contribute until the target is reached (releasable) or the deadline passes
+// below it (failed, so every contributor calls ClaimRefund). When
+// ReleaseDeadline is set (strictly after FundingDeadline), contributors may
+// also call ClaimRefund if a fully funded pool is not released by that
+// deadline. The creator authorizes creation and must be the configured signer.
 func (c *Client) CreatePooledEscrow(ctx context.Context, params CreatePooledEscrowParams) (CreateEscrowResult, error) {
 	signer, err := c.requireSigner()
 	if err != nil {
@@ -716,6 +719,13 @@ func (c *Client) CreatePooledEscrow(ctx context.Context, params CreatePooledEscr
 	}
 	if creator != signer.Address() {
 		return CreateEscrowResult{}, fmt.Errorf("%w: Creator must match the configured signer %q", ErrUnsupportedAuthorization, signer.Address())
+	}
+	if params.ReleaseDeadline != nil {
+		args, err := createPooledReleaseDeadlineArgs(creator, params.Payee, params.Token, params.FundingTarget, params.ConditionRef, params.Releaser, params.FundingDeadline, params.ReleaseDeadline)
+		if err != nil {
+			return CreateEscrowResult{}, err
+		}
+		return c.executeCreate(ctx, "create_pooled_release_deadline", args)
 	}
 	args, err := createPooledEscrowArgs(creator, params.Payee, params.Token, params.FundingTarget, params.ConditionRef, params.Releaser, params.FundingDeadline)
 	if err != nil {
@@ -771,6 +781,113 @@ func createPooledEscrowArgs(creator, payee, token string, fundingTarget *big.Int
 		targetVal,
 		scvString(conditionRef),
 		releaserVal,
+		scvU64(fundingDeadline),
+	}, nil
+}
+
+func createPooledReleaseDeadlineArgs(creator, payee, token string, fundingTarget *big.Int, conditionRef, releaser string, fundingDeadline uint64, releaseDeadline *uint64) ([]xdr.ScVal, error) {
+	args, err := createPooledEscrowArgs(creator, payee, token, fundingTarget, conditionRef, releaser, fundingDeadline)
+	if err != nil {
+		return nil, err
+	}
+	return append(args, scvOptionU64(releaseDeadline)), nil
+}
+
+// CreatePooledQuorumEscrow creates a pooled escrow settled by an M-of-N
+// releaser set (`create_pooled_quorum_escrow`, issue #290). It shares the same
+// funding rules as CreatePooledEscrow, while storing the supplied releasers
+// (1..10 distinct addresses) and threshold (1 <= threshold <= len(releasers)).
+// A fully funded round requires threshold approvals through
+// ReleaseWithApprovals; failed rounds are still refunded per contributor with
+// ClaimRefund. The creator authorizes creation and must be the configured
+// signer.
+func (c *Client) CreatePooledQuorumEscrow(ctx context.Context, params CreatePooledQuorumEscrowParams) (CreateEscrowResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	creator := params.Creator
+	if creator == "" {
+		creator = signer.Address()
+	}
+	if creator != signer.Address() {
+		return CreateEscrowResult{}, fmt.Errorf("%w: Creator must match the configured signer %q", ErrUnsupportedAuthorization, signer.Address())
+	}
+	args, err := createPooledQuorumEscrowArgs(creator, params.Payee, params.Token, params.FundingTarget, params.ConditionRef, params.Releasers, params.Threshold, params.FundingDeadline)
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	return c.executeCreate(ctx, "create_pooled_quorum_escrow", args)
+}
+
+func createPooledQuorumEscrowArgs(creator, payee, token string, fundingTarget *big.Int, conditionRef string, releasers []string, threshold uint32, fundingDeadline uint64) ([]xdr.ScVal, error) {
+	if payee == "" {
+		return nil, fmt.Errorf("%w: Payee is required", ErrInvalidArgument)
+	}
+	if token == "" {
+		return nil, fmt.Errorf("%w: Token is required", ErrInvalidArgument)
+	}
+	if fundingTarget == nil || fundingTarget.Sign() <= 0 {
+		return nil, fmt.Errorf("%w: FundingTarget must be positive", ErrInvalidArgument)
+	}
+	if fundingTarget.Cmp(maxI128) > 0 {
+		return nil, fmt.Errorf("%w: FundingTarget exceeds the i128 maximum", ErrInvalidArgument)
+	}
+	if len([]byte(conditionRef)) > maxConditionRefLength {
+		return nil, fmt.Errorf("%w: ConditionRef is %d bytes, maximum is %d", ErrInvalidArgument, len([]byte(conditionRef)), maxConditionRefLength)
+	}
+	if len(releasers) == 0 {
+		return nil, fmt.Errorf("%w: at least one releaser is required", ErrInvalidArgument)
+	}
+	if len(releasers) > maxReleasers {
+		return nil, fmt.Errorf("%w: at most %d releasers are allowed", ErrInvalidArgument, maxReleasers)
+	}
+	if threshold < 1 || int(threshold) > len(releasers) {
+		return nil, fmt.Errorf("%w: threshold must be between 1 and %d", ErrInvalidArgument, len(releasers))
+	}
+	seen := make(map[string]struct{}, len(releasers))
+	for _, releaser := range releasers {
+		if _, ok := seen[releaser]; ok {
+			return nil, fmt.Errorf("%w: duplicate releaser %q", ErrInvalidArgument, releaser)
+		}
+		seen[releaser] = struct{}{}
+	}
+	if fundingDeadline == 0 {
+		return nil, fmt.Errorf("%w: FundingDeadline is required", ErrInvalidArgument)
+	}
+
+	creatorVal, err := scvAddress(creator)
+	if err != nil {
+		return nil, err
+	}
+	payeeVal, err := scvAddress(payee)
+	if err != nil {
+		return nil, err
+	}
+	tokenVal, err := scvAddress(token)
+	if err != nil {
+		return nil, err
+	}
+	targetVal, err := scvI128(fundingTarget)
+	if err != nil {
+		return nil, err
+	}
+	releaserVals := make([]xdr.ScVal, 0, len(releasers))
+	for _, releaser := range releasers {
+		value, err := scvAddress(releaser)
+		if err != nil {
+			return nil, err
+		}
+		releaserVals = append(releaserVals, value)
+	}
+	return []xdr.ScVal{
+		creatorVal,
+		payeeVal,
+		tokenVal,
+		targetVal,
+		scvString(conditionRef),
+		scvVec(releaserVals),
+		scvU32(threshold),
 		scvU64(fundingDeadline),
 	}, nil
 }
@@ -831,6 +948,24 @@ func claimRefundArgs(escrowID uint64, contributor string) ([]xdr.ScVal, error) {
 		return nil, err
 	}
 	return []xdr.ScVal{scvU64(escrowID), contributorVal}, nil
+}
+
+// CloseFailedRound closes a failed pooled round that had no contributions
+// (`close_failed_round`, issue #289). It is permissionless once the funding
+// deadline has passed with zero funded amount, moving the escrow to
+// EscrowStatusRefunded and reclaiming the live record. The configured signer
+// pays the transaction fee.
+func (c *Client) CloseFailedRound(ctx context.Context, escrowID uint64) (TxResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return TxResult{}, err
+	}
+	_, result, err := c.execute(ctx, "close_failed_round", closeFailedRoundArgs(escrowID), []Signer{signer})
+	return result, err
+}
+
+func closeFailedRoundArgs(escrowID uint64) []xdr.ScVal {
+	return []xdr.ScVal{scvU64(escrowID)}
 }
 
 // GetPooled returns a pooled escrow's immutable funding configuration. Combine
@@ -1196,6 +1331,133 @@ func (c *Client) TopUp(ctx context.Context, escrowID uint64, amount *big.Int) (T
 	}
 	_, result, err := c.execute(ctx, "top_up", []xdr.ScVal{scvU64(escrowID), payer, amountVal}, []Signer{signer})
 	return result, err
+}
+
+// CreateStreamedEscrow creates a fixed-total escrow whose amount vests linearly
+// along params.Schedule (`create_streamed_escrow`, ADR 0012). The payee then
+// pulls what has vested with Withdraw, and GetVesting reports how much that is.
+// The configured signer must be the payer (or Payer must be left empty). An
+// invalid schedule is rejected before any network call with an error that is
+// errors.Is-able to ErrInvalidVestingSchedule, exactly as the contract would.
+func (c *Client) CreateStreamedEscrow(ctx context.Context, params CreateStreamedEscrowParams) (CreateEscrowResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	payer := params.Payer
+	if payer == "" {
+		payer = signer.Address()
+	}
+	if payer != signer.Address() {
+		return CreateEscrowResult{}, fmt.Errorf("%w: Payer must match the configured signer %q", ErrUnsupportedAuthorization, signer.Address())
+	}
+	args, err := createStreamedEscrowArgs(payer, params)
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	return c.executeCreate(ctx, "create_streamed_escrow", args)
+}
+
+func createStreamedEscrowArgs(payer string, params CreateStreamedEscrowParams) ([]xdr.ScVal, error) {
+	if params.Payee == "" {
+		return nil, fmt.Errorf("%w: Payee is required", ErrInvalidArgument)
+	}
+	if params.Token == "" {
+		return nil, fmt.Errorf("%w: Token is required", ErrInvalidArgument)
+	}
+	if params.Releaser == "" {
+		return nil, fmt.Errorf("%w: Releaser is required", ErrInvalidArgument)
+	}
+	if params.Amount == nil || params.Amount.Sign() <= 0 {
+		return nil, fmt.Errorf("%w: amount must be positive", ErrInvalidArgument)
+	}
+	if params.Amount.Cmp(maxI128) > 0 {
+		return nil, fmt.Errorf("%w: amount exceeds the i128 maximum", ErrInvalidArgument)
+	}
+	if len([]byte(params.ConditionRef)) > maxConditionRefLength {
+		return nil, fmt.Errorf("%w: ConditionRef is %d bytes, maximum is %d", ErrInvalidArgument, len([]byte(params.ConditionRef)), maxConditionRefLength)
+	}
+	if err := params.Schedule.Validate(); err != nil {
+		return nil, err
+	}
+	payerVal, err := scvAddress(payer)
+	if err != nil {
+		return nil, err
+	}
+	payeeVal, err := scvAddress(params.Payee)
+	if err != nil {
+		return nil, err
+	}
+	tokenVal, err := scvAddress(params.Token)
+	if err != nil {
+		return nil, err
+	}
+	amountVal, err := scvI128(params.Amount)
+	if err != nil {
+		return nil, err
+	}
+	releaserVal, err := scvAddress(params.Releaser)
+	if err != nil {
+		return nil, err
+	}
+	return []xdr.ScVal{
+		payerVal,
+		payeeVal,
+		tokenVal,
+		amountVal,
+		scvString(params.ConditionRef),
+		releaserVal,
+		scvOptionU64(params.RefundAfter),
+		vestingScheduleScVal(params.Schedule),
+	}, nil
+}
+
+// GetVesting returns a stream's schedule and its total, vested, withdrawn and
+// claimable amounts (`get_vesting`). It is a read-only simulation, and vested
+// is evaluated at the ledger time of that simulation. A settled stream stays
+// readable with a zero ClaimableAmount. An escrow that is not a stream fails
+// with ErrNotStreamed, an unknown id with ErrNotFound.
+func (c *Client) GetVesting(ctx context.Context, escrowID uint64) (VestingInfo, error) {
+	value, err := c.readInvoke(ctx, "get_vesting", []xdr.ScVal{scvU64(escrowID)})
+	if err != nil {
+		return VestingInfo{}, err
+	}
+	return decodeVestingInfo(value)
+}
+
+// Withdraw pays the stream's payee everything that has vested and not yet been
+// withdrawn (`withdraw`). The payee authorizes it; pass the payee's signer when
+// it is not Config.Signer, in which case the configured signer pays the fee and
+// the payee must be a *KeypairSigner (see Accept). It fails with
+// ErrNothingToWithdraw while nothing is claimable (before the start or cliff,
+// or straight after a withdrawal), ErrNotStreamed on an ordinary escrow,
+// ErrUnauthorized when the signer is not the stored payee, and ErrNotFunded on
+// a settled stream. The returned Amount is what the contract transferred.
+func (c *Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (WithdrawResult, error) {
+	actor, err := c.actorSigner(payee)
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	signers, err := c.authorizedSigners(payee)
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	payeeVal, err := scvAddress(actor.Address())
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	returnValue, result, err := c.execute(ctx, "withdraw", []xdr.ScVal{scvU64(escrowID), payeeVal}, signers)
+	if err != nil {
+		return WithdrawResult{}, err
+	}
+	if returnValue == nil {
+		return WithdrawResult{}, fmt.Errorf("%w: withdraw returned no amount", ErrTransactionFailed)
+	}
+	amount, err := decodeI128(*returnValue)
+	if err != nil {
+		return WithdrawResult{}, fmt.Errorf("escrow: decode withdrawn amount: %w", err)
+	}
+	return WithdrawResult{Amount: amount, TxHash: result.TxHash, Ledger: result.Ledger}, nil
 }
 
 // ReleaseWithApprovals settles an M-of-N escrow. The first signer pays the
