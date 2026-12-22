@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseArgs } from "../src/cli-args.js";
+import { parseArgs, parseOutputFormat } from "../src/cli-args.js";
 
 describe("CLI argument parsing", () => {
   it("parses a command, valued options, and boolean flags", () => {
@@ -25,5 +25,15 @@ describe("CLI argument parsing", () => {
     const parsed = parseArgs(["check-solvency", "--contract-id=C123", "--tokens", "CTOK1,CTOK2", "--from-ledger", "42"]);
     expect(parsed.command).toBe("check-solvency");
     expect(parsed.values).toEqual({ "contract-id": "C123", tokens: "CTOK1,CTOK2", "from-ledger": "42" });
+  });
+
+  it("resolves --format text|json|prometheus and treats --json as an alias for json", () => {
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1"]))).toBe("text");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--json"]))).toBe("json");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--format", "json"]))).toBe("json");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--json", "--format=json"]))).toBe("json");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--format=prometheus"]))).toBe("prometheus");
+    expect(() => parseOutputFormat(parseArgs(["check-solvency", "--format", "yaml"]))).toThrow(/Invalid --format/);
+    expect(() => parseOutputFormat(parseArgs(["check-solvency", "--json", "--format", "prometheus"]))).toThrow(/Cannot combine --json/);
   });
 });

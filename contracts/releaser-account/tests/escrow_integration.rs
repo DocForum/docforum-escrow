@@ -60,7 +60,7 @@ fn custom_account_can_be_configured_as_escrow_releaser() {
     let rotate = MockAuthInvoke {
         contract: &escrow_id,
         fn_name: "rotate_releaser",
-        args: (id.clone(), releaser_id.clone(), replacement.clone()).into_val(&env),
+        args: (id, releaser_id.clone(), replacement.clone()).into_val(&env),
         sub_invokes: &[],
     };
     // Rotation requires both the custom releaser account and the payer.

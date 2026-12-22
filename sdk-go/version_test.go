@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +19,15 @@ import (
 // fakeRPC is an offline stand-in for *rpcclient.Client. Every method the client
 // uses is answered from struct fields, and the simulated/ submitted calls are
 // recorded so tests can assert on what the client asked for.
+//
+// The RPC-facing methods lock mu around every recorded call and every response
+// they read, so one Client backed by a fakeRPC can be driven from several
+// goroutines. Tests on a single goroutine may still read and write the fields
+// directly; a concurrent test must set them up before it starts its goroutines
+// and read them only after they have finished (or under mu).
 type fakeRPC struct {
+	mu sync.Mutex
+
 	latestLedger     uint32
 	sequence         int64
 	simulateResponse protocol.SimulateTransactionResponse
@@ -48,24 +57,34 @@ func (f *fakeRPC) GetNetwork(context.Context) (protocol.GetNetworkResponse, erro
 }
 
 func (f *fakeRPC) GetLatestLedger(context.Context) (protocol.GetLatestLedgerResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return protocol.GetLatestLedgerResponse{Sequence: f.latestLedger}, nil
 }
 
 func (f *fakeRPC) LoadAccount(_ context.Context, address string) (txnbuild.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return &txnbuild.SimpleAccount{AccountID: address, Sequence: f.sequence}, nil
 }
 
 func (f *fakeRPC) SimulateTransaction(_ context.Context, request protocol.SimulateTransactionRequest) (protocol.SimulateTransactionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.simulatedCalls = append(f.simulatedCalls, invokedMethodName(request.Transaction))
 	return f.simulateResponse, f.simulateErr
 }
 
 func (f *fakeRPC) SendTransaction(_ context.Context, request protocol.SendTransactionRequest) (protocol.SendTransactionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.sentRequests = append(f.sentRequests, request)
 	return f.sentResponse, nil
 }
 
 func (f *fakeRPC) PollTransactionWithOptions(context.Context, string, rpcclient.PollTransactionOptions) (protocol.GetTransactionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.finalResponse, nil
 }
 
@@ -311,4 +330,56 @@ func TestIsSupportedContractVersionMatchesTypeScriptRange(t *testing.T) {
 
 func (f *fakeRPC) GetEvents(_ context.Context, _ protocol.GetEventsRequest) (protocol.GetEventsResponse, error) {
 	return protocol.GetEventsResponse{}, nil
+}
+
+// TestEnsureContractVersionCheckedConcurrent backs the Client doc comment's
+// claim that one Client can be shared between goroutines: many goroutines hit
+// the lazy version gate at once, every call passes, and the deployment's
+// version() is looked up exactly once. CI runs it under -race, so a read of
+// contractVersionChecked outside versionMu is reported as a data race.
+func TestEnsureContractVersionCheckedConcurrent(t *testing.T) {
+	const goroutines = 32
+	for _, mode := range []struct {
+		name  string
+		check ContractVersionCheck
+	}{
+		{"Auto", ContractVersionCheckAuto},
+		{"Required", ContractVersionCheckRequired},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			f := newFakeRPC()
+			simulateReturning(t, f, scvString("3.1.0"))
+			client := newTestClient(t, f)
+			client.contractVersionCheck = mode.check
+
+			var ready, done sync.WaitGroup
+			start := make(chan struct{})
+			errs := make([]error, goroutines)
+			ready.Add(goroutines)
+			done.Add(goroutines)
+			for i := 0; i < goroutines; i++ {
+				go func() {
+					defer done.Done()
+					ready.Done()
+					<-start // release every goroutine together to maximize contention
+					errs[i] = client.ensureContractVersionChecked(context.Background())
+				}()
+			}
+			ready.Wait()
+			close(start)
+			done.Wait()
+
+			for i, err := range errs {
+				if err != nil {
+					t.Errorf("goroutine %d: ensureContractVersionChecked = %v, want nil", i, err)
+				}
+			}
+			f.mu.Lock()
+			calls := append([]string(nil), f.simulatedCalls...)
+			f.mu.Unlock()
+			if len(calls) != 1 || calls[0] != "version" {
+				t.Fatalf("simulated calls = %v, want exactly one version lookup", calls)
+			}
+		})
+	}
 }
