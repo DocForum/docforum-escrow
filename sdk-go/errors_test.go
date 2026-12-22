@@ -269,3 +269,40 @@ func TestStatusDecoding(t *testing.T) {
 		t.Fatal("status String/IsValid failed")
 	}
 }
+
+func TestScheduleErrorMappingAndTerminal(t *testing.T) {
+	// Issue #574: schedule error codes 55 (wait) vs 56/57 (stop).
+	cases := []struct {
+		code     uint32
+		name     string
+		sentinel error
+		terminal bool
+	}{
+		{55, "ScheduleTooEarly", ErrScheduleTooEarly, false},
+		{56, "ScheduleComplete", ErrScheduleComplete, true},
+		{57, "ScheduleCancelled", ErrScheduleCancelled, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := parseSimulationError(fmt.Sprintf("HostError: Error(Contract, #%d)", tc.code))
+			if !errors.Is(err, tc.sentinel) {
+				t.Fatalf("errors.Is(%v, %v) = false", err, tc.sentinel)
+			}
+			var contractErr *ContractError
+			if !errors.As(err, &contractErr) || contractErr.Code != tc.code || contractErr.Name != tc.name {
+				t.Fatalf("errors.As = %#v, want code=%d name=%q", contractErr, tc.code, tc.name)
+			}
+			if got := IsScheduleTerminal(err); got != tc.terminal {
+				t.Fatalf("IsScheduleTerminal(%v) = %v, want %v", err, got, tc.terminal)
+			}
+		})
+	}
+
+	// Wait vs stop are distinct under errors.Is, and non-schedule errors are not terminal.
+	if errors.Is(ErrScheduleTooEarly, ErrScheduleComplete) || errors.Is(ErrScheduleTooEarly, ErrScheduleCancelled) {
+		t.Fatal("ErrScheduleTooEarly matched a terminal schedule error")
+	}
+	if IsScheduleTerminal(ErrNotFound) || IsScheduleTerminal(nil) {
+		t.Fatal("non-schedule error reported as schedule-terminal")
+	}
+}

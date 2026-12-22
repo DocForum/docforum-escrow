@@ -781,3 +781,145 @@ func vestingInfoScVal(info VestingInfo) (xdr.ScVal, error) {
 	}
 	return scvMap(entries), nil
 }
+
+// decodeRecurringSchedule decodes the contracttype RecurringSchedule struct
+// returned by get_schedule (issue #115, ADR 0015).
+func decodeRecurringSchedule(v xdr.ScVal) (*RecurringSchedule, error) {
+	fields, err := decodeMap(v)
+	if err != nil {
+		return nil, err
+	}
+	required := func(name string) (xdr.ScVal, error) {
+		field, ok := fields[name]
+		if !ok {
+			return xdr.ScVal{}, fmt.Errorf("escrow: RecurringSchedule missing field %q", name)
+		}
+		return field, nil
+	}
+
+	var schedule RecurringSchedule
+	payer, err := required("payer")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.Payer, err = decodeAddress(payer); err != nil {
+		return nil, err
+	}
+	payee, err := required("payee")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.Payee, err = decodeAddress(payee); err != nil {
+		return nil, err
+	}
+	token, err := required("token")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.Token, err = decodeAddress(token); err != nil {
+		return nil, err
+	}
+	amount, err := required("amount")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.Amount, err = decodeI128(amount); err != nil {
+		return nil, err
+	}
+	condRef, err := required("condition_ref")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.ConditionRef, err = decodeString(condRef); err != nil {
+		return nil, err
+	}
+	releaser, err := required("releaser")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.Releaser, err = decodeAddress(releaser); err != nil {
+		return nil, err
+	}
+	refundAfterSeconds, err := required("refund_after_seconds")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.RefundAfterSeconds, err = decodeOptionU64(refundAfterSeconds); err != nil {
+		return nil, err
+	}
+	periodSeconds, err := required("period_seconds")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.PeriodSeconds, err = decodeU64(periodSeconds); err != nil {
+		return nil, err
+	}
+	totalPeriods, err := required("total_periods")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.TotalPeriods, err = decodeU32(totalPeriods); err != nil {
+		return nil, err
+	}
+	periodsFunded, err := required("periods_funded")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.PeriodsFunded, err = decodeU32(periodsFunded); err != nil {
+		return nil, err
+	}
+	nextDue, err := required("next_due")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.NextDue, err = decodeU64(nextDue); err != nil {
+		return nil, err
+	}
+	cancelled, err := required("cancelled")
+	if err != nil {
+		return nil, err
+	}
+	if schedule.Cancelled, err = decodeBool(cancelled); err != nil {
+		return nil, err
+	}
+	return &schedule, nil
+}
+
+// recurringScheduleScVal is the inverse of decodeRecurringSchedule, with keys
+// in the ascending symbol order Soroban requires. Used by unit tests.
+func recurringScheduleScVal(s RecurringSchedule) (xdr.ScVal, error) {
+	payer, err := scvAddress(s.Payer)
+	if err != nil {
+		return xdr.ScVal{}, err
+	}
+	payee, err := scvAddress(s.Payee)
+	if err != nil {
+		return xdr.ScVal{}, err
+	}
+	token, err := scvAddress(s.Token)
+	if err != nil {
+		return xdr.ScVal{}, err
+	}
+	amount, err := scvI128(s.Amount)
+	if err != nil {
+		return xdr.ScVal{}, err
+	}
+	releaser, err := scvAddress(s.Releaser)
+	if err != nil {
+		return xdr.ScVal{}, err
+	}
+	return scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("amount"), Val: amount},
+		{Key: scvSymbol("cancelled"), Val: scvBool(s.Cancelled)},
+		{Key: scvSymbol("condition_ref"), Val: scvString(s.ConditionRef)},
+		{Key: scvSymbol("next_due"), Val: scvU64(s.NextDue)},
+		{Key: scvSymbol("payee"), Val: payee},
+		{Key: scvSymbol("payer"), Val: payer},
+		{Key: scvSymbol("period_seconds"), Val: scvU64(s.PeriodSeconds)},
+		{Key: scvSymbol("periods_funded"), Val: scvU32(s.PeriodsFunded)},
+		{Key: scvSymbol("refund_after_seconds"), Val: scvOptionU64(s.RefundAfterSeconds)},
+		{Key: scvSymbol("releaser"), Val: releaser},
+		{Key: scvSymbol("token"), Val: token},
+		{Key: scvSymbol("total_periods"), Val: scvU32(s.TotalPeriods)},
+	}), nil
+}

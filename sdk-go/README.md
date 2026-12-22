@@ -173,6 +173,14 @@ func (*Client) GetVesting(ctx context.Context, escrowID uint64) (VestingInfo, er
 func (*Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (WithdrawResult, error)
 func (VestingSchedule) Validate() error
 
+// Recurring schedules (ADR 0015)
+func (*Client) CreateSchedule(ctx context.Context, CreateScheduleParams) (CreateScheduleResult, error)
+func (*Client) FundNext(ctx context.Context, scheduleID uint64) (CreateEscrowResult, error)
+func (*Client) CancelSchedule(ctx context.Context, scheduleID uint64) (TxResult, error)
+func (*Client) GetSchedule(ctx context.Context, scheduleID uint64) (*RecurringSchedule, error)
+func (*Client) ApproveScheduleAllowance(ctx context.Context, token string, amount *big.Int, liveUntilLedger uint32) (TxResult, error)
+func IsScheduleTerminal(err error) bool
+
 const (
     MaxBatchSize = 16 // contract MAX_BATCH_SIZE (contracts/escrow/src/constants.rs)
     MaxSettleOps = 12 // contract MAX_SETTLE_OPS  (contracts/escrow/src/constants.rs)
@@ -284,6 +292,87 @@ withdrawal and returns the rest to the payer. Soroban simulates against the
 latest closed ledger, so a refund sent in the same ledger as a withdrawal
 simulates a zero payee payout and can fail once a later ledger has vested more;
 retry it after the next ledger closes.
+
+## Recurring schedules
+
+Recurring schedules (`create_schedule`, `fund_next`, `cancel_schedule`,
+`get_schedule`, ADR 0015) let a payer record terms once and grant a SEP-41
+token allowance to the escrow contract. Any keeper can then call `FundNext`
+whenever a period is due — `FundNext` needs only a fee payer (`Config.Signer`),
+never the schedule's payer.
+
+### Payer setup (create + allowance)
+
+```go
+periodAmount := big.NewInt(10_000_000) // 1 XLM per period
+refundWindow := uint64(86_400)         // 24h relative refund window per period
+created, err := payerClient.CreateSchedule(ctx, escrow.CreateScheduleParams{
+    Payer:              payer.Address(),
+    Payee:              payeeAddress,
+    Token:              tokenID,
+    Amount:             periodAmount,
+    ConditionRef:       "retainer-2026",
+    Releaser:           payer.Address(),
+    RefundAfterSeconds: &refundWindow, // nil for no timeout refund
+    PeriodSeconds:      2_592_000,     // 30 days
+    TotalPeriods:       12,
+    FirstDue:           uint64(time.Now().Unix()),
+})
+
+// Grant the escrow contract a SEP-41 allowance covering all remaining periods
+// (total_periods * period_amount). SEP-41 approve replaces any prior allowance
+// and is shared across every schedule this payer has on this escrow contract
+// for the same token.
+totalAllowance := new(big.Int).Mul(periodAmount, big.NewInt(12))
+_, err = payerClient.ApproveScheduleAllowance(ctx, tokenID, totalAllowance, liveUntilLedger)
+
+// The payer can stop future periods at any time without affecting escrows
+// already created:
+// _, err = payerClient.CancelSchedule(ctx, created.ScheduleID)
+```
+
+### Minimal keeper loop
+
+`FundNext` returns typed errors so a keeper can distinguish "wait"
+(`ErrScheduleTooEarly`) from "stop" (`ErrScheduleComplete`,
+`ErrScheduleCancelled`, or `escrow.IsScheduleTerminal(err)`):
+
+```go
+func runKeeper(ctx context.Context, keeperClient *escrow.Client, scheduleID uint64) error {
+    for {
+        res, err := keeperClient.FundNext(ctx, scheduleID)
+        if err == nil {
+            fmt.Printf("funded period escrow %d (tx %s)\n", res.EscrowID, res.TxHash)
+            continue
+        }
+        if escrow.IsScheduleTerminal(err) {
+            // ErrScheduleComplete or ErrScheduleCancelled: nothing more to fund.
+            return nil
+        }
+        if errors.Is(err, escrow.ErrScheduleTooEarly) {
+            // Next period is not due yet; back off and poll again later.
+            wait := 30 * time.Second
+            if sched, readErr := keeperClient.GetSchedule(ctx, scheduleID); readErr == nil {
+                if d := time.Until(time.Unix(int64(sched.NextDue), 0)); d > 0 {
+                    wait = d
+                }
+            }
+            select {
+            case <-ctx.Done():
+                return ctx.Err()
+            case <-time.After(wait):
+                continue
+            }
+        }
+        // Transient RPC/network error or ErrAllowanceExhausted: log and retry with backoff.
+        select {
+        case <-ctx.Done():
+            return ctx.Err()
+        case <-time.After(10 * time.Second):
+        }
+    }
+}
+```
 
 ## Pooled escrows
 
@@ -541,6 +630,10 @@ unless `ESCROW_INTEGRATION=1`. It covers:
   → `ReleaseWithApprovals` → `EscrowStatusReleased`
 - `create_escrows` of two items → `settle_many` with two releases and one
   duplicate op (`ErrNotFunded` in `Results`, in input order)
+- recurring schedule → `ApproveScheduleAllowance` → `FundNext` from a separate
+  keeper account for two periods, asserting `ErrScheduleTooEarly` between
+  periods and `ErrScheduleComplete` after the last, plus `CancelSchedule` →
+  `ErrScheduleCancelled`
 - unknown id → `ErrNotFound` (contract code 1)
 
 The two-party cases need `STELLAR_CONTRIBUTOR_SECRET_KEY` and skip without it,

@@ -223,11 +223,25 @@ var (
 	ErrInvalidSettlementAmount = NewContractError(52)
 	ErrSettlementNotSupported  = NewContractError(53)
 	ErrAttesterNotConfigured   = NewContractError(54)
-	ErrScheduleTooEarly        = NewContractError(55)
-	ErrScheduleComplete        = NewContractError(56)
-	ErrScheduleCancelled       = NewContractError(57)
-	ErrAllowanceExhausted      = NewContractError(58)
-	ErrInvalidSchedule         = NewContractError(59)
-	ErrDuplicateConditionRef   = NewContractError(60)
-	ErrInvalidReleaseDeadline  = NewContractError(61)
+	// ErrScheduleTooEarly (code 55) means FundNext was called before the next
+	// period's NextDue timestamp. Keepers should wait and retry later.
+	ErrScheduleTooEarly = NewContractError(55)
+	// ErrScheduleComplete (code 56) means every period of the schedule has
+	// already been funded. Terminal: keepers should stop polling this schedule.
+	ErrScheduleComplete = NewContractError(56)
+	// ErrScheduleCancelled (code 57) means the payer cancelled the schedule.
+	// Terminal: keepers should stop polling this schedule.
+	ErrScheduleCancelled      = NewContractError(57)
+	ErrAllowanceExhausted     = NewContractError(58)
+	ErrInvalidSchedule        = NewContractError(59)
+	ErrDuplicateConditionRef  = NewContractError(60)
+	ErrInvalidReleaseDeadline = NewContractError(61)
 )
+
+// IsScheduleTerminal reports whether err is a terminal recurring-schedule
+// contract error (ErrScheduleComplete or ErrScheduleCancelled), meaning a
+// keeper should stop trying to fund the schedule rather than waiting and
+// retrying as it would for ErrScheduleTooEarly.
+func IsScheduleTerminal(err error) bool {
+	return errors.Is(err, ErrScheduleComplete) || errors.Is(err, ErrScheduleCancelled)
+}
