@@ -36,4 +36,18 @@ describe("CLI argument parsing", () => {
     expect(() => parseOutputFormat(parseArgs(["check-solvency", "--format", "yaml"]))).toThrow(/Invalid --format/);
     expect(() => parseOutputFormat(parseArgs(["check-solvency", "--json", "--format", "prometheus"]))).toThrow(/Cannot combine --json/);
   });
+
+  it("parses info, which needs no signer options", () => {
+    const parsed = parseArgs(["info", "--contract-id=C123", "--json"]);
+    expect(parsed.command).toBe("info");
+    expect(parsed.values).toEqual({ "contract-id": "C123" });
+    expect(parsed.flags).toEqual(new Set(["json"]));
+  });
+
+  it("parses --version as a flag with no command and no contract id", () => {
+    const parsed = parseArgs(["--version"]);
+    expect(parsed.command).toBeUndefined();
+    expect(parsed.flags.has("version")).toBe(true);
+    expect(() => parseArgs(["--version=1"])).toThrow(/does not take a value/);
+  });
 });

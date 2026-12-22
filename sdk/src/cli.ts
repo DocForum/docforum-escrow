@@ -7,6 +7,8 @@ import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { Client } from "./generated/contract-client.js";
 import { parseArgs, parseOutputFormat, type Options } from "./cli-args.js";
 import { checkSolvency, formatSolvencyPrometheus } from "./solvency.js";
+import { collectInfo, formatInfo, readSdkVersion } from "./cli-info.js";
+import { EscrowClient } from "./index.js";
 
 const TESTNET_RPC = "https://soroban-testnet.stellar.org";
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
@@ -70,8 +72,12 @@ async function run(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const format = parseOutputFormat(options);
   const json = format === "json";
+  if (options.flags.has("version")) {
+    output(readSdkVersion(), false);
+    return;
+  }
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency|info>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer. info prints the contract version, pause state, token allowlist and next escrow id (read-only, no signer, --json supported). --version prints the SDK version and needs no --contract-id.`;
     output(help, false);
     return;
   }
@@ -141,6 +147,21 @@ async function run(): Promise<void> {
       });
       result = response.events;
       break;
+    }
+    case "info": {
+      const reader = new EscrowClient({ contractId, rpcUrl, networkPassphrase, allowMainnet: options.flags.has("allow-mainnet") });
+      const info = await collectInfo(
+        {
+          getContractVersion: () => reader.getContractVersion(),
+          isPaused: () => reader.isPaused(),
+          getPauseAdmin: () => reader.getPauseAdmin(),
+          getAllowedTokens: () => reader.getAllowedTokens(),
+          getNextEscrowId: async () => (await contract.next_escrow_id()).result,
+        },
+        { contractId, networkPassphrase },
+      );
+      output(json ? info : formatInfo(info), json);
+      return;
     }
     case "check-solvency": {
       const tokens = (options.values.tokens ?? "")

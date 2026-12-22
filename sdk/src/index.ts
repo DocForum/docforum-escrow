@@ -3417,7 +3417,11 @@ export class EscrowClient {
       const unknownName = nativeTopics.find((v) => typeof v === "string") as string | undefined;
       const type = eventName;
       if (type && allowed && !allowed.has(type)) continue;
-      const rawId = nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
+      // A malformed schedule event keeps its unknown shape and, like a decoded
+      // one, has no escrow id: its numeric topic is a schedule id.
+      const rawId = nativeTopics[0] === "schedule"
+        ? undefined
+        : nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
       const escrowId = rawId === undefined ? undefined : BigInt(rawId);
       if (params.escrowId !== undefined && escrowId !== params.escrowId) continue;
       if (type && escrowId !== undefined) events.push({ ...base, type, escrowId });
