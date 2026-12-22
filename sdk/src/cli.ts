@@ -5,8 +5,8 @@ import { emitKeypressEvents } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { Client } from "./generated/contract-client.js";
-import { parseArgs, type Options } from "./cli-args.js";
-import { checkSolvency } from "./solvency.js";
+import { parseArgs, parseOutputFormat, type Options } from "./cli-args.js";
+import { checkSolvency, formatSolvencyPrometheus } from "./solvency.js";
 
 const TESTNET_RPC = "https://soroban-testnet.stellar.org";
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
@@ -68,11 +68,15 @@ async function confirm(options: Options, message: string): Promise<boolean> {
 
 async function run(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
-  const json = options.flags.has("json");
+  const format = parseOutputFormat(options);
+  const json = format === "json";
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses) and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
     output(help, false);
     return;
+  }
+  if (format === "prometheus" && options.command !== "check-solvency") {
+    throw new Error("--format prometheus is only supported by check-solvency");
   }
   const contractId = required(options, "contract-id");
   const rpcUrl = options.values["rpc-url"] ?? TESTNET_RPC;
@@ -152,6 +156,11 @@ async function run(): Promise<void> {
         allowMainnet: options.flags.has("allow-mainnet"),
         ...(options.values["from-ledger"] ? { fromLedger: Number(options.values["from-ledger"]) } : {}),
       });
+      if (!report.solvent) process.exitCode = 1;
+      if (format === "prometheus") {
+        stdout.write(formatSolvencyPrometheus(report));
+        return;
+      }
       result = {
         contractId: report.contractId,
         solvent: report.solvent,
@@ -164,7 +173,6 @@ async function run(): Promise<void> {
         })),
         shortfalls: report.shortfalls.map((entry) => ({ token: entry.token, shortfall: entry.shortfall })),
       };
-      if (!report.solvent) process.exitCode = 1;
       break;
     }
     default: throw new Error(`Unknown command: ${options.command}`);

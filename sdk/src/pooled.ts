@@ -42,6 +42,27 @@ export interface CreatePooledEscrowParams {
   releaseDeadline?: bigint;
 }
 
+/**
+ * Creation parameters for a pooled M-of-N escrow (issue #535). The creator
+ * sets the funding target and deadline; contributors fund the pool later.
+ */
+export interface CreatePooledQuorumEscrowParams {
+  /** Signs and pays for creation; funds nothing at this step. */
+  creator: EscrowSigner;
+  payee: string;
+  token: string;
+  /** Raw token units the contributors must reach. Must be positive. */
+  fundingTarget: bigint;
+  /** Opaque on-chain reference, at most `MAX_CONDITION_REF_LENGTH` UTF-8 bytes. */
+  conditionRef: string;
+  /** Distinct addresses permitted to approve settlement; at most `MAX_RELEASERS`. */
+  releasers: string[];
+  /** Number of releasers required to approve release; between 1 and set size. */
+  threshold: number;
+  /** Unix seconds; must be later than the latest ledger close time. */
+  fundingDeadline: bigint;
+}
+
 /** Options for {@link EscrowClient.closeFailedRound}. */
 export interface CloseFailedRoundOptions {
   /** Pays the fee. The call is permissionless: anyone may close an empty failed round. */
