@@ -121,6 +121,13 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
       - name: Test GitHub Actions pin checker
         run: python3 -m unittest discover -s scripts -p 'test_check_github_action_pins.py'
+      # Issue #583: the runbook and contract-gate tooling tests must not rot
+      # silently. Keep pytest out of the unittest discover above so each
+      # file runs under exactly one runner.
+      - name: Test settle-outcomes runbook tooling
+        run: python3 -m unittest scripts/test_settle_outcomes.py
+      - name: Test contract interface guards
+        run: python3 -m pytest scripts/test_contract_interface_guards.py
       - name: Require immutable GitHub Actions pins
         run: python3 scripts/check_github_action_pins.py
       - name: Check Markdown relative links and heading anchors
