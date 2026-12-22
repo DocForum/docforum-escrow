@@ -3,12 +3,20 @@ package escrow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
+	"reflect"
+	"sort"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/stellar/go-stellar-sdk/clients/rpcclient"
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/network"
+	protocol "github.com/stellar/go-stellar-sdk/protocols/rpc"
 	"github.com/stellar/go-stellar-sdk/txnbuild"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -848,4 +856,605 @@ func TestGetVestingDecodesSimulation(t *testing.T) {
 		got.Schedule.Cliff == nil || *got.Schedule.Cliff != 15 {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+// bulkFakeRPC is a thread-safe offline rpcClient for testing concurrent
+// read-only simulations such as GetEscrows, NextEscrowID and GetAllowedTokens.
+type bulkFakeRPC struct {
+	mu           sync.Mutex
+	chunks       [][]uint64
+	methods      []string
+	simulateFunc func(ctx context.Context, method string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error)
+}
+
+func (f *bulkFakeRPC) Close() error { return nil }
+
+func (f *bulkFakeRPC) GetNetwork(context.Context) (protocol.GetNetworkResponse, error) {
+	return protocol.GetNetworkResponse{Passphrase: network.TestNetworkPassphrase}, nil
+}
+
+func (f *bulkFakeRPC) GetLatestLedger(context.Context) (protocol.GetLatestLedgerResponse, error) {
+	return protocol.GetLatestLedgerResponse{Sequence: 100}, nil
+}
+
+func (f *bulkFakeRPC) LoadAccount(ctx context.Context, address string) (txnbuild.Account, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &txnbuild.SimpleAccount{AccountID: address, Sequence: 7}, nil
+}
+
+func (f *bulkFakeRPC) SimulateTransaction(ctx context.Context, request protocol.SimulateTransactionRequest) (protocol.SimulateTransactionResponse, error) {
+	method, args, err := decodeInvokedCall(request.Transaction)
+	if err != nil {
+		return protocol.SimulateTransactionResponse{}, err
+	}
+	f.mu.Lock()
+	f.methods = append(f.methods, method)
+	if method == "get_escrows" && len(args) == 1 {
+		if ids, decErr := decodeU64Vec(args[0]); decErr == nil {
+			f.chunks = append(f.chunks, ids)
+		}
+	}
+	f.mu.Unlock()
+	if f.simulateFunc != nil {
+		return f.simulateFunc(ctx, method, args)
+	}
+	return protocol.SimulateTransactionResponse{}, nil
+}
+
+func (f *bulkFakeRPC) SendTransaction(context.Context, protocol.SendTransactionRequest) (protocol.SendTransactionResponse, error) {
+	return protocol.SendTransactionResponse{}, nil
+}
+
+func (f *bulkFakeRPC) PollTransactionWithOptions(context.Context, string, rpcclient.PollTransactionOptions) (protocol.GetTransactionResponse, error) {
+	return protocol.GetTransactionResponse{}, nil
+}
+
+func (f *bulkFakeRPC) GetEvents(context.Context, protocol.GetEventsRequest) (protocol.GetEventsResponse, error) {
+	return protocol.GetEventsResponse{}, nil
+}
+
+func decodeInvokedCall(envelopeXDR string) (string, []xdr.ScVal, error) {
+	var envelope xdr.TransactionEnvelope
+	if err := xdr.SafeUnmarshalBase64(envelopeXDR, &envelope); err != nil {
+		return "", nil, err
+	}
+	if envelope.V1 == nil {
+		return "", nil, errors.New("expected V1 transaction envelope")
+	}
+	for _, op := range envelope.V1.Tx.Operations {
+		if op.Body.InvokeHostFunctionOp != nil && op.Body.InvokeHostFunctionOp.HostFunction.InvokeContract != nil {
+			invoke := op.Body.InvokeHostFunctionOp.HostFunction.InvokeContract
+			return string(invoke.FunctionName), []xdr.ScVal(invoke.Args), nil
+		}
+	}
+	return "", nil, errors.New("no InvokeContract operation found")
+}
+
+func newBulkTestClient(t *testing.T, rpc rpcClient) *Client {
+	t.Helper()
+	client, err := New(Config{
+		ContractID:   testContractID,
+		PollInterval: time.Millisecond,
+		PollTimeout:  time.Second,
+		Signer:       NewKeypairSignerFromKeypair(keypair.MustRandom(), network.TestNetworkPassphrase),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.rpc = rpc
+	return client
+}
+
+func sampleEscrowForID(id uint64) Escrow {
+	return Escrow{
+		Payer:        keypair.MustRandom().Address(),
+		Payee:        keypair.MustRandom().Address(),
+		Token:        testContractID,
+		Amount:       big.NewInt(int64(id+1) * 1_000_000),
+		ConditionRef: fmt.Sprintf("escrow-%d", id),
+		Releasers:    []string{keypair.MustRandom().Address()},
+		Threshold:    1,
+		Status:       EscrowStatusFunded,
+	}
+}
+
+func simulateResponseWithScVal(t *testing.T, val xdr.ScVal) protocol.SimulateTransactionResponse {
+	t.Helper()
+	encoded := returnValueXDR(t, val)
+	return protocol.SimulateTransactionResponse{
+		LatestLedger: 100,
+		Results:      []protocol.SimulateHostFunctionResult{{ReturnValueXDR: &encoded}},
+	}
+}
+
+func TestGetEscrowsChunkingAt24And25(t *testing.T) {
+	t.Run("24 ids makes one chunk", func(t *testing.T) {
+		records := make(map[uint64]Escrow, MaxGetEscrows)
+		ids := make([]uint64, MaxGetEscrows)
+		for i := 0; i < MaxGetEscrows; i++ {
+			id := uint64(100 + i)
+			ids[i] = id
+			records[id] = sampleEscrowForID(id)
+		}
+
+		f := &bulkFakeRPC{
+			simulateFunc: func(_ context.Context, method string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+				if method != "get_escrows" {
+					t.Fatalf("unexpected method %q", method)
+				}
+				chunkIDs, err := decodeU64Vec(args[0])
+				if err != nil {
+					return protocol.SimulateTransactionResponse{}, err
+				}
+				vals := make([]xdr.ScVal, len(chunkIDs))
+				for i, id := range chunkIDs {
+					val, err := escrowDataScVal(records[id])
+					if err != nil {
+						return protocol.SimulateTransactionResponse{}, err
+					}
+					vals[i] = val
+				}
+				return simulateResponseWithScVal(t, scvVec(vals)), nil
+			},
+		}
+		client := newBulkTestClient(t, f)
+
+		got, err := client.GetEscrows(context.Background(), ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.chunks) != 1 {
+			t.Fatalf("chunks = %d, want 1", len(f.chunks))
+		}
+		if !reflect.DeepEqual(f.chunks[0], ids) {
+			t.Fatalf("chunk 0 = %v, want %v", f.chunks[0], ids)
+		}
+		if len(got) != MaxGetEscrows {
+			t.Fatalf("len(got) = %d, want %d", len(got), MaxGetEscrows)
+		}
+		for _, id := range ids {
+			if got[id] == nil || got[id].ConditionRef != records[id].ConditionRef {
+				t.Fatalf("got[%d] = %+v, want %+v", id, got[id], records[id])
+			}
+		}
+	})
+
+	t.Run("25 ids makes two chunks of 24 and 1", func(t *testing.T) {
+		total := MaxGetEscrows + 1
+		records := make(map[uint64]Escrow, total)
+		ids := make([]uint64, total)
+		for i := 0; i < total; i++ {
+			id := uint64(200 + i)
+			ids[i] = id
+			records[id] = sampleEscrowForID(id)
+		}
+
+		f := &bulkFakeRPC{
+			simulateFunc: func(_ context.Context, method string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+				if method != "get_escrows" {
+					t.Fatalf("unexpected method %q", method)
+				}
+				chunkIDs, err := decodeU64Vec(args[0])
+				if err != nil {
+					return protocol.SimulateTransactionResponse{}, err
+				}
+				vals := make([]xdr.ScVal, len(chunkIDs))
+				for i, id := range chunkIDs {
+					val, err := escrowDataScVal(records[id])
+					if err != nil {
+						return protocol.SimulateTransactionResponse{}, err
+					}
+					vals[i] = val
+				}
+				return simulateResponseWithScVal(t, scvVec(vals)), nil
+			},
+		}
+		client := newBulkTestClient(t, f)
+
+		got, err := client.GetEscrows(context.Background(), ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.chunks) != 2 {
+			t.Fatalf("chunks = %d, want 2", len(f.chunks))
+		}
+		// Chunks may execute concurrently in any order; sort by first element to assert exact contents.
+		chunks := append([][]uint64(nil), f.chunks...)
+		sort.Slice(chunks, func(i, j int) bool { return chunks[i][0] < chunks[j][0] })
+		if !reflect.DeepEqual(chunks[0], ids[:MaxGetEscrows]) {
+			t.Fatalf("chunk 0 = %v, want %v", chunks[0], ids[:MaxGetEscrows])
+		}
+		if !reflect.DeepEqual(chunks[1], ids[MaxGetEscrows:]) {
+			t.Fatalf("chunk 1 = %v, want %v", chunks[1], ids[MaxGetEscrows:])
+		}
+		if len(got) != total {
+			t.Fatalf("len(got) = %d, want %d", len(got), total)
+		}
+		for _, id := range ids {
+			if got[id] == nil || got[id].ConditionRef != records[id].ConditionRef {
+				t.Fatalf("got[%d] = %+v, want %+v", id, got[id], records[id])
+			}
+		}
+	})
+}
+
+func TestGetEscrowsEmptyInputMakesNoCall(t *testing.T) {
+	f := &bulkFakeRPC{}
+	client := newBulkTestClient(t, f)
+
+	for _, input := range [][]uint64{nil, {}} {
+		got, err := client.GetEscrows(context.Background(), input)
+		if err != nil {
+			t.Fatalf("GetEscrows(%v) error = %v", input, err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Fatalf("GetEscrows(%v) = %#v, want non-nil empty map", input, got)
+		}
+	}
+	if len(f.methods) != 0 {
+		t.Fatalf("RPC methods called = %v, want none", f.methods)
+	}
+}
+
+func TestGetEscrowsUnknownAndReclaimedReturnNilEntries(t *testing.T) {
+	known := sampleEscrowForID(10)
+	f := &bulkFakeRPC{
+		simulateFunc: func(_ context.Context, _ string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+			chunkIDs, err := decodeU64Vec(args[0])
+			if err != nil {
+				return protocol.SimulateTransactionResponse{}, err
+			}
+			vals := make([]xdr.ScVal, len(chunkIDs))
+			for i, id := range chunkIDs {
+				if id == 10 {
+					val, err := escrowDataScVal(known)
+					if err != nil {
+						return protocol.SimulateTransactionResponse{}, err
+					}
+					vals[i] = val
+				} else {
+					// Both unknown ids (999) and reclaimed settled ids (5) return None (ScvVoid).
+					vals[i] = scvVoid()
+				}
+			}
+			return simulateResponseWithScVal(t, scvVec(vals)), nil
+		},
+	}
+	client := newBulkTestClient(t, f)
+
+	ids := []uint64{5, 10, 999}
+	got, err := client.GetEscrows(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("len(got) = %d, want 3", len(got))
+	}
+	for _, id := range ids {
+		if _, ok := got[id]; !ok {
+			t.Fatalf("id %d missing from result map", id)
+		}
+	}
+	if got[5] != nil {
+		t.Fatalf("reclaimed id 5 = %+v, want nil", got[5])
+	}
+	if got[999] != nil {
+		t.Fatalf("unknown id 999 = %+v, want nil", got[999])
+	}
+	if got[10] == nil || got[10].ConditionRef != known.ConditionRef || got[10].Amount.Cmp(known.Amount) != 0 {
+		t.Fatalf("known id 10 = %+v, want %+v", got[10], known)
+	}
+}
+
+func TestGetEscrowsOrderIndependentOfChunkTiming(t *testing.T) {
+	total := MaxGetEscrows*2 + 12 // 3 chunks
+	records := make(map[uint64]Escrow, total)
+	ids := make([]uint64, total)
+	for i := 0; i < total; i++ {
+		id := uint64(i + 1)
+		ids[i] = id
+		records[id] = sampleEscrowForID(id)
+	}
+
+	f := &bulkFakeRPC{
+		simulateFunc: func(_ context.Context, _ string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+			chunkIDs, err := decodeU64Vec(args[0])
+			if err != nil {
+				return protocol.SimulateTransactionResponse{}, err
+			}
+			// Delay earlier chunks more so later chunks always finish first.
+			switch {
+			case chunkIDs[0] == 1:
+				time.Sleep(30 * time.Millisecond)
+			case chunkIDs[0] == uint64(MaxGetEscrows+1):
+				time.Sleep(15 * time.Millisecond)
+			}
+			vals := make([]xdr.ScVal, len(chunkIDs))
+			for i, id := range chunkIDs {
+				val, err := escrowDataScVal(records[id])
+				if err != nil {
+					return protocol.SimulateTransactionResponse{}, err
+				}
+				vals[i] = val
+			}
+			return simulateResponseWithScVal(t, scvVec(vals)), nil
+		},
+	}
+	client := newBulkTestClient(t, f)
+
+	got, err := client.GetEscrows(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != total {
+		t.Fatalf("len(got) = %d, want %d", len(got), total)
+	}
+	for _, id := range ids {
+		if got[id] == nil || got[id].ConditionRef != records[id].ConditionRef || got[id].Amount.Cmp(records[id].Amount) != 0 {
+			t.Fatalf("got[%d] = %+v, want %+v", id, got[id], records[id])
+		}
+	}
+}
+
+func TestGetEscrowsBoundedConcurrency(t *testing.T) {
+	total := MaxGetEscrows * 10 // 10 chunks
+	ids := make([]uint64, total)
+	for i := 0; i < total; i++ {
+		ids[i] = uint64(i + 1)
+	}
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+
+	f := &bulkFakeRPC{
+		simulateFunc: func(_ context.Context, _ string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+			inFlight.Add(-1)
+
+			chunkIDs, err := decodeU64Vec(args[0])
+			if err != nil {
+				return protocol.SimulateTransactionResponse{}, err
+			}
+			vals := make([]xdr.ScVal, len(chunkIDs))
+			for i := range chunkIDs {
+				vals[i] = scvVoid()
+			}
+			return simulateResponseWithScVal(t, scvVec(vals)), nil
+		},
+	}
+	client := newBulkTestClient(t, f)
+
+	got, err := client.GetEscrows(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != total {
+		t.Fatalf("len(got) = %d, want %d", len(got), total)
+	}
+	if peak := int(maxInFlight.Load()); peak > maxConcurrentGetEscrowChunks {
+		t.Fatalf("max in-flight chunks = %d, exceeds bound %d", peak, maxConcurrentGetEscrowChunks)
+	} else if peak < 2 {
+		t.Fatalf("max in-flight chunks = %d, expected concurrent execution", peak)
+	}
+}
+
+func TestGetEscrowsChunkErrorCancelsRemainingAndContextCancellation(t *testing.T) {
+	t.Run("chunk error returns typed error and cancels sibling chunks", func(t *testing.T) {
+		total := MaxGetEscrows * 4 // 4 chunks
+		ids := make([]uint64, total)
+		for i := 0; i < total; i++ {
+			ids[i] = uint64(i + 1)
+		}
+
+		siblingEntered := make(chan struct{}, 1)
+		var canceledSiblings atomic.Int32
+		f := &bulkFakeRPC{
+			simulateFunc: func(ctx context.Context, _ string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+				chunkIDs, err := decodeU64Vec(args[0])
+				if err != nil {
+					return protocol.SimulateTransactionResponse{}, err
+				}
+				if chunkIDs[0] == 1 {
+					// Wait until at least one sibling chunk is in-flight so we
+					// deterministically verify mid-flight cancellation.
+					select {
+					case <-siblingEntered:
+					case <-time.After(2 * time.Second):
+						return protocol.SimulateTransactionResponse{}, errors.New("timed out waiting for sibling chunk")
+					}
+					return protocol.SimulateTransactionResponse{Error: "HostError: Error(Contract, #25)"}, nil
+				}
+				select {
+				case siblingEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-ctx.Done():
+					canceledSiblings.Add(1)
+					return protocol.SimulateTransactionResponse{}, ctx.Err()
+				case <-time.After(2 * time.Second):
+					return protocol.SimulateTransactionResponse{}, errors.New("sibling chunk was not cancelled")
+				}
+			},
+		}
+		client := newBulkTestClient(t, f)
+
+		_, err := client.GetEscrows(context.Background(), ids)
+		if !errors.Is(err, ErrBatchTooLarge) {
+			t.Fatalf("error = %v, want ErrBatchTooLarge", err)
+		}
+		var contractErr *ContractError
+		if !errors.As(err, &contractErr) || contractErr.Code != 25 {
+			t.Fatalf("errors.As *ContractError = %v, want code 25", err)
+		}
+		if canceledSiblings.Load() == 0 {
+			t.Fatal("expected sibling chunks to observe context cancellation")
+		}
+	})
+
+	t.Run("cancelled context returns context.Canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		f := &bulkFakeRPC{}
+		client := newBulkTestClient(t, f)
+
+		_, err := client.GetEscrows(ctx, []uint64{1, 2, 3})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", err)
+		}
+		if len(f.methods) != 0 {
+			t.Fatalf("RPC methods called on cancelled context = %v, want none", f.methods)
+		}
+	})
+}
+
+func TestGetEscrowsDeduplicatesIDs(t *testing.T) {
+	// 28 input ids with duplicates collapsing to 24 unique ids -> must make 1 chunk.
+	ids := make([]uint64, 0, MaxGetEscrows+4)
+	for i := 0; i < MaxGetEscrows; i++ {
+		ids = append(ids, uint64(i+1))
+	}
+	ids = append(ids, 1, 2, 3, 24)
+
+	records := make(map[uint64]Escrow, MaxGetEscrows)
+	for i := 0; i < MaxGetEscrows; i++ {
+		id := uint64(i + 1)
+		records[id] = sampleEscrowForID(id)
+	}
+
+	f := &bulkFakeRPC{
+		simulateFunc: func(_ context.Context, _ string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+			chunkIDs, err := decodeU64Vec(args[0])
+			if err != nil {
+				return protocol.SimulateTransactionResponse{}, err
+			}
+			vals := make([]xdr.ScVal, len(chunkIDs))
+			for i, id := range chunkIDs {
+				val, err := escrowDataScVal(records[id])
+				if err != nil {
+					return protocol.SimulateTransactionResponse{}, err
+				}
+				vals[i] = val
+			}
+			return simulateResponseWithScVal(t, scvVec(vals)), nil
+		},
+	}
+	client := newBulkTestClient(t, f)
+
+	got, err := client.GetEscrows(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1 after deduplicating %d ids to %d unique", len(f.chunks), len(ids), MaxGetEscrows)
+	}
+	if len(f.chunks[0]) != MaxGetEscrows {
+		t.Fatalf("chunk 0 len = %d, want %d", len(f.chunks[0]), MaxGetEscrows)
+	}
+	if len(got) != MaxGetEscrows {
+		t.Fatalf("len(got) = %d, want %d", len(got), MaxGetEscrows)
+	}
+}
+
+func TestNextEscrowIDAndGetAllowedTokens(t *testing.T) {
+	t.Run("NextEscrowID decodes 0 and non-zero", func(t *testing.T) {
+		for _, want := range []uint64{0, 42} {
+			f := &bulkFakeRPC{
+				simulateFunc: func(_ context.Context, method string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+					if method != "next_escrow_id" {
+						t.Fatalf("method = %q, want next_escrow_id", method)
+					}
+					if len(args) != 0 {
+						t.Fatalf("args = %d, want 0", len(args))
+					}
+					return simulateResponseWithScVal(t, scvU64(want)), nil
+				},
+			}
+			client := newBulkTestClient(t, f)
+			got, err := client.NextEscrowID(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Fatalf("NextEscrowID() = %d, want %d", got, want)
+			}
+		}
+	})
+
+	t.Run("GetAllowedTokens decodes populated and empty allowlist", func(t *testing.T) {
+		tokenA := testContractID
+		tokenB := keypair.MustRandom().Address()
+		addrA, err := scvAddress(tokenA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addrB, err := scvAddress(tokenB)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		f := &bulkFakeRPC{
+			simulateFunc: func(_ context.Context, method string, args []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+				if method != "get_allowed_tokens" {
+					t.Fatalf("method = %q, want get_allowed_tokens", method)
+				}
+				if len(args) != 0 {
+					t.Fatalf("args = %d, want 0", len(args))
+				}
+				return simulateResponseWithScVal(t, scvVec([]xdr.ScVal{addrA, addrB})), nil
+			},
+		}
+		client := newBulkTestClient(t, f)
+		tokens, err := client.GetAllowedTokens(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(tokens, []string{tokenA, tokenB}) {
+			t.Fatalf("GetAllowedTokens() = %v, want [%s %s]", tokens, tokenA, tokenB)
+		}
+
+		fEmpty := &bulkFakeRPC{
+			simulateFunc: func(_ context.Context, method string, _ []xdr.ScVal) (protocol.SimulateTransactionResponse, error) {
+				if method != "get_allowed_tokens" {
+					t.Fatalf("method = %q, want get_allowed_tokens", method)
+				}
+				return simulateResponseWithScVal(t, scvVec(nil)), nil
+			},
+		}
+		clientEmpty := newBulkTestClient(t, fEmpty)
+		empty, err := clientEmpty.GetAllowedTokens(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if empty == nil || len(empty) != 0 {
+			t.Fatalf("GetAllowedTokens() on empty allowlist = %#v, want non-nil empty slice", empty)
+		}
+	})
+
+	t.Run("methods require signer", func(t *testing.T) {
+		client, err := New(Config{ContractID: testContractID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		if _, err := client.GetEscrows(ctx, []uint64{1}); !errors.Is(err, ErrSignerRequired) {
+			t.Fatalf("GetEscrows without signer = %v, want ErrSignerRequired", err)
+		}
+		if _, err := client.NextEscrowID(ctx); !errors.Is(err, ErrSignerRequired) {
+			t.Fatalf("NextEscrowID without signer = %v, want ErrSignerRequired", err)
+		}
+		if _, err := client.GetAllowedTokens(ctx); !errors.Is(err, ErrSignerRequired) {
+			t.Fatalf("GetAllowedTokens without signer = %v, want ErrSignerRequired", err)
+		}
+	})
 }

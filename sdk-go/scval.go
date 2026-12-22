@@ -356,6 +356,15 @@ func decodeVec(v xdr.ScVal) ([]xdr.ScVal, error) {
 	return []xdr.ScVal(**v.Vec), nil
 }
 
+// scvU64Vec encodes a Vec<u64>, as passed to get_escrows.
+func scvU64Vec(ids []uint64) xdr.ScVal {
+	values := make([]xdr.ScVal, len(ids))
+	for i, id := range ids {
+		values[i] = scvU64(id)
+	}
+	return scvVec(values)
+}
+
 // decodeU64Vec decodes a Vec<u64>, as returned by create_escrows.
 func decodeU64Vec(v xdr.ScVal) ([]uint64, error) {
 	values, err := decodeVec(v)
@@ -371,6 +380,36 @@ func decodeU64Vec(v xdr.ScVal) ([]uint64, error) {
 		ids = append(ids, id)
 	}
 	return ids, nil
+}
+
+// decodeOptionEscrow decodes an Option<EscrowData> entry from get_escrows:
+// ScvVoid is None (unknown or reclaimed id) and an ScVal map is Some.
+func decodeOptionEscrow(v xdr.ScVal) (*Escrow, error) {
+	if v.Type == xdr.ScValTypeScvVoid {
+		return nil, nil
+	}
+	escrow, err := decodeEscrow(v)
+	if err != nil {
+		return nil, err
+	}
+	return &escrow, nil
+}
+
+// decodeOptionEscrowVec decodes get_escrows's Vec<Option<EscrowData>>.
+func decodeOptionEscrowVec(v xdr.ScVal) ([]*Escrow, error) {
+	values, err := decodeVec(v)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]*Escrow, len(values))
+	for i, value := range values {
+		record, err := decodeOptionEscrow(value)
+		if err != nil {
+			return nil, fmt.Errorf("escrow: get_escrows result %d: %w", i, err)
+		}
+		records[i] = record
+	}
+	return records, nil
 }
 
 // decodeSettleResults decodes settle_many's Vec<Result<(), Error>>. Soroban

@@ -759,3 +759,76 @@ func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
 		t.Fatalf("withdraw after refund = %v, want ErrNotFunded", err)
 	}
 }
+
+func TestIntegrationBulkReadsNextIDAndAllowedTokens(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	signer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := client.GetAllowedTokens(ctx); err != nil {
+		t.Fatalf("get allowed tokens: %v", err)
+	}
+
+	before, err := client.NextEscrowID(ctx)
+	if err != nil {
+		t.Fatalf("next escrow id before create: %v", err)
+	}
+
+	payee := keypair.MustRandom().Address()
+	amount := big.NewInt(10_000_000)
+	created, err := client.CreateEscrow(ctx, escrow.CreateEscrowParams{
+		Payer:        signer.Address(),
+		Payee:        payee,
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       amount,
+		ConditionRef: fmt.Sprintf("go-sdk-bulk-%d", time.Now().UnixNano()),
+		Releaser:     signer.Address(),
+	})
+	if err != nil {
+		t.Fatalf("create escrow: %v", err)
+	}
+
+	after, err := client.NextEscrowID(ctx)
+	if err != nil {
+		t.Fatalf("next escrow id after create: %v", err)
+	}
+	if after <= before {
+		t.Fatalf("next escrow id did not advance: before=%d after=%d", before, after)
+	}
+
+	const unknownID uint64 = 9_999_999_999
+	got, err := client.GetEscrows(ctx, []uint64{created.EscrowID, unknownID, created.EscrowID})
+	if err != nil {
+		t.Fatalf("get escrows: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2", len(got))
+	}
+	if got[created.EscrowID] == nil || got[created.EscrowID].Amount.Cmp(amount) != 0 || got[created.EscrowID].Payee != payee {
+		t.Fatalf("got[%d] = %+v, want amount %s / payee %s", created.EscrowID, got[created.EscrowID], amount, payee)
+	}
+	if entry, ok := got[unknownID]; !ok || entry != nil {
+		t.Fatalf("got[%d] = %+v (present=%t), want nil entry", unknownID, entry, ok)
+	}
+
+	if _, err := client.Release(ctx, created.EscrowID); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	afterSettle, err := client.GetEscrows(ctx, []uint64{created.EscrowID})
+	if err != nil {
+		t.Fatalf("get escrows after release: %v", err)
+	}
+	if entry, ok := afterSettle[created.EscrowID]; !ok || entry != nil {
+		t.Fatalf("reclaimed escrow %d = %+v (present=%t), want nil", created.EscrowID, entry, ok)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status after release: %v", err)
+	} else if status != escrow.EscrowStatusReleased {
+		t.Fatalf("status = %s, want Released", status)
+	}
+}
