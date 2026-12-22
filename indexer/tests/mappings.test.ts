@@ -9,6 +9,8 @@ import type { SorobanEvent } from "@subql/types-stellar";
 const store = vi.hoisted(() => ({
   escrows: new Map<string, Record<string, unknown>>(),
   events: [] as Record<string, unknown>[],
+  schedules: new Map<string, Record<string, unknown>>(),
+  periods: new Map<string, Record<string, unknown>>(),
 }));
 
 vi.mock("../src/entities", () => {
@@ -33,18 +35,67 @@ vi.mock("../src/entities", () => {
     action: string;
     transactionHash: string;
     ledger: bigint;
-    constructor(id: string, escrowId: bigint, action: string, transactionHash: string, ledger: bigint) {
+    timestamp: Date;
+    constructor(id: string, escrowId: bigint, action: string, transactionHash: string, ledger: bigint, timestamp: Date) {
       this.id = id;
       this.escrowId = escrowId;
       this.action = action;
       this.transactionHash = transactionHash;
       this.ledger = ledger;
+      this.timestamp = timestamp;
     }
     async save(): Promise<void> {
       store.events.push({ ...this });
     }
   }
-  return { Escrow, EscrowEvent };
+  class RecurringSchedule {
+    id: string;
+    constructor(
+      id: string,
+      public scheduleId?: bigint,
+      public payer?: string,
+      public payee?: string,
+      public token?: string,
+      public amount?: bigint,
+      public periodSeconds?: bigint,
+      public totalPeriods?: bigint,
+      public periodsFunded?: bigint,
+      public nextDue?: bigint,
+      public cancelled?: boolean,
+      public updatedLedger?: bigint,
+    ) {
+      this.id = id;
+    }
+    static async get(id: string): Promise<RecurringSchedule | undefined> {
+      const saved = store.schedules.get(id);
+      if (!saved) return undefined;
+      return Object.assign(new RecurringSchedule(id), saved);
+    }
+    async save(): Promise<void> {
+      store.schedules.set(this.id, { ...this });
+    }
+  }
+  class SchedulePeriod {
+    id: string;
+    constructor(
+      id: string,
+      public escrowId?: bigint,
+      public scheduleId?: bigint,
+      public period?: bigint,
+      public ledger?: bigint,
+    ) {
+      this.id = id;
+    }
+    static async get(id: string): Promise<SchedulePeriod | undefined> {
+      const saved = store.periods.get(id);
+      if (!saved) return undefined;
+      return Object.assign(new SchedulePeriod(id), saved);
+    }
+    async save(): Promise<void> {
+      store.periods.set(this.id, { ...this });
+    }
+  }
+  return { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod };
 });
 
 const { handleEscrowEvent } = await import("../src/mappings/index.js");
@@ -103,7 +154,9 @@ function snapshotValue(fields: SnapshotFields = {}, options: { withFee?: boolean
   return vec(parts);
 }
 
-function event(topic: unknown[], value: xdr.ScVal, ledger = 100): SorobanEvent {
+const CLOSE_TIME = "2026-01-01T00:00:00Z";
+
+function event(topic: unknown[], value: xdr.ScVal, ledger = 100, ledgerClosedAt = CLOSE_TIME): SorobanEvent {
   return {
     type: "contract",
     contractId: CONTRACT_ID,
@@ -113,6 +166,7 @@ function event(topic: unknown[], value: xdr.ScVal, ledger = 100): SorobanEvent {
     value,
     txHash: `tx-${ledger}`,
     id: `${ledger}-0`,
+    ledgerClosedAt,
     // SubQuery resolves the event's ledger to a full block record.
     ledger: { sequence: ledger },
   } as unknown as SorobanEvent;
@@ -147,9 +201,29 @@ function seedEscrow(id: bigint, overrides: Record<string, unknown> = {}): void {
   });
 }
 
+/** `("schedule", action, schedule_id)` with the payload `recurring.rs` publishes. */
+const scheduleEvent = (action: string, id: bigint, values: xdr.ScVal[], ledger = 100) =>
+  event(["schedule", action, id], vec(values), ledger);
+
+const scheduleCreated = (id: bigint, ledger = 100) =>
+  scheduleEvent(
+    "created",
+    id,
+    [address(PAYER), address(PAYEE), address(TOKEN), i128(250n), u64(2_592_000n), u32(12), u64(1_800_000_000n)],
+    ledger,
+  );
+
+const scheduleFunded = (id: bigint, escrowId: bigint, periodsFunded: number, nextDue: bigint, ledger = 100) =>
+  scheduleEvent("funded", id, [u64(escrowId), u32(periodsFunded), u64(nextDue)], ledger);
+
+const scheduleCancel = (id: bigint, periodsFunded: number, ledger = 100) =>
+  scheduleEvent("cancel", id, [address(PAYER), u32(periodsFunded)], ledger);
+
 beforeEach(() => {
   store.escrows.clear();
   store.events.length = 0;
+  store.schedules.clear();
+  store.periods.clear();
 });
 
 describe("ESCROW snapshots", () => {
@@ -170,7 +244,30 @@ describe("ESCROW snapshots", () => {
       feeBps: 25n,
     });
     expect(store.events).toHaveLength(1);
-    expect(store.events[0]).toMatchObject({ escrowId: 1n, action: "created", ledger: 100n });
+    expect(store.events[0]).toMatchObject({
+      escrowId: 1n,
+      action: "created",
+      ledger: 100n,
+      timestamp: new Date(CLOSE_TIME),
+    });
+  });
+
+  it("records the event timestamp from the ledger close time", async () => {
+    await handleEscrowEvent(event(["ESCROW", "released", 4n], snapshotValue({ status: "Released" }), 120, "2026-02-03T04:05:06Z"));
+
+    expect(store.events.at(-1)).toMatchObject({
+      escrowId: 4n,
+      action: "released",
+      ledger: 120n,
+      timestamp: new Date("2026-02-03T04:05:06Z"),
+    });
+  });
+
+  it("skips history recording when the ledger close time is missing or invalid", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 5n], snapshotValue(), 100, ""));
+    await handleEscrowEvent(event(["ESCROW", "created", 6n], snapshotValue(), 100, "not-a-date"));
+
+    expect(store.events).toHaveLength(0);
   });
 
   it("indexes the older 12-field layout as fee-free", async () => {
@@ -202,7 +299,11 @@ describe("non-lifecycle events", () => {
       releasers: [RELEASER],
       updatedLedger: 101n,
     });
-    expect(store.events.at(-1)).toMatchObject({ action: "pay_xfer", escrowId: 10n });
+    expect(store.events.at(-1)).toMatchObject({
+      action: "pay_xfer",
+      escrowId: 10n,
+      timestamp: new Date(CLOSE_TIME),
+    });
   });
 
   it("applies rotate to the releaser set", async () => {

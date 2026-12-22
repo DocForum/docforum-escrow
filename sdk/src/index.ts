@@ -121,9 +121,16 @@ export {
   toEscrowError,
 } from "./errors.js";
 export {
+  otelMeter,
   otelTracer,
   spanName,
+  PHASE_DURATION_METRIC,
+  PHASE_ERRORS_METRIC,
+  type EscrowCounter,
+  type EscrowHistogram,
   type EscrowInstrumentationEvent,
+  type EscrowMeter,
+  type EscrowMetricAttributes,
   type EscrowSpan,
   type EscrowSpanAttributes,
   type EscrowSpanName,
@@ -531,7 +538,7 @@ export class EscrowClient {
       await tx.sign();
     });
 
-    if (!this.instrumentation?.tracer && !this.instrumentation?.onEvent) {
+    if (!isInstrumentationEnabled(this.instrumentation)) {
       try {
         return await tx.send();
       } catch (error) {
@@ -1608,6 +1615,11 @@ export class EscrowClient {
           current_payee: call.currentPayee,
           new_payee: call.newPayee,
         });
+      case "extend_refund_after":
+        return client.extend_refund_after({
+          escrow_id: call.escrowId,
+          new_deadline: call.newDeadline,
+        });
     }
   }
 
@@ -1634,6 +1646,38 @@ export class EscrowClient {
         }
       }
       throw error;
+    }
+    if (call.method === "extend_refund_after") {
+      // Same order as contracts/escrow/src/refund_extension.rs: status,
+      // deadline rules, threshold, then both signatures.
+      if (escrow.status !== "Funded") {
+        return fail("NotFunded", `escrow ${call.escrowId} is ${escrow.status}, not Funded.`);
+      }
+      const currentDeadline = escrow.refundAfter;
+      if (currentDeadline === undefined) {
+        return fail("InvalidRefundExtension", "the escrow has no refund deadline to extend.");
+      }
+      if (call.newDeadline <= currentDeadline) {
+        return fail(
+          "InvalidRefundExtension",
+          `newDeadline (${call.newDeadline}) must be later than the current refundAfter (${currentDeadline}).`,
+        );
+      }
+      const now = (await this.getLedgerTime()).closeTime;
+      if (now >= currentDeadline) {
+        return fail("InvalidRefundExtension", `refundAfter (${currentDeadline}) has already passed.`);
+      }
+      if (escrow.threshold !== 1) {
+        return fail("ThresholdNotMet", "only a single-releaser escrow can extend its refund deadline.");
+      }
+      if (call.payer !== escrow.payer) {
+        return fail("Unauthorized", "only the escrow's payer can call extend_refund_after.");
+      }
+      const releaser = escrow.releasers[0];
+      if (releaser === undefined || (releaser !== escrow.payer && call.releaser !== releaser)) {
+        return fail("Unauthorized", "only the escrow's releaser can call extend_refund_after.");
+      }
+      return;
     }
     // Same order as the contract, so the error matches what it would return.
     const [party, expected] =
@@ -3231,6 +3275,14 @@ export class EscrowClient {
   async extendRefundAfter(params: ExtendRefundAfterParams): Promise<{ txHash: string }> {
     const payer = signerAddress(params.payer);
     const releaser = signerAddress(params.releaser);
+    const call: LifecycleCall = {
+      method: "extend_refund_after",
+      escrowId: params.escrowId,
+      payer,
+      releaser,
+      newDeadline: params.newDeadline,
+    };
+    if (params.checkPreconditions !== false) await this.checkLifecycleCall(call);
     const client = this.contractClient(params.payer);
     const sent = await this.invoke(
       "extend_refund_after",

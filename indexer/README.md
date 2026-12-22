@@ -1,10 +1,6 @@
 # DocForum escrow event indexer
 
 This SubQuery project indexes the escrow contract's `created`, `released`,
-`refunded` and `cancelled` snapshots. SubQuery owns its cursor and canonical-chain rollback
-behavior; unknown event topics are ignored. No endpoint is deployed or
-hardcoded for consumers: testnet is the default, and local quickstarts or
-futurenet are configured with environment variables.
 `refunded` and `cancelled` snapshots, plus the narrower events that change one
 field of a stored escrow without republishing a snapshot (`pay_xfer`, `rotate`,
 `top_up`, `accepted`, `contrib`, `claimed`, `settled`,
@@ -73,8 +69,25 @@ const mine = await indexer.listEscrows({ payer: address, first: 50 });
 ```
 
 Pass `payer` and/or `payee` to restrict a page to one address's escrows
-(ADR 0015). Both filter the `Escrow` entity's existing fields, so the indexer
-needs no change; there is no on-chain `list_by_payer` / `list_by_payee`.
+(ADR 0015). `EscrowIndexerClient.listEscrows` also accepts `status` and `token`
+filters. All four filter the `Escrow` entity's indexed fields; there is no
+on-chain `list_by_payer` / `list_by_payee`.
+
+## Indexes and schema changes
+
+`Escrow.payer`, `Escrow.payee`, `Escrow.status`, `Escrow.token` and
+`EscrowEvent.escrowId` carry `@index` directives, so the common
+`listEscrows` filters and per-escrow history lookups use indexes instead of a
+sequential scan. `EscrowEvent.timestamp` records the ledger close time from
+the SubQuery event's `ledgerClosedAt` field, so history views do not need an
+RPC lookup per row.
+
+**A schema change requires a reindex.** SubQuery creates the PostgreSQL
+tables and indexes from `schema.graphql` during codegen/migration. After
+pulling a schema change, stop the indexer node, drop the indexer's database (or
+point `--db-schema` at a fresh schema), and start again from
+`DOCFORUM_START_LEDGER`. Rows indexed with the older schema do not have the new
+columns or indexes until the schema is recreated and the events are replayed.
 
 ### Local quickstart
 
@@ -130,7 +143,10 @@ timestamp. Each non-lifecycle event updates only the field it carries:
 | `settled` | `(payee_amount, payer_amount)` | `status` → `Released`, plus `payeeAmount`/`payerAmount` |
 | `refund_deadline_extended` | map of `old_deadline`, `new_deadline` | `refundAfter` (`new_deadline`) |
 
-`updatedLedger` records the ledger of the last applied change. An event older
+`EscrowEvent.timestamp` is the ledger close time (a `Date`), taken from
+SubQuery's `ledgerClosedAt` on the event; an event with a missing or invalid
+close time is not added to `EscrowEvent` history. `updatedLedger` records the
+ledger of the last applied change. An event older
 than that ledger (a replay or an out-of-order delivery) is recorded in
 `EscrowEvent` history but never overwrites newer fields — including a replayed
 older `settled` event, which can neither reopen a settled escrow nor replace a
@@ -142,6 +158,42 @@ one: set the start ledger no later than the contract deployment.
 (added for issue #593): set only by a `settled` event, they make a split
 settlement visible on the latest record and in the event history without
 re-deriving it from the stored amount.
+
+### Recurring schedules
+
+`RecurringSchedule` holds each recurring funding schedule (issue #115,
+ADR 0015), keyed by its schedule id, from the contract's
+`("schedule", action, schedule_id)` events:
+
+| Topic | Payload | Effect |
+|---|---|---|
+| `schedule` `created` | `(payer, payee, token, amount, period_seconds, total_periods, first_due)` | Stores the schedule with `periodsFunded` 0, `nextDue` = `first_due`, `cancelled` false |
+| `schedule` `funded` | `(escrow_id, periods_funded, next_due)` | Sets `periodsFunded` and `nextDue`, and links the period escrow |
+| `schedule` `cancel` | `(payer, periods_funded)` | Sets `cancelled` |
+
+The `created` payload carries no `condition_ref`, releaser or refund window, so
+the schedule entity has none of them; each period escrow's own snapshot does.
+`payer` and `payee` are indexed, so "all active schedules for this payer" is a
+`recurringSchedules` query filtered on `payer` and `cancelled: false`.
+
+Each funded period is a normal escrow, created by `fund_next` through the usual
+creation path, and its `Escrow` record gets `scheduleId`; the field is null for
+every other escrow, so "which escrows belong to schedule 7" is an `escrows`
+query filtered on `scheduleId`. `fund_next` publishes the period escrow's
+`ESCROW` `created` snapshot and then the `funded` event in the same
+transaction, and the link works whichever the indexer processes first:
+`funded` also writes a `SchedulePeriod` record (keyed by the escrow id, with
+the schedule id and the period number), and a new escrow's first snapshot picks
+the link up from it. Later snapshots never clear `scheduleId`, and setting it
+does not change the escrow's `updatedLedger`.
+
+`periods_funded` grows by exactly one per `fund_next`, so it orders `funded`
+events, even two in one ledger: an older or replayed one never rewinds
+`periodsFunded` or `nextDue`. A replayed `created` leaves a stored schedule as
+it is, and a cancel is final. Events for a schedule created before the start
+ledger have no schedule record to update, but its period escrows are still
+linked. Schedule events are not escrow transitions, so they are not recorded in
+`EscrowEvent`.
 
 ## Tests
 

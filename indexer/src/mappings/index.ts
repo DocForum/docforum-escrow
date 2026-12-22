@@ -1,6 +1,6 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import type { SorobanEvent } from "@subql/types-stellar";
-import { Escrow, EscrowEvent } from "../entities";
+import { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
 
 /** Lifecycle snapshots: topics are `("ESCROW", action, escrow_id)`. */
 const SNAPSHOT_ACTIONS = new Set(["created", "released", "refunded", "cancelled"]);
@@ -32,10 +32,19 @@ const PARTIAL_ACTIONS = new Set<string>([
 const ESCROW_TOPIC_NAMESPACE = "ESCROW";
 
 /**
+ * Recurring schedule events: topics are `("schedule", action, schedule_id)`
+ * (contracts/escrow/src/recurring.rs, issue #594).
+ */
+const SCHEDULE_TOPIC_NAMESPACE = "schedule";
+type ScheduleAction = "created" | "funded" | "cancel";
+const SCHEDULE_ACTIONS = new Set<string>(["created", "funded", "cancel"]);
+
+/**
  * Index one contract event. Lifecycle snapshots rewrite the stored escrow;
  * the narrower settlement/administration events update only the field they
- * carry. Unknown topics, malformed payloads and events for escrows this
- * indexer never saw (created before its start ledger) are ignored, never fatal.
+ * carry; recurring schedule events maintain RecurringSchedule. Unknown topics,
+ * malformed payloads and events for escrows this indexer never saw (created
+ * before its start ledger) are ignored, never fatal.
  */
 export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
   if (event.type !== "contract" || !event.contractId || event.topic.length < 2) return;
@@ -45,6 +54,10 @@ export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
 
   if (first === ESCROW_TOPIC_NAMESPACE && typeof second === "string" && SNAPSHOT_ACTIONS.has(second)) {
     await applySnapshot(event, second, third);
+    return;
+  }
+  if (first === SCHEDULE_TOPIC_NAMESPACE && typeof second === "string" && SCHEDULE_ACTIONS.has(second)) {
+    await applySchedule(event, second as ScheduleAction, third);
     return;
   }
   if (typeof first === "string" && PARTIAL_ACTIONS.has(first)) {
@@ -72,11 +85,20 @@ async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown
   const releasers = rawReleasers.map(String);
   const threshold = toBigInt(rawThreshold) ?? 0n;
 
+  const existing = await Escrow.get(escrowId.toString());
   const record =
-    (await Escrow.get(escrowId.toString())) ??
+    existing ??
     // The generated entity constructor takes every non-nullable field, so seed
     // it with this snapshot and then apply the nullable ones below.
     new Escrow(escrowId.toString(), escrowId, String(payer), String(payee), String(token), amount, conditionRef, releasers, threshold, notifyPayee, requiresAcceptance, status, ledger);
+  if (!existing) {
+    // A schedule's `funded` event may have been processed before this period
+    // escrow's first snapshot; it left the link behind in SchedulePeriod. A
+    // stored record keeps whatever scheduleId it already has: snapshots never
+    // carry one, so they never clear it.
+    const period = await SchedulePeriod.get(escrowId.toString());
+    if (period) record.scheduleId = period.scheduleId;
+  }
   record.escrowId = escrowId;
   record.payer = String(payer);
   record.payee = String(payee);

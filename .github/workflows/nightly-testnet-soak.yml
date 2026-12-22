@@ -51,7 +51,9 @@ jobs:
         id: integration
         run: |
           set +e
-          npm run test:integration 2>&1 | tee testnet-soak.log
+          # Issue #585: the JSON report feeds the job summary below, so the
+          # per-file counts come from vitest itself, not from parsing logs.
+          npm run test:integration -- --reporter=default --reporter=json --outputFile.json=testnet-soak-results.json 2>&1 | tee testnet-soak.log
           result=${PIPESTATUS[0]}
           if [ "$result" -ne 0 ]; then
             if grep -Eq 'MismatchingParameterLen' testnet-soak.log; then
@@ -124,4 +126,14 @@ jobs:
           else
             echo '::error::INFRASTRUCTURE_FAILURE: workflow setup failed before the SDK test log was created.'
           fi
+        shell: bash
+
+      # Issue #585: summary on every run, green or failed. The script still
+      # writes one when setup died before vitest produced a report.
+      - name: Write job summary
+        if: ${{ always() }}
+        env:
+          FAILURE_KIND: ${{ steps.integration.outputs.failure_kind }}
+          SIMULATED: ${{ inputs.simulate_failure }}
+        run: node ../scripts/soak-summary.mjs testnet-soak-results.json
         shell: bash
