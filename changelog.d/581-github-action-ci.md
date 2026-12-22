@@ -1,0 +1,1 @@
+Issue #581 (Phase E7): added a pull-request CI job that installs the SDK and GitHub Action dependencies, runs the action typecheck and unit tests, builds its distributable bundle, and verifies the bundle exists when action or SDK source files change. The job uses the repository's immutable action pins and requires no secrets or network access beyond dependency installation.

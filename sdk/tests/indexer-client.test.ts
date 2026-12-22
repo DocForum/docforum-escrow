@@ -46,6 +46,28 @@ describe("EscrowIndexerClient", () => {
     );
   });
 
+  it("filters the page by status and token", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        escrows: {
+          nodes: [{ id: "9", escrowId: "9", status: "Funded", token: "CTOKEN" }],
+          pageInfo: { endCursor: null, hasNextPage: false },
+        },
+      },
+    }), { status: 200 }));
+    const client = new EscrowIndexerClient({ endpoint: "https://indexer.example.test/graphql", fetch: fetchMock as unknown as typeof fetch });
+
+    await expect(client.listEscrows({ status: "Funded", token: "CTOKEN" })).resolves.toMatchObject({
+      nodes: [{ escrowId: "9", status: "Funded", token: "CTOKEN" }],
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      new URL("https://indexer.example.test/graphql"),
+      expect.objectContaining({
+        body: expect.stringContaining('"filter":{"status":{"equalTo":"Funded"},"token":{"equalTo":"CTOKEN"}}'),
+      }),
+    );
+  });
+
   it("rejects insecure endpoints and invalid page sizes", async () => {
     expect(() => new EscrowIndexerClient({ endpoint: "http://indexer.example.test" })).toThrow("must use HTTPS");
     const client = new EscrowIndexerClient({ endpoint: "http://localhost:3000/graphql" });
