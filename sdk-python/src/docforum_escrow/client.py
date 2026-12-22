@@ -242,9 +242,7 @@ class EscrowClient:
             and refund_after is not None
             and release_not_before > refund_after
         ):
-            raise InvalidArgumentError(
-                "release_not_before must not be later than refund_after"
-            )
+            raise InvalidArgumentError("release_not_before must not be later than refund_after")
         args = [
             sv.address("payer", payer),
             sv.address("payee", payee),

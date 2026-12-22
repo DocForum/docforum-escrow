@@ -169,6 +169,8 @@ def decode_option_u64(value: xdr.SCVal) -> int | None:
     if value.type == xdr.SCValType.SCV_VOID:
         return None
     return scval.from_uint64(value)
+
+
 def decode_i128(value: xdr.SCVal) -> int:
     return scval.from_int128(value)
 
