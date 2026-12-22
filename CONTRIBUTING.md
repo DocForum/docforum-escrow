@@ -11,14 +11,23 @@ instead.
 The reproducible fast path is the devcontainer. Open the repo in VS Code or
 Codespaces and choose "Reopen in Container", then run `make dev` from the
 workspace root. It builds and tests the contract, deploys it to a local
-quickstart, and runs the SDK conformance suite against that deployment. Rust
-1.96.0 and `wasm32v1-none` come from `rust-toolchain.toml`, Stellar CLI 28.1.0
-and its checksums from `scripts/stellar-cli-version`, and quickstart is pinned
-to the same digest CI uses in `.devcontainer/docker-compose.yml`. The
-devcontainer works on Apple Silicon and x86 hosts and does not use
-`initializeCommand` or any other container autorun step; `make dev` is the only
-entry point. It writes deployment addresses and disposable secrets to the
-gitignored `.dev-env.local` file in the workspace root.
+quickstart, and runs the TypeScript SDK conformance suite against that
+deployment. Rust 1.96.0 and `wasm32v1-none` come from `rust-toolchain.toml`,
+Stellar CLI 28.1.0 and its checksums from `scripts/stellar-cli-version`, Node
+22, Go 1.25 and Python 3.13 match CI in `.devcontainer/devcontainer.json`, and
+quickstart is pinned to the same digest CI uses in
+`.devcontainer/docker-compose.yml`. The devcontainer works on Apple Silicon
+and x86 hosts and does not use `initializeCommand` or any other container
+autorun step. `make dev-deploy` writes deployment addresses and disposable
+secrets to the gitignored `.dev-env.local` file in the workspace root (never
+printed by the targets).
+
+Additional devcontainer targets reuse that `.dev-env.local` deployment:
+
+- `make dev` — build, deploy locally, and run the TypeScript SDK conformance suite (fast path).
+- `make dev-go-test` — map `.dev-env.local` to the Go SDK variables and run `go test -tags=integration ./...` in `sdk-go/`.
+- `make dev-python-test` — install `sdk-python/` in `sdk-python/.venv`, map `.dev-env.local` (including the local Friendbot URL), and run `ESCROW_INTEGRATION=1 pytest -m integration`.
+- `make dev-all` — build, deploy locally, and run the TypeScript, Go, and Python suites in sequence.
 
 For a host-only setup, requires a Rust toolchain with the `wasm32v1-none` target.
 
@@ -47,15 +56,21 @@ cd sdk
 npm ci
 npm run typecheck
 npm run build
-npm run test:offline   # no network: event fixtures + quorum input validation
-npm test               # also runs the live-testnet suite — see below
+npm run test:offline   # offline: event fixtures + quorum input validation (same as `npm test`)
+npm test               # offline suite (alias for test:offline)
+npm run test:integration  # live testnet: funds accounts via Friendbot
+npm run test:futurenet    # futurenet suite
 ```
 
-`npm test` includes `tests/testnet-integration.test.ts`, which funds accounts
-through Friendbot and talks to the live testnet contract. CI deliberately runs
-only offline checks (`test:offline`, `test:runtime`, browser smoke) for the SDK;
-run `npm test` locally when your change touches network calls, and expect it to
-need a testnet deployment that actually has the methods you're testing.
+`npm test` and `npm run test:offline` run the offline project only;
+`tests/testnet-integration.test.ts` (run via `npm run test:integration`)
+funds accounts through Friendbot and talks to the live testnet contract, and
+`npm run test:futurenet` runs the futurenet project. CI deliberately runs only
+offline checks (`test:offline`, `test:runtime`, browser smoke) for the SDK;
+run `npm run test:integration` locally when your change touches network calls,
+and expect it to need a testnet deployment that actually has the methods you're
+testing. To run the SDK conformance suite against a local quickstart, use
+`make dev` from the repository root.
 
 The SDK is published to npm as `@docforum/escrow-sdk` via an automated,
 provenance-signed release workflow — see [Releasing the SDK](#releasing-the-sdk)
@@ -190,6 +205,23 @@ The `sdk-bindings` CI job rewrites nothing: it fails and tells you to
 regenerate. Full steps live in `sdk/src/generated/README.md`. A regenerated
 binding that changes the SDK's public surface is also a semver bump
 (hard rule 3) and needs a changeset.
+
+## SDK browser bundle-size budget
+
+`sdk-node` CI enforces raw and gzipped byte budgets on the browser smoke
+bundle (`sdk/bundle-budget.json`) for both the full bundle (`total`) and
+the SDK's own code with `@stellar/stellar-sdk` externalized (`sdkOnly`).
+
+To check locally after building the SDK:
+
+```bash
+cd sdk && npm run build && npm run check:bundle-budget
+```
+
+If an intentional feature or dependency change pushes the bundle past the
+budget, raise the affected `gzipBytes` / `rawBytes` limits in
+`sdk/bundle-budget.json` (keeping a small margin above the printed
+actuals) and explain why the growth is needed in your PR description.
 
 ## 4. Opening the PR
 

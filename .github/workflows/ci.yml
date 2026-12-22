@@ -33,6 +33,82 @@ jobs:
           node --test scripts/check-surface-docs.test.mjs
           node scripts/check-surface-docs.mjs
 
+  # Issue #581: typecheck, test and bundle the GitHub Action when its
+  # implementation or the SDK source it imports changes.
+  action:
+    name: GitHub Action (typecheck + test + bundle)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether the action or SDK source changed
+        id: action-changes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const prefixes = ['action/', 'sdk/src/'];
+            let files = [];
+            if (context.eventName === 'schedule') {
+              core.setOutput('changed', 'true');
+              return;
+            }
+            if (context.eventName === 'pull_request') {
+              files = await github.paginate(github.rest.pulls.listFiles, {
+                ...context.repo,
+                pull_number: context.payload.pull_request.number,
+                per_page: 100,
+              });
+            } else if (context.eventName === 'push') {
+              const comparison = await github.rest.repos.compareCommits({
+                ...context.repo,
+                base: context.payload.before,
+                head: context.sha,
+              });
+              files = comparison.data.files || [];
+            }
+            core.setOutput('changed', String(files.some((file) => prefixes.some((prefix) => file.filename.startsWith(prefix)))));
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.action-changes.outputs.changed == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            action/package-lock.json
+
+      - name: Install SDK dependencies
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: sdk
+        run: npm ci
+
+      - name: Install action dependencies
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm ci
+
+      - name: Type-check the GitHub Action
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm run typecheck
+
+      - name: Run GitHub Action unit tests
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm test
+
+      - name: Build the GitHub Action bundle
+        if: steps.action-changes.outputs.changed == 'true'
+        working-directory: action
+        run: npm run build
+
+      - name: Verify the distributable bundle exists
+        if: steps.action-changes.outputs.changed == 'true'
+        run: test -s action/dist/index.js
+
   config-guards:
     name: Verifier configuration guards
     runs-on: ubuntu-latest
@@ -45,8 +121,19 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
       - name: Test GitHub Actions pin checker
         run: python3 -m unittest discover -s scripts -p 'test_check_github_action_pins.py'
+      # Issue #583: the runbook and contract-gate tooling tests must not rot
+      # silently. Keep pytest out of the unittest discover above so each
+      # file runs under exactly one runner.
+      - name: Test settle-outcomes runbook tooling
+        run: python3 -m unittest scripts/test_settle_outcomes.py
+      - name: Test contract interface guards
+        run: python3 -m pytest scripts/test_contract_interface_guards.py
       - name: Require immutable GitHub Actions pins
         run: python3 scripts/check_github_action_pins.py
+      - name: Check Markdown relative links and heading anchors
+        run: |
+          node --test scripts/check-markdown-links.test.mjs
+          node scripts/check-markdown-links.mjs
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -58,6 +145,11 @@ jobs:
         run: |
           node --test scripts/releaser-account-config.test.mjs
           node --test scripts/deploy-releaser-account.test.mjs
+      # Issue #585: nightly job-summary generation, tested off the live runs.
+      - name: Nightly job summary tests
+        run: |
+          node --test scripts/soak-summary.test.mjs
+          node --test scripts/mutation-baseline.test.mjs
 
   contract-fuzz:
     name: Contract cargo-fuzz (${{ github.event_name == 'schedule' && 'nightly' || 'PR' }})
@@ -246,6 +338,30 @@ jobs:
             contracts/escrow/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
 
+      - name: Cache releaser-account target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: contracts/releaser-account/target
+          key: ${{ runner.os }}-cargo-releaser-account-${{ hashFiles('contracts/releaser-account/Cargo.lock') }}
+
+      - name: Cache payee-callback target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/payee-callback/target
+          key: ${{ runner.os }}-cargo-payee-callback-${{ hashFiles('examples/payee-callback/Cargo.lock') }}
+
+      - name: Cache escrow-interface target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/escrow-interface/target
+          key: ${{ runner.os }}-cargo-escrow-interface-${{ hashFiles('crates/escrow-interface/Cargo.lock') }}
+
+      - name: Cache escrow-interface example target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: contracts/examples/escrow-interface/target
+          key: ${{ runner.os }}-cargo-escrow-interface-example-${{ hashFiles('contracts/examples/escrow-interface/Cargo.lock') }}
+
       - name: cargo test
         run: cargo test
 
@@ -299,26 +415,51 @@ jobs:
       - name: Test example payee callback contract
         run: cargo test --manifest-path ../../examples/payee-callback/Cargo.toml
 
+      - name: Test escrow interface crate
+        run: cargo test --manifest-path ../../crates/escrow-interface/Cargo.toml
+
+      - name: Test escrow interface example contract
+        run: cargo test --manifest-path ../examples/escrow-interface/Cargo.toml
+
+      - name: Build escrow interface example contract (wasm)
+        run: cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
+
   fmt:
     name: Rust formatting (cargo fmt --check)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: contracts/escrow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.96.0
           components: rustfmt
-      - run: cargo fmt --check
+      - name: Check formatting across all Rust crates
+        run: |
+          for manifest in \
+            contracts/escrow/Cargo.toml \
+            contracts/releaser-account/Cargo.toml \
+            examples/payee-callback/Cargo.toml \
+            crates/escrow-interface/Cargo.toml \
+            contracts/examples/escrow-interface/Cargo.toml
+          do
+            cargo fmt --manifest-path "$manifest" --check
+          done
 
   clippy:
-    name: Rust lints (clippy -D warnings)
+    name: Rust lints (${{ matrix.crate }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - contracts/escrow
+          - contracts/releaser-account
+          - examples/payee-callback
+          - crates/escrow-interface
+          - contracts/examples/escrow-interface
     defaults:
       run:
-        working-directory: contracts/escrow
+        working-directory: ${{ matrix.crate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -332,10 +473,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            contracts/escrow/target
-          key: ${{ runner.os }}-clippy-${{ hashFiles('contracts/escrow/Cargo.lock', 'contracts/escrow/rust-toolchain.toml') }}
-      # Pedantic lints are configured in contracts/escrow/Cargo.toml; the
-      # few allowed ones each carry a written reason there.
+            ${{ matrix.crate }}/target
+          key: ${{ runner.os }}-clippy-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.crate), 'rust-toolchain.toml') }}
+      # Pedantic lints for contracts/escrow are configured in its Cargo.toml;
+      # every crate in the matrix must compile warning-free under -D warnings.
       - run: cargo clippy --all-targets -- -D warnings
 
   scout:
@@ -511,6 +652,30 @@ jobs:
             contracts/escrow/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
 
+      - name: Cache releaser-account target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: contracts/releaser-account/target
+          key: ${{ runner.os }}-cargo-releaser-account-${{ hashFiles('contracts/releaser-account/Cargo.lock') }}
+
+      - name: Cache payee-callback target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/payee-callback/target
+          key: ${{ runner.os }}-cargo-payee-callback-${{ hashFiles('examples/payee-callback/Cargo.lock') }}
+
+      - name: Cache escrow-interface target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crates/escrow-interface/target
+          key: ${{ runner.os }}-cargo-escrow-interface-${{ hashFiles('crates/escrow-interface/Cargo.lock') }}
+
+      - name: Cache escrow-interface example target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: contracts/examples/escrow-interface/target
+          key: ${{ runner.os }}-cargo-escrow-interface-example-${{ hashFiles('contracts/examples/escrow-interface/Cargo.lock') }}
+
       - name: Install pinned Stellar CLI
         run: |
           set -euo pipefail
@@ -565,6 +730,10 @@ jobs:
       - run: npm run typecheck:examples
       - name: Verify CJS, ESM, and browser package entrypoints
         run: npm run smoke
+
+      - name: Check browser bundle-size budget
+        if: matrix.node-version == 24
+        run: npm run check:bundle-budget
 
       # The offline project includes every non-network SDK test automatically.
       # Never run the live project in PR CI (see the note at the end of this file).
@@ -836,4 +1005,78 @@ jobs:
       - name: Test
         if: steps.indexer-changes.outputs.changed == 'true'
         working-directory: indexer
+        run: npm test
+
+  # Issue #588: typecheck and unit-test the local load harness offline when
+  # scripts/load/** changes (or on the nightly schedule).
+  load-harness:
+    name: Load harness (typecheck + unit tests)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether the load harness changed
+        id: load-changes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const isLoadFile = (path) => path.startsWith('scripts/load/');
+            let files = [];
+            if (context.eventName === 'schedule') {
+              core.setOutput('changed', 'true');
+              return;
+            }
+            if (context.eventName === 'pull_request') {
+              files = await github.paginate(github.rest.pulls.listFiles, {
+                ...context.repo,
+                pull_number: context.payload.pull_request.number,
+                per_page: 100,
+              });
+            } else if (context.eventName === 'push') {
+              const comparison = await github.rest.repos.compareCommits({
+                ...context.repo,
+                base: context.payload.before,
+                head: context.sha,
+              });
+              files = comparison.data.files || [];
+            }
+            core.setOutput('changed', String(files.some((file) => isLoadFile(file.filename))));
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.load-changes.outputs.changed == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            sdk/package-lock.json
+            scripts/load/package-lock.json
+
+      # scripts/load/ imports the SDK from sdk/dist/esm (see src/network.ts),
+      # so build the workspace SDK first, matching escrow-react and web-demo.
+      - name: Install SDK dependencies
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: sdk
+        run: npm ci
+
+      - name: Build SDK from this checkout
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: sdk
+        run: npm run build
+
+      - name: Install load harness dependencies
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: scripts/load
+        run: npm ci
+
+      - name: Type-check load harness
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: scripts/load
+        run: npm run typecheck
+
+      - name: Run load harness unit tests
+        if: steps.load-changes.outputs.changed == 'true'
+        working-directory: scripts/load
         run: npm test
