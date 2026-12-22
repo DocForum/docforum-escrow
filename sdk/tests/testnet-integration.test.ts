@@ -227,6 +227,54 @@ describe("EscrowClient against live testnet", () => {
     expect(await client.getStatus(escrowId)).toBe("Released");
   });
 
+  it("rotates a member of a 2-of-3 quorum and releases with the replacement", async () => {
+    const { payer, payee, releaser, secondPayee, contributor } = await soak();
+    const replacement = await fundedKeypair();
+    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const releasers = [releaser.publicKey(), secondPayee.publicKey(), contributor.publicKey()];
+
+    const { escrowId } = await client.createQuorumEscrow({
+      payer,
+      payee: payee.publicKey(),
+      token: NATIVE_XLM_SAC,
+      amount: 1_000_000n,
+      conditionRef: "sdk-integration-test-quorum-rotation",
+      releasers,
+      threshold: 2,
+    });
+
+    const prepared = await client.prepareRotateReleaserWithApprovals({
+      escrowId,
+      approvers: [releaser, secondPayee],
+      oldReleaser: releaser.publicKey(),
+      newReleaser: replacement.publicKey(),
+      source: contributor.publicKey(),
+    });
+
+    const signedByOutgoing = await client.signRotationAuth(prepared, releaser);
+    const signedByMember = await client.signRotationAuth(prepared, secondPayee);
+    const signedByPayer = await client.signRotationAuth(prepared, payer);
+
+    await client.submitRotation(
+      [signedByOutgoing, signedByMember, signedByPayer],
+      contributor,
+    );
+
+    const rotated = await client.getEscrow(escrowId);
+    expect(rotated.releasers).toEqual([
+      replacement.publicKey(),
+      secondPayee.publicKey(),
+      contributor.publicKey(),
+    ]);
+    expect(rotated.threshold).toBe(2);
+
+    await client.releaseWithApprovals({
+      escrowId,
+      approvers: [replacement, secondPayee],
+    });
+    expect(await client.getStatus(escrowId)).toBe("Released");
+  });
+
   it("creates, funds, and refunds an escrow end-to-end", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
     const client = new EscrowClient({ contractId: CONTRACT_ID });
