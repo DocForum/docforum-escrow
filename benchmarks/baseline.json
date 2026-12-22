@@ -3,8 +3,8 @@
   "threshold_percent": 20,
   "profile_method": "Soroban native budget; one successful call per fresh environment; setup excluded; every run must match",
   "last_update": {
-    "date": "2026-12-21",
-    "note": "Issue #533: add 14 worst-case entry-point profiles and release_split_8; refresh existing measurements (largest increase refund +5.3%, below the 20% threshold)"
+    "date": "2026-12-22",
+    "note": "Issue #532: baseline streamed, recurring and attestation entry points"
   },
   "functions": {
     "accept": {
@@ -14,6 +14,10 @@
     "cancel": {
       "cpu_instructions": 485561,
       "memory_bytes": 159733
+    },
+    "cancel_schedule": {
+      "cpu_instructions": 158321,
+      "memory_bytes": 68032
     },
     "claim_refund": {
       "cpu_instructions": 501393,
@@ -39,6 +43,10 @@
       "cpu_instructions": 605155,
       "memory_bytes": 207751
     },
+    "create_escrow_with_attester": {
+      "cpu_instructions": 606422,
+      "memory_bytes": 208599
+    },
     "create_escrow_with_releasers": {
       "cpu_instructions": 603447,
       "memory_bytes": 207583
@@ -63,13 +71,25 @@
       "cpu_instructions": 261075,
       "memory_bytes": 118442
     },
+    "create_schedule": {
+      "cpu_instructions": 167334,
+      "memory_bytes": 69359
+    },
     "create_split_escrow": {
       "cpu_instructions": 712025,
       "memory_bytes": 256066
     },
+    "create_streamed_escrow": {
+      "cpu_instructions": 690360,
+      "memory_bytes": 249402
+    },
     "extend_refund_after": {
       "cpu_instructions": 227543,
       "memory_bytes": 106500
+    },
+    "fund_next": {
+      "cpu_instructions": 914884,
+      "memory_bytes": 283347
     },
     "get_allowed_tokens": {
       "cpu_instructions": 57252,
@@ -91,6 +111,10 @@
       "cpu_instructions": 81072,
       "memory_bytes": 36525
     },
+    "get_schedule": {
+      "cpu_instructions": 104540,
+      "memory_bytes": 53118
+    },
     "get_status": {
       "cpu_instructions": 69319,
       "memory_bytes": 32351
@@ -98,6 +122,10 @@
     "get_unique_escrow": {
       "cpu_instructions": 57555,
       "memory_bytes": 30427
+    },
+    "get_vesting": {
+      "cpu_instructions": 179023,
+      "memory_bytes": 99335
     },
     "next_escrow_id": {
       "cpu_instructions": 63058,
@@ -126,6 +154,10 @@
     "release_with_approvals": {
       "cpu_instructions": 498995,
       "memory_bytes": 167819
+    },
+    "release_with_attestation": {
+      "cpu_instructions": 912742,
+      "memory_bytes": 158492
     },
     "rotate_releaser": {
       "cpu_instructions": 238106,
@@ -158,6 +190,10 @@
     "unpause": {
       "cpu_instructions": 87250,
       "memory_bytes": 27950
+    },
+    "withdraw": {
+      "cpu_instructions": 605712,
+      "memory_bytes": 221731
     }
   }
 }

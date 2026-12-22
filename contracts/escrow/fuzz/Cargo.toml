@@ -26,4 +26,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "time_features"
+path = "fuzz_targets/time_features.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
