@@ -1,0 +1,1 @@
+Issue #586 (Phase E7): corrected the README's ADR 0003 target and added an offline Markdown link checker with Node.js tests. The checker validates tracked Markdown relative file links and heading anchors, skips external URLs and generated change-fragment directories, and runs in the existing config-guards CI job.
