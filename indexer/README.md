@@ -90,6 +90,45 @@ point `--db-schema` at a fresh schema), and start again from
 `DOCFORUM_START_LEDGER`. Rows indexed with the older schema do not have the new
 columns or indexes until the schema is recreated and the events are replayed.
 
+### Docker Compose
+
+To run PostgreSQL, `subql-node-stellar`, and `subql-query` together without
+installing Postgres locally, build the project once and start the Compose stack:
+
+```sh
+export DOCFORUM_ESCROW_CONTRACT_ID="<deployed contract id>"
+export DOCFORUM_START_LEDGER=<deployment ledger>
+
+npm ci
+npm run codegen
+npm run build
+docker compose up
+```
+
+The GraphQL endpoint and playground are served at `http://localhost:3000`.
+Network settings (`DOCFORUM_NETWORK_PASSPHRASE`, `DOCFORUM_HORIZON_URL`,
+`DOCFORUM_RPC_URL`, `DOCFORUM_ALLOW_MAINNET`) are passed through to the node
+and default to Stellar testnet; the mainnet guard in `src/network.ts` still
+applies inside the container. `docker-compose.yml` uses throwaway local
+credentials (`postgres`/`postgres`) — do not reuse them outside local
+development.
+
+To point the Compose stack at a local `stellar/quickstart --local` container on
+your host, set the quickstart endpoints using `host.docker.internal` (on Linux,
+add `--add-host=host.docker.internal:host-gateway` or share a Docker network):
+
+```sh
+export DOCFORUM_NETWORK_PASSPHRASE="Standalone Network ; February 2017"
+export DOCFORUM_HORIZON_URL="http://host.docker.internal:8000"
+export DOCFORUM_RPC_URL="http://host.docker.internal:8000/rpc"
+export DOCFORUM_ESCROW_CONTRACT_ID="<deployed contract id>"
+export DOCFORUM_START_LEDGER=<deployment ledger>
+
+npm run codegen
+npm run build
+docker compose up
+```
+
 ### Local quickstart
 
 A local quickstart is just another passphrase and pair of endpoints. For the
