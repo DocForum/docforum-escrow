@@ -224,3 +224,45 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_escrow(escrow_id).payee == new_payee.public_key
     client.release(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+def test_streamed_escrow_withdraw_twice_and_refund(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    now = int(time.time())
+    schedule = escrow.VestingSchedule(start=now - 10, end=now + 120)
+    created = client.create_streamed_escrow(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-stream",
+        schedule=schedule,
+    )
+    escrow_id = created.escrow_id
+
+    info = client.get_vesting(escrow_id)
+    assert info.schedule == schedule
+    assert info.total_amount == AMOUNT
+    assert info.withdrawn_amount == 0
+
+    payee_cli = payee_client(client, payee)
+    first = payee_cli.withdraw(escrow_id)
+    assert first.amount > 0
+    assert first.tx_hash
+
+    after_first = client.get_vesting(escrow_id)
+    assert after_first.withdrawn_amount == first.amount
+
+    # Wait for ledger timestamp to advance so more funds vest.
+    time.sleep(8)
+    second = payee_cli.withdraw(escrow_id)
+    assert second.amount > 0
+    assert second.tx_hash
+
+    after_second = client.get_vesting(escrow_id)
+    assert after_second.withdrawn_amount == first.amount + second.amount
+    assert after_second.withdrawn_amount < AMOUNT
+
+    # Releaser (payer) refunds the remaining unvested balance.
+    client.refund(escrow_id)
+    assert client.get_status(escrow_id) is EscrowStatus.REFUNDED

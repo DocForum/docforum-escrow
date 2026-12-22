@@ -109,6 +109,17 @@ client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
 client.release_with_approvals(escrow_id, approvers) -> TxResult
 client.refund_with_approvals(escrow_id, approvers) -> TxResult
+
+# Streamed vesting escrows: linear vesting with optional cliff.
+client.create_streamed_escrow(*, payee, token, amount, condition_ref,
+                              schedule, releaser=None, payer=None,
+                              refund_after=None)
+    -> CreateEscrowResult(escrow_id, tx_hash, ledger)
+client.get_vesting(escrow_id)
+    -> VestingInfo(schedule, total_amount, vested_amount,
+                   withdrawn_amount, claimable_amount)
+client.withdraw(escrow_id, *, payee=None)
+    -> WithdrawResult(amount, tx_hash, ledger)
 ```
 
 Each single-party write is authorized by exactly one party, the signer. The actor
@@ -165,6 +176,46 @@ A timeout `refund` (after `refund_after`) still works on a quorum escrow with
 no approvals. An approver that is also the configured signer signs only the
 envelope; its auth entry is rewritten to source-account credentials, so one
 key never signs twice.
+
+### Streamed vesting escrows
+
+`create_streamed_escrow` locks a fixed `amount` into a linear vesting stream
+with a `VestingSchedule(start, end, cliff=None)` (Unix timestamps in seconds).
+The client validates `start < end` and `start <= cliff <= end` before any RPC
+request, raising `InvalidVestingScheduleError` (contract code 49) on invalid
+bounds. `get_vesting` is a signer-free simulation read returning a
+`VestingInfo` (`schedule`, `total_amount`, `vested_amount`,
+`withdrawn_amount`, `claimable_amount`). `withdraw` signs as the stream payee
+and returns a `WithdrawResult` whose `amount` is the exact `i128` returned by
+the contract (not recomputed client-side).
+
+```python
+import time
+from docforum_escrow import VestingSchedule
+
+now = int(time.time())
+created = client.create_streamed_escrow(
+    payee=payee_keypair.public_key,
+    token="C...",
+    amount=10_000_000,
+    condition_ref="stream-44",
+    schedule=VestingSchedule(start=now, end=now + 3600, cliff=now + 600),
+)
+info = client.get_vesting(created.escrow_id)
+paid = payee_client.withdraw(created.escrow_id)
+print(paid.amount, paid.tx_hash)
+```
+
+Differences from the TypeScript SDK:
+
+- Client-side schedule bound violations raise `InvalidVestingScheduleError`
+  (matching the contract's code 49) rather than a generic `RangeError`.
+- `releaser` defaults to the configured signer on `create_streamed_escrow`,
+  and `payee` defaults to the configured signer on `withdraw` (matching the
+  rest of the Python client's single-signer conventions).
+- `WithdrawResult` includes `ledger` alongside `amount` and `tx_hash`.
+- Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
+  included; read on-chain state with `get_vesting`.
 
 Argument order and types follow `contract-spec.json`; an offline test fails if
 the client and the spec disagree.
