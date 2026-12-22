@@ -234,7 +234,7 @@ import { type AcceptParams, DEFAULT_WAIT_POLL_INTERVAL_MS, type EscrowPreconditi
 import { type CreateStreamedEscrowParams, type VestingInfo, type WithdrawParams, validateVestingSchedule } from "./vesting.js";
 import { type CreateMilestoneEscrowParams, type Milestone, type MilestoneEscrow, MilestoneEscrowPartialError, type MilestoneStatus, type RefundMilestoneParams, type ReleaseMilestoneParams, milestoneConditionRef, validateMilestoneSchedule } from "./milestones.js";
 import { MAINNET_NETWORK_PASSPHRASE, MainnetNotAllowedError } from "./networks.js";
-import { type ClaimRefundParams, type CloseFailedRoundOptions, type ContributeParams, type ContributionRecord, type CreatePooledEscrowParams, type PooledEscrow, type PooledPhaseInfo, pooledPhase, type SolvencyReport } from "./pooled.js";
+import { type ClaimRefundParams, type CloseFailedRoundOptions, type ContributeParams, type ContributionRecord, type CreatePooledEscrowParams, type CreatePooledQuorumEscrowParams, type PooledEscrow, type PooledPhaseInfo, pooledPhase, type SolvencyReport } from "./pooled.js";
 import { canRefund as evaluateRefund, canRelease as evaluateRelease, type SettlementCheck, type SettlementCheckParams } from "./preflight.js";
 import { DEFAULT_SUBMIT_MAX_FEE, OFFLINE_PREPARED_TX_TTL_LEDGERS, PREPARED_TX_TTL_LEDGERS, type PrepareCreateEscrowParams, type PrepareSettlementParams, type SubmitSignedOptions, type SubmitSignedResult } from "./prepare-submit.js";
 import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthorizationParams, isRelayedAuthExpired } from "./relayed-auth.js";
@@ -269,6 +269,43 @@ function assertUniqueCreatable(params: UniqueCreateEscrowParams): void {
         + " is single-releaser with no acceptance gate or release time.",
     );
   }
+}
+
+type ReleaserSetFailure = {
+  code: 13 | 14 | 17;
+  name: "InvalidThreshold" | "TooManyReleasers" | "DuplicateReleaser";
+  message: string;
+  /** Message historically thrown by createQuorumEscrow; keep it stable. */
+  existingMessage: string;
+};
+
+/** Returns the first invalid M-of-N set without choosing a caller's error shape. */
+function releaserSetFailure(releasers: string[], threshold: number): ReleaserSetFailure | undefined {
+  if (releasers.length === 0) {
+    return {
+      code: 13,
+      name: "InvalidThreshold",
+      message: "releasers must contain at least one address",
+      existingMessage: "releasers must contain at least one address",
+    };
+  }
+  if (releasers.length > MAX_RELEASERS) {
+    const message = `releasers must contain at most ${MAX_RELEASERS} addresses, got ${releasers.length}`;
+    return { code: 14, name: "TooManyReleasers", message, existingMessage: message };
+  }
+  if (new Set(releasers).size !== releasers.length) {
+    return {
+      code: 17,
+      name: "DuplicateReleaser",
+      message: "releasers must not contain duplicate addresses",
+      existingMessage: "releasers must not contain duplicate addresses",
+    };
+  }
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > releasers.length) {
+    const message = `threshold must be an integer between 1 and ${releasers.length}, got ${threshold}`;
+    return { code: 13, name: "InvalidThreshold", message, existingMessage: message };
+  }
+  return undefined;
 }
 
 /**
@@ -896,26 +933,8 @@ export class EscrowClient {
         `conditionRef must be at most ${MAX_CONDITION_REF_LENGTH} bytes, got ${utf8ByteLength(params.conditionRef)}`
       );
     }
-    if (params.releasers.length === 0) {
-      throw new Error("releasers must contain at least one address");
-    }
-    if (params.releasers.length > MAX_RELEASERS) {
-      throw new Error(
-        `releasers must contain at most ${MAX_RELEASERS} addresses, got ${params.releasers.length}`
-      );
-    }
-    if (new Set(params.releasers).size !== params.releasers.length) {
-      throw new Error("releasers must not contain duplicate addresses");
-    }
-    if (
-      !Number.isInteger(params.threshold) ||
-      params.threshold < 1 ||
-      params.threshold > params.releasers.length
-    ) {
-      throw new Error(
-        `threshold must be an integer between 1 and ${params.releasers.length}, got ${params.threshold}`
-      );
-    }
+    const releaserFailure = releaserSetFailure(params.releasers, params.threshold);
+    if (releaserFailure) throw new Error(releaserFailure.existingMessage);
     if (params.amount <= 0n) {
       throw new Error(`InvalidAmount (error 2): amount must be a positive raw amount, got ${params.amount}`);
     }
@@ -1928,6 +1947,63 @@ export class EscrowClient {
       { address: payer },
     );
     return { txHash: sent.sendTransactionResponse!.hash };
+  }
+
+  /**
+   * Creates a pooled escrow whose fully funded amount can be released only
+   * with `threshold` approvals from `releasers`. Creation moves no tokens;
+   * contributors fund the pool with `contribute`. `fundingDeadline` must be
+   * later than the latest ledger close time. Returns the new escrow id and
+   * transaction hash.
+   */
+  async createPooledQuorumEscrow(
+    params: CreatePooledQuorumEscrowParams,
+  ): Promise<{ escrowId: bigint; txHash: string }> {
+    if (utf8ByteLength(params.conditionRef) > MAX_CONDITION_REF_LENGTH) {
+      throw new ContractError(
+        7,
+        `ConditionRefTooLong (error 7): conditionRef must be at most ${MAX_CONDITION_REF_LENGTH} bytes, got ${utf8ByteLength(params.conditionRef)}`,
+      );
+    }
+    const releaserFailure = releaserSetFailure(params.releasers, params.threshold);
+    if (releaserFailure) {
+      throw new ContractError(
+        releaserFailure.code,
+        `${releaserFailure.name} (error ${releaserFailure.code}): ${releaserFailure.message}`,
+      );
+    }
+    if (params.fundingTarget <= 0n) {
+      throw new ContractError(
+        2,
+        `InvalidAmount (error 2): fundingTarget must be a positive raw amount, got ${params.fundingTarget}`,
+      );
+    }
+    const ledgerTime = await this.getLedgerTime({ maxAgeMs: 0 });
+    if (params.fundingDeadline <= ledgerTime.closeTime) {
+      throw new ContractError(
+        34,
+        `InvalidFundingDeadline (error 34): fundingDeadline must be later than the latest ledger close time (${ledgerTime.closeTime}), got ${params.fundingDeadline}`,
+      );
+    }
+
+    const createArgs = {
+      creator: signerAddress(params.creator),
+      payee: params.payee,
+      token: params.token,
+      funding_target: params.fundingTarget,
+      condition_ref: params.conditionRef,
+      releasers: params.releasers,
+      threshold: params.threshold,
+      funding_deadline: params.fundingDeadline,
+    };
+    const client = this.contractClient(params.creator);
+    const sent = await this.invoke(
+      "create_pooled_quorum_escrow",
+      undefined,
+      () => client.create_pooled_quorum_escrow(createArgs),
+      { address: createArgs.creator },
+    );
+    return { escrowId: sent.result.unwrap(), txHash: sent.sendTransactionResponse!.hash };
   }
 
   /**
