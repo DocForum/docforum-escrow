@@ -263,6 +263,20 @@ def test_streamed_escrow_withdraw_twice_and_refund(
     assert after_second.withdrawn_amount == first.amount + second.amount
     assert after_second.withdrawn_amount < AMOUNT
 
-    # Releaser (payer) refunds the remaining unvested balance.
+    # Wait for a later ledger to vest more than was withdrawn. Soroban
+    # simulates against the latest closed ledger: refunding while claimable is
+    # still 0 omits the payee transfer from the footprint, and the submitted
+    # transaction then traps once more has vested.
+    deadline = time.monotonic() + 60
+    while client.get_vesting(escrow_id).claimable_amount == 0:
+        if time.monotonic() >= deadline:
+            pytest.fail("no new funds vested before refund")
+        time.sleep(2)
+
+    # Releaser (payer) refunds: the contract pays the vested but unwithdrawn
+    # remainder to the payee and returns only the unvested balance.
     client.refund(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.REFUNDED
+    info_after_refund = client.get_vesting(escrow_id)
+    assert info_after_refund.claimable_amount == 0
+    assert info_after_refund.withdrawn_amount > after_second.withdrawn_amount
