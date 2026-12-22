@@ -194,8 +194,10 @@ and an i128 can exceed `int64` by design.
 
 `Escrow` exposes the current contract's full record: `Payer`, `Payee`, `Token`,
 `Amount`, `ConditionRef`, `Releasers`, `Threshold`, `RefundAfter`,
-`NotifyPayee`, `Status`, plus `RequiresAcceptance` and `AcceptedAt` when the
-deployment has those fields.
+`NotifyPayee`, `Status`, plus `RequiresAcceptance`, `AcceptedAt`, `Payees`
+(`[]PayeeShare`), and `Attester` (`[]byte`, 32 bytes or `nil`) when the
+deployment has those fields. `Payees` and `Attester` are only decoded by
+`GetEscrow`; event snapshots returned by `GetEvents` do not carry them.
 
 ## Payee acceptance, cancel and payee transfer
 

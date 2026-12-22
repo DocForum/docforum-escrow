@@ -7,7 +7,14 @@ export {
   type EscrowProviderProps,
   type EscrowClientContextValue,
 } from "./context.js";
-export { useEscrow, type UseEscrowOptions } from "./useEscrow.js";
+export {
+  useEscrow,
+  useEscrows,
+  MAX_ESCROWS_BATCH_SIZE,
+  type UseEscrowOptions,
+  type UseEscrowsOptions,
+  type UseEscrowsResult,
+} from "./useEscrow.js";
 export {
   useEscrowActions,
   type CreateEscrowActionParams,
@@ -40,6 +47,7 @@ export {
   asError,
   isEscrowPreconditionError,
   isEventCursorExpiredError,
+  isNotFoundError,
   isTerminalStatus,
   isUserRejection,
 } from "./errors.js";

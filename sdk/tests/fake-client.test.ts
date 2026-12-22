@@ -152,3 +152,60 @@ describe("FakeEscrowClient unique creation (issue #469)", () => {
     expect("existing" in second).toBe(false);
   });
 });
+
+describe("FakeEscrowClient pooled quorum creation (issue #535)", () => {
+  const pooledQuorumParams = () => ({
+    creator: payer,
+    payee: "GPAYEE",
+    token: "CTOKEN",
+    fundingTarget: 1_000n,
+    conditionRef: "fake-pooled-quorum",
+    releasers: [releaser.publicKey(), stranger.publicKey()],
+    threshold: 2,
+    fundingDeadline: clock.now() + 600n,
+  });
+
+  it("creates and exposes the initial escrow and pooled funding settings", async () => {
+    const fake = client();
+    const params = pooledQuorumParams();
+    const created = await fake.createPooledQuorumEscrow(params);
+
+    expect(created).toEqual({ escrowId: 0n, txHash: "fake-tx-1" });
+    expect(await fake.getEscrow(created.escrowId)).toMatchObject({
+      payer: payer.publicKey(),
+      payee: "GPAYEE",
+      token: "CTOKEN",
+      amount: 0n,
+      conditionRef: "fake-pooled-quorum",
+      releasers: [releaser.publicKey(), stranger.publicKey()],
+      threshold: 2,
+      status: "Funded",
+    });
+    expect(await fake.getPooled(created.escrowId)).toEqual({
+      fundingTarget: 1_000n,
+      fundingDeadline: params.fundingDeadline,
+    });
+  });
+
+  it("validates the creation-only pool and releaser rules against its fake clock", async () => {
+    const fake = client();
+    await expect(fake.createPooledQuorumEscrow({ ...pooledQuorumParams(), fundingTarget: 0n }))
+      .rejects.toMatchObject({ code: "InvalidAmount" });
+    await expect(fake.createPooledQuorumEscrow({ ...pooledQuorumParams(), fundingDeadline: clock.now() }))
+      .rejects.toMatchObject({ code: "InvalidFundingDeadline" });
+    await expect(fake.createPooledQuorumEscrow({ ...pooledQuorumParams(), releasers: [], threshold: 1 }))
+      .rejects.toMatchObject({ code: "InvalidThreshold" });
+    await expect(fake.createPooledQuorumEscrow({ ...pooledQuorumParams(), threshold: 3 }))
+      .rejects.toMatchObject({ code: "InvalidThreshold" });
+    await expect(fake.createPooledQuorumEscrow({
+      ...pooledQuorumParams(),
+      releasers: [releaser.publicKey(), releaser.publicKey()],
+    })).rejects.toMatchObject({ code: "DuplicateReleaser" });
+  });
+
+  it("does not report a standard escrow as pooled", async () => {
+    const fake = client();
+    const created = await fundedEscrow(fake);
+    await expect(fake.getPooled(created.escrowId)).rejects.toMatchObject({ code: "NotPooled" });
+  });
+});
