@@ -24,6 +24,11 @@ SNAPSHOT_FORMAT = 1
 BASELINE_FORMAT = 3
 FIELDS = ("cpu_instructions", "memory_bytes")
 
+# Named worst-case scenarios can have their own baseline while still covering
+# the public entry point they exercise. Keep these explicit so an unrelated
+# profile name cannot silently satisfy public-function coverage.
+PROFILE_VARIANTS = {"release_split_8": "release"}
+
 
 def fail(message):
     raise SystemExit(f"resource baseline: {message}")
@@ -84,7 +89,9 @@ def main():
         fail("benchmarks/baseline.json profiles no functions")
 
     public = contract_public_functions()
-    stale = sorted(name for name in expected if name not in public)
+    stale = sorted(
+        name for name in expected if PROFILE_VARIANTS.get(name, name) not in public
+    )
     if stale:
         fail(f"baselined functions that are no longer public contract functions: {', '.join(stale)}")
 

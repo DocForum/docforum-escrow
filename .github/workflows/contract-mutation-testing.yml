@@ -65,8 +65,11 @@ jobs:
       # Issue #314: a survivor that is not in
       # contracts/escrow/.cargo/mutants-baseline.txt fails the run, and every
       # survivor is listed in the job summary with the baseline line to add.
+      # Issue #585: always(), so the counts table and the new survivors land
+      # in the job summary even when an earlier step failed; the script
+      # writes a summary on its own failure paths too.
       - name: Fail on survivors outside the baseline
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         working-directory: .
         run: node scripts/mutation-baseline.mjs check
 
