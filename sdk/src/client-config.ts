@@ -17,7 +17,8 @@ export interface EscrowClientConfig {
   networkPassphrase?: string;
   /**
    * Optional OpenTelemetry / event-hook instrumentation (issue #129). With no
-   * tracer and no `onEvent` callback, calls take the uninstrumented path.
+   * tracer, no meter and no `onEvent` callback, calls take the
+   * uninstrumented path.
    */
   instrumentation?: InstrumentationOptions;
   /** Shorthand for `instrumentation.onEvent`. */

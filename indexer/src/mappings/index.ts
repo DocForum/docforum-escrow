@@ -315,7 +315,16 @@ async function applyScheduleCancel(scheduleId: bigint, values: unknown[], ledger
 }
 
 async function recordEvent(event: SorobanEvent, escrowId: bigint, action: string, ledger: bigint): Promise<void> {
-  await new EscrowEvent(`${event.txHash}-${event.id}`, escrowId, action, event.txHash, ledger).save();
+  const timestamp = eventTimestamp(event);
+  if (timestamp === null) return;
+  await new EscrowEvent(`${event.txHash}-${event.id}`, escrowId, action, event.txHash, ledger, timestamp).save();
+}
+
+/** The event's ledger close time from SubQuery's `ledgerClosedAt`, or null when absent/invalid. */
+function eventTimestamp(event: SorobanEvent): Date | null {
+  if (typeof event.ledgerClosedAt !== "string" || event.ledgerClosedAt.length === 0) return null;
+  const timestamp = new Date(event.ledgerClosedAt);
+  return Number.isNaN(timestamp.getTime()) ? null : timestamp;
 }
 
 /** The event's ledger sequence, or null when SubQuery did not resolve it. */

@@ -70,8 +70,25 @@ const mine = await indexer.listEscrows({ payer: address, first: 50 });
 ```
 
 Pass `payer` and/or `payee` to restrict a page to one address's escrows
-(ADR 0015). Both filter the `Escrow` entity's existing fields, so the indexer
-needs no change; there is no on-chain `list_by_payer` / `list_by_payee`.
+(ADR 0015). `EscrowIndexerClient.listEscrows` also accepts `status` and `token`
+filters. All four filter the `Escrow` entity's indexed fields; there is no
+on-chain `list_by_payer` / `list_by_payee`.
+
+## Indexes and schema changes
+
+`Escrow.payer`, `Escrow.payee`, `Escrow.status`, `Escrow.token` and
+`EscrowEvent.escrowId` carry `@index` directives, so the common
+`listEscrows` filters and per-escrow history lookups use indexes instead of a
+sequential scan. `EscrowEvent.timestamp` records the ledger close time from
+the SubQuery event's `ledgerClosedAt` field, so history views do not need an
+RPC lookup per row.
+
+**A schema change requires a reindex.** SubQuery creates the PostgreSQL
+tables and indexes from `schema.graphql` during codegen/migration. After
+pulling a schema change, stop the indexer node, drop the indexer's database (or
+point `--db-schema` at a fresh schema), and start again from
+`DOCFORUM_START_LEDGER`. Rows indexed with the older schema do not have the new
+columns or indexes until the schema is recreated and the events are replayed.
 
 ### Local quickstart
 
@@ -125,7 +142,10 @@ timestamp. Each non-lifecycle event updates only the field it carries:
 | `contrib` | `(payer, amount, funded)` | `amount` (new funded total) |
 | `claimed` | `(contributor, refund_amount)` | `amount` (less the refund) |
 
-`updatedLedger` records the ledger of the last applied change. An event older
+`EscrowEvent.timestamp` is the ledger close time (a `Date`), taken from
+SubQuery's `ledgerClosedAt` on the event; an event with a missing or invalid
+close time is not added to `EscrowEvent` history. `updatedLedger` records the
+ledger of the last applied change. An event older
 than that ledger (a replay or an out-of-order delivery) is recorded in
 `EscrowEvent` history but never overwrites newer fields. Events for an escrow
 created before the indexer's start ledger have no stored record, so they are

@@ -1,9 +1,9 @@
 type Escrow @entity {
   id: ID!
   escrowId: BigInt!
-  payer: String!
-  payee: String!
-  token: String!
+  payer: String! @index
+  payee: String! @index
+  token: String! @index
   amount: BigInt!
   conditionRef: String!
   releasers: [String!]!
@@ -14,7 +14,7 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
-  status: String!
+  status: String! @index
   updatedLedger: BigInt!
   # Set when the escrow is a period of a recurring schedule (issue #594):
   # linked from the schedule's `funded` event, whichever of the two the
@@ -24,10 +24,11 @@ type Escrow @entity {
 
 type EscrowEvent @entity {
   id: ID!
-  escrowId: BigInt!
+  escrowId: BigInt! @index
   action: String!
   transactionHash: String!
   ledger: BigInt!
+  timestamp: Date!
 }
 
 # A recurring funding schedule (issue #115, ADR 0015), from the contract's
