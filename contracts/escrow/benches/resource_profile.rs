@@ -28,13 +28,13 @@ use std::string::String as StdString;
 
 use docforum_escrow::{
     CreateItem, EscrowContract, EscrowContractClient, SettleAction, MAX_BATCH_SIZE,
-    MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_SETTLE_OPS,
+    MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_GET_ESCROWS, MAX_PAYEES, MAX_RELEASERS, MAX_SETTLE_OPS,
 };
 use soroban_sdk::{
     contract, contracterror, contractimpl,
     testutils::{Address as _, Events as _, Ledger as _},
     token::StellarAssetClient,
-    xdr::{Limits, WriteXdr},
+    xdr::{Limits, ToXdr, WriteXdr},
     Address, Env, String, Vec,
 };
 
@@ -83,6 +83,13 @@ struct Fixture<'a> {
 }
 
 fn fixture() -> Fixture<'static> {
+    fixture_with_allowlist_size(0)
+}
+
+/// A non-empty allowlist lets `get_allowed_tokens` measure its return shape.
+/// The constructor has no contract-level count limit; two addresses match the
+/// largest configured list already used by the repository's allowlist tests.
+fn fixture_with_allowlist_size(allowlist_size: u32) -> Fixture<'static> {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
@@ -94,10 +101,14 @@ fn fixture() -> Fixture<'static> {
     asset.mint(&payer, &10_000);
     // The constructor also takes the immutable pause admin (docs/adr/0011).
     let pause_admin = Address::generate(&env);
-    let contract = env.register(
-        EscrowContract,
-        (Vec::<Address>::new(&env), pause_admin.clone()),
-    );
+    let mut allowed_tokens = Vec::new(&env);
+    if allowlist_size > 0 {
+        allowed_tokens.push_back(token.clone());
+        for _ in 1..allowlist_size {
+            allowed_tokens.push_back(Address::generate(&env));
+        }
+    }
+    let contract = env.register(EscrowContract, (allowed_tokens, pause_admin.clone()));
     let client = EscrowContractClient::new(&env, &contract);
     Fixture {
         env,
@@ -154,23 +165,44 @@ impl Fixture<'_> {
     /// highest threshold `settle_many` accepts), callback opted in and the
     /// longest condition reference.
     fn create_ten_releasers(&self, payee: &Address) -> u64 {
-        let mut releasers = Vec::new(&self.env);
-        releasers.push_back(self.releaser.clone());
-        for _ in 1..10 {
-            releasers.push_back(Address::generate(&self.env));
-        }
         self.client.create_escrow_with_releasers(
             &self.payer,
             payee,
             &self.token,
             &1_000,
             &self.long_ref(),
-            &releasers,
+            &self.ten_releasers(),
             &1,
             &None,
             &true,
             &None,
         )
+    }
+
+    fn ten_releasers(&self) -> Vec<Address> {
+        let mut releasers = Vec::new(&self.env);
+        releasers.push_back(self.releaser.clone());
+        for _ in 1..MAX_RELEASERS {
+            releasers.push_back(Address::generate(&self.env));
+        }
+        releasers
+    }
+
+    /// Eight unique recipients and equal shares; the first recipient is the
+    /// registered hook payee when the split enables its callback.
+    fn split_payees(&self, first_payee: &Address) -> Vec<docforum_escrow::PayeeShare> {
+        let mut payees = Vec::new(&self.env);
+        payees.push_back(docforum_escrow::PayeeShare {
+            payee: first_payee.clone(),
+            basis_points: 10_000 / MAX_PAYEES,
+        });
+        for _ in 1..MAX_PAYEES {
+            payees.push_back(docforum_escrow::PayeeShare {
+                payee: Address::generate(&self.env),
+                basis_points: 10_000 / MAX_PAYEES,
+            });
+        }
+        payees
     }
 
     /// Tops the payer up for the batch fixtures, which lock far more than the
@@ -218,6 +250,40 @@ fn measure(name: &'static str, env: &Env, operation: impl FnOnce()) -> Measureme
         cpu_instructions: env.cost_estimate().budget().cpu_instruction_cost(),
         memory_bytes: env.cost_estimate().budget().memory_bytes_cost(),
     }
+}
+
+/// Profile a read-only contract simulation and report the storage reads and
+/// serialized return size alongside its CPU and memory budget.
+fn measure_query<T: ToXdr + Clone>(
+    name: &'static str,
+    env: &Env,
+    operation: impl FnOnce() -> T,
+) -> (Measurement, T) {
+    env.cost_estimate().budget().reset_tracker();
+    let result = operation();
+    let measurement = Measurement {
+        name,
+        cpu_instructions: env.cost_estimate().budget().cpu_instruction_cost(),
+        memory_bytes: env.cost_estimate().budget().memory_bytes_cost(),
+    };
+    let resources = env.cost_estimate().resources();
+    let return_bytes = result.clone().to_xdr(env).len();
+    let event_bytes: usize = env
+        .events()
+        .all()
+        .events()
+        .iter()
+        .map(|event| event.to_xdr(Limits::none()).unwrap().len())
+        .sum();
+    eprintln!(
+        "{name}: cpu_insns={}, memory_bytes={}, disk_read_entries={}, memory_read_entries={}, disk_read_bytes={}, return_bytes={return_bytes}, events_bytes={event_bytes}",
+        measurement.cpu_instructions,
+        measurement.memory_bytes,
+        resources.disk_read_entries,
+        resources.memory_read_entries,
+        resources.disk_read_bytes,
+    );
+    (measurement, result)
 }
 
 /// Like `measure`, plus (on stderr) the ledger footprint the call modelled and
@@ -302,6 +368,50 @@ fn profile_once() -> std::vec::Vec<Measurement> {
         );
     }));
 
+    // Largest supported split: eight distinct recipients, maximum fee,
+    // maximum condition_ref, a refund deadline and the first-payee callback.
+    let f = fixture();
+    let hook = f.env.register(PayeeHook, ());
+    let payees = f.split_payees(&hook);
+    let condition_ref = f.long_ref();
+    let fee_recipient = Address::generate(&f.env);
+    measurements.push(measure_with_events("create_split_escrow", &f.env, || {
+        f.client.create_split_escrow(
+            &f.payer,
+            &payees,
+            &f.token,
+            &1_000,
+            &condition_ref,
+            &f.releaser,
+            &Some(u64::MAX),
+            &true,
+            &None,
+            &Some(fee_recipient.clone()),
+            &Some(MAX_FEE_BPS),
+        );
+    }));
+
+    let f = fixture();
+    let hook = f.env.register(PayeeHook, ());
+    let condition_ref = f.long_ref();
+    let fee_recipient = Address::generate(&f.env);
+    measurements.push(measure("create_escrow_with_uniqueness", &f.env, || {
+        f.client.create_escrow_with_uniqueness(
+            &f.payer,
+            &hook,
+            &f.token,
+            &1_000,
+            &condition_ref,
+            &f.releaser,
+            &Some(u64::MAX),
+            &true,
+            &None,
+            &Some(fee_recipient.clone()),
+            &Some(MAX_FEE_BPS),
+            &true,
+        );
+    }));
+
     let f = fixture();
     let id = f.client.create_escrow_with_acceptance(
         &f.payer,
@@ -320,15 +430,178 @@ fn profile_once() -> std::vec::Vec<Measurement> {
 
     let f = fixture();
     let id = f.create();
-    measurements.push(measure("get_status", &f.env, || {
-        f.client.get_status(&id);
-    }));
+    let (measurement, status) = measure_query("get_status", &f.env, || f.client.get_status(&id));
+    assert_eq!(status, docforum_escrow::EscrowStatus::Funded);
+    measurements.push(measurement);
 
     let f = fixture();
     let id = f.create();
-    measurements.push(measure("get_escrow", &f.env, || {
-        f.client.get_escrow(&id);
+    let (measurement, escrow) = measure_query("get_escrow", &f.env, || f.client.get_escrow(&id));
+    assert_eq!(escrow.status, docforum_escrow::EscrowStatus::Funded);
+    measurements.push(measurement);
+
+    // The cap is 24 funded ids. Each stored record uses the largest supported
+    // payee list, maximum fee, maximum condition_ref, refund deadline and
+    // callback flag.
+    let f = fixture();
+    f.fund_payer();
+    let hook = f.env.register(PayeeHook, ());
+    let condition_ref = f.long_ref();
+    let mut ids = Vec::new(&f.env);
+    for _ in 0..MAX_GET_ESCROWS {
+        let payees = f.split_payees(&hook);
+        ids.push_back(f.client.create_split_escrow(
+            &f.payer,
+            &payees,
+            &f.token,
+            &1_000,
+            &condition_ref,
+            &f.releaser,
+            &Some(u64::MAX),
+            &true,
+            &None,
+            &Some(Address::generate(&f.env)),
+            &Some(MAX_FEE_BPS),
+        ));
+    }
+    let (measurement, records) =
+        measure_query("get_escrows", &f.env, || f.client.get_escrows(&ids));
+    assert_eq!(records.len(), MAX_GET_ESCROWS);
+    assert!(records.iter().all(|record| record
+        .is_some_and(|escrow| escrow.status == docforum_escrow::EscrowStatus::Funded)));
+    measurements.push(measurement);
+
+    let f = fixture();
+    for _ in 0..MAX_GET_ESCROWS {
+        f.create();
+    }
+    let (measurement, next_id) =
+        measure_query("next_escrow_id", &f.env, || f.client.next_escrow_id());
+    assert_eq!(next_id, u64::from(MAX_GET_ESCROWS));
+    measurements.push(measurement);
+
+    let f = fixture();
+    let hook = f.env.register(PayeeHook, ());
+    let condition_ref = f.long_ref();
+    let fee_recipient = Address::generate(&f.env);
+    let unique_id = f.client.create_escrow_with_uniqueness(
+        &f.payer,
+        &hook,
+        &f.token,
+        &1_000,
+        &condition_ref,
+        &f.releaser,
+        &Some(u64::MAX),
+        &true,
+        &None,
+        &Some(fee_recipient),
+        &Some(MAX_FEE_BPS),
+        &true,
+    );
+    let (measurement, found_id) = measure_query("get_unique_escrow", &f.env, || {
+        f.client.get_unique_escrow(&f.payer, &condition_ref)
+    });
+    assert_eq!(found_id, Some(unique_id));
+    measurements.push(measurement);
+
+    let f = fixture();
+    f.env.ledger().set_timestamp(CREATED_AT);
+    let pooled_id = f.client.create_pooled_release_deadline(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &1_000,
+        &f.long_ref(),
+        &f.releaser,
+        &FUNDING_DEADLINE,
+        &Some(FUNDING_DEADLINE + 1_000),
+    );
+    let (measurement, pooled) =
+        measure_query("get_pooled", &f.env, || f.client.get_pooled(&pooled_id));
+    assert_eq!(pooled.funding_target, 1_000);
+    assert_eq!(pooled.release_deadline, Some(FUNDING_DEADLINE + 1_000));
+    measurements.push(measurement);
+
+    let f = fixture();
+    let pooled_id = f.create_pooled(1_000);
+    let contributor = Address::generate(&f.env);
+    StellarAssetClient::new(&f.env, &f.token).mint(&contributor, &1_000);
+    f.client.contribute(&pooled_id, &contributor, &1_000);
+    let (measurement, contribution) = measure_query("get_contribution", &f.env, || {
+        f.client.get_contribution(&pooled_id, &contributor)
+    });
+    assert_eq!(contribution.unwrap().amount, 1_000);
+    measurements.push(measurement);
+
+    let f = fixture_with_allowlist_size(2);
+    let (measurement, allowed_tokens) = measure_query("get_allowed_tokens", &f.env, || {
+        f.client.get_allowed_tokens()
+    });
+    assert_eq!(allowed_tokens.len(), 2);
+    measurements.push(measurement);
+
+    let f = fixture();
+    f.env.ledger().set_timestamp(CREATED_AT);
+    let condition_ref = f.long_ref();
+    let id = f.client.create_escrow(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &100,
+        &condition_ref,
+        &f.releaser,
+        &Some(FUNDING_DEADLINE),
+        &false,
+        &None,
+        &None,
+        &None,
+    );
+    measurements.push(measure("extend_refund_after", &f.env, || {
+        f.client
+            .extend_refund_after(&id, &(FUNDING_DEADLINE + 1_000));
     }));
+
+    let f = fixture();
+    let releasers = f.ten_releasers();
+    let condition_ref = f.long_ref();
+    let id = f.client.create_escrow_with_releasers(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &1_000,
+        &condition_ref,
+        &releasers,
+        &MAX_RELEASERS,
+        &Some(u64::MAX),
+        &false,
+        &None,
+    );
+    let old_releaser = releasers.get(0).unwrap();
+    let new_releaser = Address::generate(&f.env);
+    measurements.push(measure("rotate_releaser_with_approvals", &f.env, || {
+        f.client
+            .rotate_releaser_with_approvals(&id, &releasers, &old_releaser, &new_releaser);
+    }));
+
+    let f = fixture();
+    let releasers = f.ten_releasers();
+    let condition_ref = f.long_ref();
+    measurements.push(measure_with_events(
+        "create_pooled_quorum_escrow",
+        &f.env,
+        || {
+            f.client.create_pooled_quorum_escrow(
+                &f.payer,
+                &f.payee,
+                &f.token,
+                &1_000,
+                &condition_ref,
+                &releasers,
+                &MAX_RELEASERS,
+                &FUNDING_DEADLINE,
+            );
+        },
+    ));
 
     let f = fixture();
     let id = f.create();
@@ -347,6 +620,35 @@ fn profile_once() -> std::vec::Vec<Measurement> {
     let id = f.create();
     measurements.push(measure("release", &f.env, || {
         f.client.release(&id, &f.releaser);
+    }));
+
+    // The named split variant releases to all eight recipients, with the
+    // maximum fee and a successful callback on the first recipient.
+    let f = fixture();
+    let hook = f.env.register(PayeeHook, ());
+    let split_payees = f.split_payees(&hook);
+    let split_id = f.client.create_split_escrow(
+        &f.payer,
+        &split_payees,
+        &f.token,
+        &1_000,
+        &f.long_ref(),
+        &f.releaser,
+        &Some(u64::MAX),
+        &true,
+        &None,
+        &Some(Address::generate(&f.env)),
+        &Some(MAX_FEE_BPS),
+    );
+    measurements.push(measure_with_events("release_split_8", &f.env, || {
+        f.client.release(&split_id, &f.releaser);
+    }));
+
+    let f = fixture();
+    let hook = f.env.register(PayeeHook, ());
+    let id = f.create_fee_and_callback(&hook, 1_000);
+    measurements.push(measure("settle", &f.env, || {
+        f.client.settle(&id, &f.releaser, &500);
     }));
 
     let f = fixture();
@@ -456,6 +758,24 @@ fn profile_once() -> std::vec::Vec<Measurement> {
     }));
 
     let f = fixture();
+    f.env.ledger().set_timestamp(CREATED_AT);
+    let condition_ref = f.long_ref();
+    let funding_deadline = FUNDING_DEADLINE;
+    let release_deadline = FUNDING_DEADLINE + 1_000;
+    measurements.push(measure("create_pooled_release_deadline", &f.env, || {
+        f.client.create_pooled_release_deadline(
+            &f.payer,
+            &f.payee,
+            &f.token,
+            &1_000,
+            &condition_ref,
+            &f.releaser,
+            &funding_deadline,
+            &Some(release_deadline),
+        );
+    }));
+
+    let f = fixture();
     let id = f.create_pooled(1_000);
     let contributor = Address::generate(&f.env);
     StellarAssetClient::new(&f.env, &f.token).mint(&contributor, &1_000);
@@ -473,6 +793,16 @@ fn profile_once() -> std::vec::Vec<Measurement> {
     f.env.ledger().set_timestamp(FUNDING_DEADLINE);
     measurements.push(measure("claim_refund", &f.env, || {
         f.client.claim_refund(&id, &contributor);
+    }));
+
+    // This permissionless close path is only valid for a failed round that
+    // has no contribution records; contributors close their own rounds via
+    // `claim_refund` instead.
+    let f = fixture();
+    let id = f.create_pooled(1_000);
+    f.env.ledger().set_timestamp(FUNDING_DEADLINE);
+    measurements.push(measure("close_failed_round", &f.env, || {
+        f.client.close_failed_round(&id);
     }));
 
     let f = fixture();
@@ -513,9 +843,10 @@ fn profile_once() -> std::vec::Vec<Measurement> {
     let f = fixture();
     f.create();
     f.create();
-    measurements.push(measure("solvency", &f.env, || {
-        f.client.solvency(&f.token);
-    }));
+    let (measurement, (_, liabilities)) =
+        measure_query("solvency", &f.env, || f.client.solvency(&f.token));
+    assert_eq!(liabilities, 200);
+    measurements.push(measurement);
 
     measurements
 }
