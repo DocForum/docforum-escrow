@@ -110,12 +110,18 @@ token_id=$(stellar contract alias show native-token --network escrow-local)
 # __constructor(allowed_tokens: Vec<Address>, pause_admin: Address) — empty
 # list keeps the legacy open-token behavior, which is fine for an ephemeral
 # local net; the deployer doubles as the pause custodian (docs/adr/0011).
-stellar contract deploy \
+deploy_out=$(mktemp)
+if ! stellar contract deploy \
   --wasm "$wasm" \
   --source-account deployer \
   --network escrow-local \
   --alias escrow \
-  -- --allowed_tokens '[]' --pause_admin "$(stellar keys public-key deployer)"
+  -- --allowed_tokens '[]' --pause_admin "$(stellar keys public-key deployer)" \
+  >"$deploy_out" 2>&1; then
+  echo "::error::contract deploy failed: $(tail -c 1500 "$deploy_out" | tr '\n' ' ')"
+  exit 1
+fi
+rm -f "$deploy_out"
 contract_id=$(stellar contract alias show escrow --network escrow-local)
 
 echo "token_id=$token_id"
