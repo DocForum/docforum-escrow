@@ -29,6 +29,14 @@ pub const MAX_BATCH_SIZE: u32 = 16;
 /// every `cargo test`. See docs/adr/0012.
 pub const MAX_SETTLE_OPS: u32 = 12;
 
+/// Schema version of the `ESCROW` lifecycle snapshot payload, published as
+/// its first value (docs/adr/0016). Version 1 was the unversioned 13-value
+/// flat tuple; version 2 is the grouped layout that carries every
+/// `EscrowData` field. Bump it only for a change an existing decoder would
+/// misread (a moved, removed or re-typed value); appending a trailing value
+/// to a group or a new top-level slot keeps the version.
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
+
 /// Maximum number of escrow records returned by one `get_escrows` call.
 /// Measured against the read-only simulation budget with the full
 /// `EscrowData` shape; callers should chunk larger dashboards queries.

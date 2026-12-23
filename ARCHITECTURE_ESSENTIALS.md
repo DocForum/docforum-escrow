@@ -83,14 +83,14 @@ Topic:   ("ESCROW", action, escrow_id)
            action  ∈ { "created", "released", "refunded", "cancelled" }
            escrow_id : u64
 
-Payload: (payer, payee, token, amount, condition_ref, releasers, threshold,
-          refund_after, notify_payee, requires_acceptance, accepted_at,
-          status, (fee_recipient, fee_bps))
+Payload: (2, (payer, payee, token, amount, condition_ref, status),
+          (releasers, threshold), (refund_after, refund_to), (release_not_before,
+          requires_acceptance, accepted_at, notify_payee), payees, (fee_recipient, fee_bps), attester)
 ```
 
 The status value is the matching `Funded`, `Released`, `Refunded`, or
-`Cancelled` symbol. The fee fields are nested because Soroban event tuples
-support at most 13 values. `condition_ref` remains opaque: callers must not
+`Cancelled` symbol. The leading `2` is `EVENT_SCHEMA_VERSION`; fields are grouped because Soroban event
+tuples support at most 13 values. `condition_ref` remains opaque: callers must not
 put sensitive data in it (threat model T9).
 
 Other emitted events (not lifecycle):
@@ -207,7 +207,7 @@ params must be given together or both omitted, or creation fails with
 take the pair; the acceptance and M-of-N entry points record no fee. A
 `top_up` grows the stored `amount`, so it grows the bps fee (the fee math
 is re-checked before the top-up transfer). Both fields are readable from
-`get_escrow`, and the `ESCROW` event snapshot appends them as one nested
+`get_escrow`, and the `ESCROW` event snapshot carries them as one nested
 `(fee_recipient, fee_bps)` pair, so payer and payee can check the exact
 deal before relying on the escrow.
 

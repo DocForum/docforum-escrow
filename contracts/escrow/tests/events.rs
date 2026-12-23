@@ -47,20 +47,61 @@ fn state_payload(
     refund_after: Option<u64>,
     status: soroban_sdk::Symbol,
 ) -> Val {
+    snapshot_v2(
+        env,
+        Snapshot {
+            payer,
+            payee,
+            token,
+            amount,
+            condition_ref: "opaque-ref",
+            releasers,
+            threshold: 1,
+            refund_after,
+            refund_to: payer,
+            release_not_before: None,
+            status,
+        },
+    )
+}
+
+/// The fields a lifecycle test varies; the rest take their
+/// `create_escrow` defaults (no acceptance gate, no callback, no fee, no
+/// attester, one 10,000-bps share to `payee`).
+struct Snapshot<'a> {
+    payer: &'a Address,
+    payee: &'a Address,
+    token: &'a Address,
+    amount: i128,
+    condition_ref: &'a str,
+    releasers: Vec<Address>,
+    threshold: u32,
+    refund_after: Option<u64>,
+    refund_to: &'a Address,
+    release_not_before: Option<u64>,
+    status: soroban_sdk::Symbol,
+}
+
+/// Schema-2 `ESCROW` snapshot (docs/adr/0016): the version, then every
+/// `EscrowData` field in its group.
+fn snapshot_v2(env: &Env, s: Snapshot<'_>) -> Val {
     (
-        payer.clone(),
-        payee.clone(),
-        token.clone(),
-        amount,
-        String::from_str(env, "opaque-ref"),
-        releasers,
-        1u32,
-        refund_after,
-        false,
-        false,
-        Option::<u64>::None,
-        status,
+        docforum_escrow::EVENT_SCHEMA_VERSION,
+        (
+            s.payer.clone(),
+            s.payee.clone(),
+            s.token.clone(),
+            s.amount,
+            String::from_str(env, s.condition_ref),
+            s.status,
+        ),
+        (s.releasers, s.threshold),
+        (s.refund_after, s.refund_to.clone()),
+        (s.release_not_before, false, Option::<u64>::None, false),
+        // One 10,000-bps share to `payee` is implied, so published empty.
+        Vec::<(Address, u32)>::new(env),
         (Option::<Address>::None, Option::<u32>::None),
+        Option::<soroban_sdk::BytesN<32>>::None,
     )
         .into_val(env)
 }
@@ -378,15 +419,23 @@ fn refund_event_destination_is_refund_to_not_payer() {
                     escrow_id
                 )
                     .into_val(&env),
-                state_payload(
+                snapshot_v2(
                     &env,
-                    &payer,
-                    &payee,
-                    &token_id,
-                    400,
-                    vec![&env, releaser.clone()],
-                    None,
-                    symbol_short!("Refunded"),
+                    Snapshot {
+                        payer: &payer,
+                        payee: &payee,
+                        token: &token_id,
+                        amount: 400,
+                        condition_ref: "opaque-ref",
+                        releasers: vec![&env, releaser.clone()],
+                        threshold: 1,
+                        refund_after: None,
+                        // The point of this test: the snapshot names the
+                        // sponsor's refund destination, not the payer.
+                        refund_to: &refund_to,
+                        release_not_before: None,
+                        status: symbol_short!("Refunded"),
+                    },
                 ),
             ),
         ]
@@ -600,22 +649,22 @@ fn release_with_approvals_emits_released_event() {
                     escrow_id
                 )
                     .into_val(&env),
-                (
-                    payer.clone(),
-                    payee.clone(),
-                    token_id.clone(),
-                    350i128,
-                    String::from_str(&env, "quorum-ref"),
-                    releasers,
-                    2u32,
-                    Option::<u64>::None,
-                    false,
-                    false,
-                    Option::<u64>::None,
-                    symbol_short!("Released"),
-                    (Option::<Address>::None, Option::<u32>::None),
-                )
-                    .into_val(&env),
+                snapshot_v2(
+                    &env,
+                    Snapshot {
+                        payer: &payer,
+                        payee: &payee,
+                        token: &token_id,
+                        amount: 350,
+                        condition_ref: "quorum-ref",
+                        releasers,
+                        threshold: 2,
+                        refund_after: None,
+                        refund_to: &payer,
+                        release_not_before: None,
+                        status: symbol_short!("Released"),
+                    },
+                ),
             ),
         ]
     );
@@ -979,5 +1028,200 @@ fn golden_unpaused_event() {
                 soroban_sdk::Map::<soroban_sdk::Symbol, Val>::new(&env).into_val(&env),
             ),
         ]
+    );
+}
+
+// ── schema-2 snapshot completeness (issue #291, docs/adr/0016) ──────────────
+
+/// The topics and data of the one event `contract` emitted in the last call.
+fn only_event(env: &Env, contract: &Address) -> (Vec<Val>, Val) {
+    use soroban_sdk::{xdr, TryFromVal};
+    let emitted = env.events().all().filter_by_contract(contract);
+    let events = emitted.events();
+    assert_eq!(events.len(), 1);
+    let xdr::ContractEventBody::V0(body) = &events[0].body;
+    let mut topics = Vec::new(env);
+    for topic in body.topics.iter().as_slice() {
+        topics.push_back(Val::try_from_val(env, topic).unwrap());
+    }
+    (topics, Val::try_from_val(env, &body.data).unwrap())
+}
+
+/// The decoded schema-2 `ESCROW` payload, group by group.
+type SnapshotV2 = (
+    u32,
+    (Address, Address, Address, i128, String, soroban_sdk::Symbol),
+    (Vec<Address>, u32),
+    (Option<u64>, Address),
+    (Option<u64>, bool, Option<u64>, bool),
+    Vec<(Address, u32)>,
+    (Option<Address>, Option<u32>),
+    Option<soroban_sdk::BytesN<32>>,
+);
+
+/// Every `EscrowData` field can be recovered from the `created` event alone,
+/// and matches `get_escrow`. Uses the fields schema 1 dropped — a sponsor's
+/// `refund_to` distinct from the payer and a `release_not_before` — plus a
+/// refund deadline and a protocol fee, so no slot is left at its default.
+#[test]
+fn created_snapshot_carries_every_escrow_data_field() {
+    use docforum_escrow::EscrowStatus;
+    use soroban_sdk::TryFromVal;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+    let (token_id, _token, asset) = setup_token(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let sponsor_refund_to = Address::generate(&env);
+    let fee_recipient = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let escrow_id = client.create_escrow_release_time(
+        &payer,
+        &payee,
+        &token_id,
+        &600,
+        &String::from_str(&env, "opaque-ref"),
+        &releaser,
+        &Some(5_000),
+        &false,
+        &Some(sponsor_refund_to.clone()),
+        &Some(2_000),
+        &Some(fee_recipient.clone()),
+        &Some(250),
+    );
+
+    let (topics, data) = only_event(&env, &contract_id);
+    assert_eq!(
+        topics,
+        soroban_sdk::vec![
+            &env,
+            symbol_short!("ESCROW").into_val(&env),
+            symbol_short!("created").into_val(&env),
+            escrow_id.into_val(&env),
+        ]
+    );
+    let snap = SnapshotV2::try_from_val(&env, &data).expect("schema-2 layout");
+    let stored = client.get_escrow(&escrow_id);
+
+    let (version, parties, auth, refund, release, payees, fee, attester) = snap;
+    assert_eq!(version, docforum_escrow::EVENT_SCHEMA_VERSION);
+    assert_eq!(version, 2);
+    let (s_payer, s_payee, s_token, s_amount, s_ref, s_status) = parties;
+    assert_eq!(s_payer, stored.payer);
+    assert_eq!(s_payee, stored.payee);
+    assert_eq!(s_token, stored.token);
+    assert_eq!(s_amount, stored.amount);
+    assert_eq!(s_ref, stored.condition_ref);
+    assert_eq!(stored.status, EscrowStatus::Funded);
+    assert_eq!(s_status, symbol_short!("Funded"));
+    assert_eq!(auth, (stored.releasers.clone(), stored.threshold));
+    assert_eq!(refund, (stored.refund_after, stored.refund_to.clone()));
+    assert_eq!(refund.1, sponsor_refund_to);
+    assert_eq!(
+        release,
+        (
+            stored.release_not_before,
+            stored.requires_acceptance,
+            stored.accepted_at,
+            stored.notify_payee,
+        )
+    );
+    assert_eq!(release.0, Some(2_000));
+    // The ordinary single full share is published empty and expands to
+    // `[(payee, 10_000)]`.
+    assert!(payees.is_empty());
+    assert_eq!(stored.payees.len(), 1);
+    let share = stored.payees.get_unchecked(0);
+    assert_eq!((share.payee, share.basis_points), (s_payee.clone(), 10_000));
+    assert_eq!(fee, (stored.fee_recipient.clone(), stored.fee_bps));
+    assert_eq!(fee, (Some(fee_recipient), Some(250)));
+    assert_eq!(attester, stored.attester);
+}
+
+/// A schema-1 decoder (the flat 13-value tuple led by the payer's address)
+/// must not mis-read a schema-2 payload: it has 8 values, not 12 or 13, and
+/// slot 0 is the `u32` version where schema 1 had the payer's address.
+#[test]
+fn schema_2_payload_is_distinguishable_from_schema_1() {
+    use soroban_sdk::TryFromVal;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let f = funded_escrow(&env, 300);
+    let (_, data) = only_event(&env, &f.contract_id);
+
+    let values = Vec::<Val>::try_from_val(&env, &data).unwrap();
+    assert_eq!(values.len(), 8);
+    assert_ne!(values.len(), 12);
+    assert_ne!(values.len(), 13);
+    let slot0 = values.get_unchecked(0);
+    assert!(Address::try_from_val(&env, &slot0).is_err());
+    assert_eq!(
+        u32::try_from_val(&env, &slot0).unwrap(),
+        docforum_escrow::EVENT_SCHEMA_VERSION
+    );
+}
+
+/// A split escrow publishes every share, in order, so the payout routing is
+/// recoverable from the event alone.
+#[test]
+fn split_snapshot_publishes_every_payee_share() {
+    use docforum_escrow::PayeeShare;
+    use soroban_sdk::TryFromVal;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, asset) = setup_token(&env);
+    let payer = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let shares = vec![
+        &env,
+        PayeeShare {
+            payee: first.clone(),
+            basis_points: 6_000,
+        },
+        PayeeShare {
+            payee: second.clone(),
+            basis_points: 4_000,
+        },
+    ];
+
+    client.create_split_escrow(
+        &payer,
+        &shares,
+        &token_id,
+        &100,
+        &String::from_str(&env, "split-ref"),
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+    );
+
+    let (_, data) = only_event(&env, &contract_id);
+    let snap = SnapshotV2::try_from_val(&env, &data).expect("schema-2 layout");
+    assert_eq!(snap.1 .1, first);
+    assert_eq!(
+        snap.5,
+        vec![&env, (first.clone(), 6_000u32), (second.clone(), 4_000u32)]
     );
 }
