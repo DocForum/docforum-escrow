@@ -1,31 +1,18 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import type { SorobanEvent } from "@subql/types-stellar";
 import { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
+import {
+  ESCROW_TOPIC_NAMESPACE,
+  PARTIAL_TOPICS,
+  SCHEDULE_TOPIC_NAMESPACE,
+  type PartialAction,
+} from "../topics";
 
 /** Lifecycle snapshots: topics are `("ESCROW", action, escrow_id)`. */
 const SNAPSHOT_ACTIONS = new Set(["created", "released", "refunded", "cancelled"]);
 
-/**
- * Events that change one field of an escrow without publishing a snapshot.
- * Their topics are `(action, escrow_id)` (issue #346).
- */
-type PartialAction = "pay_xfer" | "rotate" | "top_up" | "accepted" | "contrib" | "claimed";
-const PARTIAL_ACTIONS = new Set<string>([
-  "pay_xfer",
-  "rotate",
-  "top_up",
-  "accepted",
-  "contrib",
-  "claimed",
-]);
+const PARTIAL_ACTIONS = new Set<string>(PARTIAL_TOPICS);
 
-const ESCROW_TOPIC_NAMESPACE = "ESCROW";
-
-/**
- * Recurring schedule events: topics are `("schedule", action, schedule_id)`
- * (contracts/escrow/src/recurring.rs, issue #594).
- */
-const SCHEDULE_TOPIC_NAMESPACE = "schedule";
 type ScheduleAction = "created" | "funded" | "cancel";
 const SCHEDULE_ACTIONS = new Set<string>(["created", "funded", "cancel"]);
 
