@@ -1,36 +1,39 @@
 name: DocForum Escrow
-description: Create, release, refund, or inspect a DocForum escrow on Stellar testnet
+description: Create, release, refund, show, or inspect a DocForum escrow on Stellar testnet
 author: DocForum
 inputs:
   mode:
-    description: Operation to perform: create, release, refund, or status
+    description: 'Operation to perform: create, release, refund, show (read the full record), or status (lifecycle status only)'
     required: true
   contract-id:
     description: Deployed docforum-escrow contract id
     required: true
   signer-secret:
-    description: Stellar secret key from an encrypted repository or environment secret (not used by status)
+    description: Stellar secret key from an encrypted repository or environment secret (not used by show or status)
     required: false
   payee:
-    description: Destination address for create mode
+    description: Destination address for create mode (a G... or C... address, not the escrow contract itself)
     required: false
   token:
-    description: SEP-41 token contract address for create mode
+    description: SEP-41 token contract address (C...) for create mode
     required: false
   amount:
     description: Positive token amount in the token's smallest unit for create mode
     required: false
   condition-ref:
-    description: Opaque condition reference for create mode
+    description: Opaque condition reference for create mode, at most 64 bytes (UTF-8)
     required: false
   releaser:
-    description: Releaser address for create mode (defaults to the signer)
+    description: Releaser address (G... or C...) for create mode (defaults to the signer)
     required: false
   refund-after:
-    description: Optional future Unix timestamp after which anyone may refund
+    description: Optional Unix timestamp in seconds, in the future, after which anyone may refund (checked against the runner clock; the ledger time decides at submission)
     required: false
   escrow-id:
-    description: Escrow id for release, refund, or status mode
+    description: Escrow id for release, refund, show, or status mode
+    required: false
+  summary-condition-ref:
+    description: 'show mode: set to true to also list condition-ref in the job summary (off by default because it may hold an internal id)'
     required: false
   rpc-url:
     description: Soroban RPC URL; defaults to Stellar testnet
@@ -45,6 +48,8 @@ outputs:
     description: Submitted transaction hash, when the mode writes state
   status:
     description: Escrow lifecycle status
+  escrow:
+    description: show mode only - the full escrow record as JSON with bigints as strings, or null once the settled record was reclaimed (then only status is set)
   payer:
     description: Signer public address in create mode
 runs:

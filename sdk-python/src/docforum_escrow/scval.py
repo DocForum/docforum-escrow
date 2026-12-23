@@ -164,6 +164,13 @@ def decode_u64(value: xdr.SCVal) -> int:
     return scval.from_uint64(value)
 
 
+def decode_option_u64(value: xdr.SCVal) -> int | None:
+    """Decode a Soroban ``Option<u64>``: void is ``None``, otherwise a u64."""
+    if value.type == xdr.SCValType.SCV_VOID:
+        return None
+    return scval.from_uint64(value)
+
+
 def decode_i128(value: xdr.SCVal) -> int:
     return scval.from_int128(value)
 

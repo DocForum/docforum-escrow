@@ -42,6 +42,10 @@ export {
   type EscrowEventsState,
   type UseEscrowEventsOptions,
 } from "./useEscrowEvents.js";
+export {
+  useSettlementCheck,
+  type UseSettlementCheckOptions,
+} from "./useSettlementCheck.js";
 export { escrowKeys } from "./queryKeys.js";
 export {
   asError,
@@ -69,5 +73,6 @@ export type {
   PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
   TxResult,
 } from "./types.js";
