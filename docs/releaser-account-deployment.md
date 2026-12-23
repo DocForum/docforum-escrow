@@ -123,3 +123,14 @@ newest last, atomically:
 can recompute `configHash` from the record and compare it with the reviewed
 file. Local (dry-run) deployments are never recorded. Re-recording the same
 `accountId` on the same network is refused.
+
+## Management events
+
+Every successful `manage(action, signatures)` call publishes one `ManagementEvent`
+after the signer, threshold or policy storage updates and the management nonce
+has advanced. The event topic identifies the operation (`add_signer`,
+`remove_signer`, `set_threshold` or `set_policy`); its payload contains the
+corresponding `ManagementAction` and the **new** management nonce. Consumers
+can use the nonce to order changes and detect missed events. Failed management
+calls publish no event. Only public signer keys and policy values are included;
+submitted Ed25519 signatures are never emitted.
