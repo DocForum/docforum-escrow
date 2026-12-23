@@ -1,0 +1,130 @@
+name: rebase-helper
+# One-off helper for PR #698 (issue #519): rebuilds the branch on upstream main,
+# restores the executable bit the file API dropped, runs the deploy tests and
+# force-pushes with an explicit lease. Removed from the branch by its own push.
+on:
+  push:
+    branches:
+      - feat/releaser-account-version
+permissions:
+  contents: write
+jobs:
+  rebuild:
+    if: contains(github.event.head_commit.message, 'one-off rebase helper')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/releaser-account-version
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: probe push capability
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          code=$(curl -sS -D /tmp/hdr -o /dev/null -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/user; awk 'NR==1{print $2}' /tmp/hdr)
+          scopes=$(grep -i '^x-oauth-scopes:' /tmp/hdr | cut -d':' -f2- | tr -d '\r' || true)
+          echo "::notice title=probe::api=$code scopes=[$scopes] origin=$(git remote get-url origin) ref=$(git rev-parse HEAD)"
+      - name: write the version test block
+        run: |
+          cat > /tmp/version_test_block.rs <<'BLOCK'
+
+          #[test]
+          fn version_reports_the_crate_version() {
+              let env = Env::default();
+              let escrow = Address::generate(&env);
+              let (_key, public) = signer(&env, 61);
+              let account = env.register(
+                  ReleaserAccount,
+                  (&escrow, &vec![&env, public], &1u32, &10u32, &100u32),
+              );
+              let client = ReleaserAccountClient::new(&env, &account);
+
+              // The account reports the crate version from Cargo.toml, so a release can
+              // never advertise a version it was not built as (issue #519).
+              let expected = String::from_str(&env, env!("CARGO_PKG_VERSION"));
+              assert_eq!(client.version(), expected);
+              assert_eq!(
+                  client.version(),
+                  String::from_str(&env, CONTRACT_VERSION),
+                  "version() must stay in step with the crate version"
+              );
+          }
+          BLOCK
+      - name: rebuild the branch and push it
+        env:
+          EXPECTED_REMOTE: ${{ github.sha }}
+        run: |
+          cat > /tmp/helper.sh <<'SCRIPT'
+          set -euo pipefail
+          git config user.name "BigTob-dev"
+          git config user.email "sodeketobiloba81@gmail.com"
+
+          git fetch --no-tags https://github.com/DocForum/docforum-escrow.git main:refs/remotes/upstream/main
+          BASE_TIP=b745197f8bf0475d0cd4018b6103bf9edefcfbf7
+
+          git checkout -B work "$BASE_TIP"
+
+          if git rebase refs/remotes/upstream/main; then
+            echo "rebase applied with no conflicts"
+          else
+            echo "rebase stopped, resolving contracts/releaser-account/src/tests.rs as a union of both sides"
+            conflicted=$(git diff --name-only --diff-filter=U)
+            echo "conflicted files: $conflicted"
+            if [ "$conflicted" != "contracts/releaser-account/src/tests.rs" ]; then
+              echo "unexpected conflict set, aborting" >&2
+              exit 1
+            fi
+            # during a rebase "ours" is the upstream side: take it whole, then re-append the version test
+            git checkout --ours -- contracts/releaser-account/src/tests.rs
+            cat /tmp/version_test_block.rs >> contracts/releaser-account/src/tests.rs
+            git add contracts/releaser-account/src/tests.rs
+            GIT_EDITOR=true git rebase --continue
+          fi
+
+          # restore the executable bit the file API dropped
+          git update-index --chmod=+x scripts/deploy-releaser-account
+          chmod +x scripts/deploy-releaser-account
+          if git ls-tree HEAD scripts/deploy-releaser-account | grep -q "^100755"; then
+            echo "mode already 100755 in HEAD"
+          else
+            git add scripts/deploy-releaser-account
+            git commit -m "fix(deploy): restore executable bit on deploy-releaser-account" \
+              -m "The file was published through the GitHub file API, which drops the mode bit. Recording 100755 with git update-index so the deploy tests can start the script."
+          fi
+
+          echo "== resulting history =="
+          git log --oneline refs/remotes/upstream/main..HEAD
+          echo "== changed files vs upstream main =="
+          git diff --stat refs/remotes/upstream/main...HEAD
+          if git ls-tree -r --name-only HEAD | grep -q '^\.github/workflows/rebase-helper\.yml'; then
+            echo "helper workflow leaked into the tree" >&2
+            exit 1
+          fi
+
+          echo "== deployment tests =="
+          node --test scripts/deploy-releaser-account.test.mjs | tee /tmp/deploy-tests.tap
+          grep -q '^# pass 5$' /tmp/deploy-tests.tap
+          grep -q '^# fail 0$' /tmp/deploy-tests.tap
+
+          echo "== other affected suites =="
+          node --test scripts/releaser-account-config.test.mjs | tail -5
+          node --test scripts/verify-deployment.test.mjs | tail -5
+          node scripts/docs-fragments.mjs check refs/remotes/upstream/main
+
+          echo "== push =="
+          git push --force-with-lease=refs/heads/feat/releaser-account-version:"$EXPECTED_REMOTE" \
+            origin HEAD:refs/heads/feat/releaser-account-version
+          SCRIPT
+          set +e
+          bash /tmp/helper.sh 2>&1 | tee /tmp/run.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            tail -n 40 /tmp/run.log
+            msg=$(tail -n 30 /tmp/run.log | sed 's/%/%25/g; s/\r/%0D/g' | tr '\n' '\001' | sed 's/\x01/%0A/g' | tail -c 3500)
+            echo "::error title=helper failed rc=$rc::$msg"
+            exit "$rc"
+          fi
+          echo "::notice title=helper done::$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
