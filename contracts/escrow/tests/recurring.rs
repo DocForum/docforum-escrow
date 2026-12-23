@@ -9,6 +9,9 @@ use soroban_sdk::{
     Address, Env, IntoVal, String, Vec,
 };
 
+#[path = "common/auth.rs"]
+mod auth;
+
 const AMOUNT: i128 = 100;
 const PERIOD: u64 = 1_000;
 const TOTAL_PERIODS: u32 = 3;
@@ -652,4 +655,157 @@ fn fund_next_uses_the_payers_signature_tree() {
     }]);
 
     assert_eq!(client.fund_next(&schedule_id), 0);
+}
+
+// --- exact authorization trees (issue #523) -------------------------------
+
+#[test]
+fn create_schedule_records_only_the_payers_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture minting only
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition = String::from_str(&env, "subscription-1");
+
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_schedule",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            AMOUNT,
+            condition.clone(),
+            releaser.clone(),
+            None::<u64>,
+            PERIOD,
+            TOTAL_PERIODS,
+            FIRST_DUE,
+        )
+            .into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+
+    let schedule_id = client.create_schedule(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &condition,
+        &releaser,
+        &None,
+        &PERIOD,
+        &TOTAL_PERIODS,
+        &FIRST_DUE,
+    );
+
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(schedule_id, 0);
+    // Creation moves nothing: no nested token call, no balance change.
+    assert_eq!(token.balance(&payer), 1_000);
+    assert_eq!(token.balance(&contract_id), 0);
+}
+
+#[test]
+fn fund_next_records_no_authorization_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // approve and schedule setup only
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    asset.approve(
+        &payer,
+        &contract_id,
+        &(AMOUNT * TOTAL_PERIODS as i128),
+        &(env.ledger().get().sequence_number + 100_000),
+    );
+    let schedule_id = create_schedule(&client, &env, &payer, &payee, &token_id, &releaser);
+    env.ledger().set_timestamp(FIRST_DUE);
+
+    // The keeper signs nothing and the payer signs nothing here: the
+    // allowance is the authorization, so no auth tree is recorded.
+    env.mock_auths(&[]);
+    let escrow_id = client.fund_next(&schedule_id);
+
+    assert!(env.auths().is_empty());
+    let escrow = client.get_escrow(&escrow_id);
+    assert_eq!(escrow.amount, AMOUNT);
+    assert_eq!(token.balance(&payer), 1_000 - AMOUNT);
+    assert_eq!(token.balance(&contract_id), AMOUNT);
+    assert_eq!(client.get_schedule(&schedule_id).periods_funded, 1);
+}
+
+#[test]
+fn cancel_schedule_records_only_the_payers_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let (token_id, _token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let schedule_id = create_schedule(&client, &env, &payer, &payee, &token_id, &releaser);
+
+    let cancel = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "cancel_schedule",
+        args: (schedule_id, payer.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &cancel,
+    }]);
+
+    client.cancel_schedule(&schedule_id, &payer);
+
+    auth::assert_auth_tree(&env, &payer, &cancel);
+    assert!(client.get_schedule(&schedule_id).cancelled);
+}
+
+#[test]
+fn cancel_schedule_rejects_a_wrong_signer_with_the_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let (token_id, _token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let schedule_id = create_schedule(&client, &env, &payer, &payee, &token_id, &releaser);
+    let stranger = Address::generate(&env);
+
+    let cancel = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "cancel_schedule",
+        args: (schedule_id, payer.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &cancel,
+    }]);
+
+    assert!(matches!(
+        client.try_cancel_schedule(&schedule_id, &payer),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    ));
+    assert!(!client.get_schedule(&schedule_id).cancelled);
 }
