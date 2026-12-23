@@ -186,6 +186,7 @@ impl EscrowContract {
             fee_recipient: None,
             fee_bps: None,
             attester: None,
+            spender: None,
         };
         Self::write_escrow(&env, id, &data);
         env.storage()
