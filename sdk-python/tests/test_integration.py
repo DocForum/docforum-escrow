@@ -122,6 +122,27 @@ def test_create_status_get_release(client: EscrowClient, payer: Keypair, payee: 
         client.refund(escrow_id)
 
 
+def test_unique_create_retry_recovers_original_escrow_id(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    condition_ref = f"unique-retry-{int(time.time())}"
+    params = {
+        "payee": payee.public_key,
+        "token": os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        "amount": AMOUNT,
+        "condition_ref": condition_ref,
+        "unique_ref": True,
+    }
+    first = client.create_escrow(**params)
+    assert client.get_unique_escrow(payer.public_key, condition_ref) == first.escrow_id
+
+    # Simulate a service retry after an ambiguous response: the contract
+    # rejects the duplicate deposit, and the read-only index recovers its id.
+    with pytest.raises(escrow.DuplicateConditionRefError):
+        client.create_escrow(**params)
+    assert client.get_unique_escrow(payer.public_key, condition_ref) == first.escrow_id
+
+
 def test_create_refund(client: EscrowClient, payee: Keypair) -> None:
     escrow_id = create(client, payee)
     client.refund(escrow_id)
