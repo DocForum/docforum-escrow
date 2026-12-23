@@ -48,6 +48,24 @@ impl EscrowContract {
             .ok_or(Error::NotFound)
     }
 
+    /// Returns the terminal `EscrowStatus` for each requested id.
+    /// Unknown ids return `None`; created ids return their status even if
+    /// settled (the full record may have been reclaimed). Results are in
+    /// the same order as the input, and duplicate ids are answered twice.
+    /// Calls exceeding the cap return `BatchTooLarge` before any persistent
+    /// read.
+    pub fn get_statuses(env: Env, ids: Vec<u64>) -> Result<Vec<Option<EscrowStatus>>, Error> {
+        Self::extend_instance_ttl(&env);
+        if ids.len() > MAX_GET_STATUSES {
+            return Err(Error::BatchTooLarge);
+        }
+        let mut statuses = Vec::new(&env);
+        for id in ids.iter() {
+            statuses.push_back(env.storage().persistent().get(&DataKey::Status(id)));
+        }
+        Ok(statuses)
+    }
+
     /// Read-only accessor for everything stored about `escrow_id` — payer,
     /// payee, token, amount, `condition_ref`, status, the releaser set with
     /// its threshold, `refund_after`, `refund_to` and the optional fee

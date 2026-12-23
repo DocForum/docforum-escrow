@@ -1030,6 +1030,17 @@ export interface Client {
   get_escrows: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<Array<Option<EscrowData>>>>>
 
   /**
+   * Construct and simulate a get_statuses transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Returns the terminal `EscrowStatus` for each requested id.
+   * Unknown ids return `None`; created ids return their status even if
+   * settled (the full record may have been reclaimed). Results are in
+   * the same order as the input, and duplicate ids are answered twice.
+   * Calls exceeding the cap return `BatchTooLarge` before any persistent
+   * read.
+   */
+  get_statuses: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<Array<Option<EscrowStatus>>>>>
+
+  /**
    * Construct and simulate a next_escrow_id transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Returns the next id that a creation entry point will assign. It is a
    * read-only view of the instance counter; an undeployed or untouched
@@ -1200,6 +1211,7 @@ export class Client extends ContractClient {
         "AAAAAAAAAqBSZWFkLW9ubHkgYWNjZXNzb3IgZm9yIGV2ZXJ5dGhpbmcgc3RvcmVkIGFib3V0IGBlc2Nyb3dfaWRgIOKAlCBwYXllciwKcGF5ZWUsIHRva2VuLCBhbW91bnQsIGBjb25kaXRpb25fcmVmYCwgc3RhdHVzLCB0aGUgcmVsZWFzZXIgc2V0IHdpdGgKaXRzIHRocmVzaG9sZCwgYHJlZnVuZF9hZnRlcmAsIGByZWZ1bmRfdG9gIGFuZCB0aGUgb3B0aW9uYWwgZmVlCihgZmVlX3JlY2lwaWVudGAvYGZlZV9icHNgLCBleGFjdGx5IGFzIGRlY2xhcmVkIGF0IGNyZWF0aW9uKS4gRXhpc3RzCnNvIHBheWVlcyBhbmQgaW50ZWdyYXRvcnMgY2FuIGNoZWNrIHdobyBjYW4gc2V0dGxlLCB3aGVuLCB3aGVyZSBhCnJlZnVuZCBnb2VzIGFuZCB0aGUgZXhhY3QgZmVlIGJlZm9yZSByZWx5aW5nIG9uIGEgYEZ1bmRlZGAgZXNjcm93Cihkb2NzL2Fkci8wMDA0LCB0aHJlYXQgbW9kZWwgVDg7IGRvY3MvYWRyLzAwMTApLiBFcnJvcnMgb24gYW4KdW5rbm93biBpZC4gT25seSBgRnVuZGVkYCBlc2Nyb3dzIGhhdmUgYSBmdWxsIHJlY29yZDogb25jZSBzZXR0bGVkIGl0CmlzIHJlY2xhaW1lZCAoZG9jcy9hZHIvMDAxMykgYW5kIHRoaXMgcmV0dXJucyBgTm90Rm91bmRgIOKAlCB1c2UKYGdldF9zdGF0dXNgIGZvciBhIHNldHRsZWQgaWQgYW5kIHRoZSBzZXR0bGVtZW50IGV2ZW50IGZvciBpdHMgaGlzdG9yeS4AAAAKZ2V0X2VzY3JvdwAAAAAAAQAAAAAAAAAJZXNjcm93X2lkAAAAAAAABgAAAAEAAAPpAAAH0AAAAApFc2Nyb3dEYXRhAAAAAAAD",
         "AAAAAAAAAO9SZWFkLW9ubHkgc3RhdHVzIHF1ZXJ5LiBSZWFkcyB0aGUgbGlnaHR3ZWlnaHQgYFN0YXR1c2AgZW50cnksIHdoaWNoCm91dGxpdmVzIHRoZSBmdWxsIHJlY29yZDogYSBzZXR0bGVkIGVzY3JvdyBrZWVwcyBhbnN3ZXJpbmcgYWZ0ZXIgaXRzCnJlY29yZCBpcyByZWNsYWltZWQgKGRvY3MvYWRyLzAwMTMpLCBzbyBgTm90Rm91bmRgIG1lYW5zIGV4YWN0bHkgb25lCnRoaW5nOiB0aGlzIGlkIHdhcyBuZXZlciBjcmVhdGVkLgAAAAAKZ2V0X3N0YXR1cwAAAAAAAQAAAAAAAAAJZXNjcm93X2lkAAAAAAAABgAAAAEAAAPpAAAH0AAAAAxFc2Nyb3dTdGF0dXMAAAAD",
         "AAAAAAAAAQhSZWFkcyB1cCB0byBgTUFYX0dFVF9FU0NST1dTYCBmdW5kZWQgZXNjcm93IHJlY29yZHMgaW4gb25lIGNhbGwuClVua25vd24gaWRzIGFuZCBzZXR0bGVkIGlkcyB3aG9zZSBmdWxsIHJlY29yZHMgd2VyZSByZWNsYWltZWQgcmV0dXJuCmBOb25lYDsgdXNlIGBnZXRfc3RhdHVzYCBmb3IgYSBzZXR0bGVkIGlkJ3MgdGVybWluYWwgc3RhdHVzLiBUaGUKb3Zlci1jYXAgY2FzZSByZXR1cm5zIGBCYXRjaFRvb0xhcmdlYCBiZWZvcmUgYW55IHBlcnNpc3RlbnQgcmVhZC4AAAALZ2V0X2VzY3Jvd3MAAAAAAQAAAAAAAAADaWRzAAAAA+oAAAAGAAAAAQAAA+kAAAPqAAAD6AAAB9AAAAAKRXNjcm93RGF0YQAAAAAAAw==",
+        "AAAAAAAAAU1SZXR1cm5zIHRoZSB0ZXJtaW5hbCBgRXNjcm93U3RhdHVzYCBmb3IgZWFjaCByZXF1ZXN0ZWQgaWQuClVua25vd24gaWRzIHJldHVybiBgTm9uZWA7IGNyZWF0ZWQgaWRzIHJldHVybiB0aGVpciBzdGF0dXMgZXZlbiBpZgpzZXR0bGVkICh0aGUgZnVsbCByZWNvcmQgbWF5IGhhdmUgYmVlbiByZWNsYWltZWQpLiBSZXN1bHRzIGFyZSBpbgp0aGUgc2FtZSBvcmRlciBhcyB0aGUgaW5wdXQsIGFuZCBkdXBsaWNhdGUgaWRzIGFyZSBhbnN3ZXJlZCB0d2ljZS4KQ2FsbHMgZXhjZWVkaW5nIHRoZSBjYXAgcmV0dXJuIGBCYXRjaFRvb0xhcmdlYCBiZWZvcmUgYW55IHBlcnNpc3RlbnQKcmVhZC4AAAAAAAAMZ2V0X3N0YXR1c2VzAAAAAQAAAAAAAAADaWRzAAAAA+oAAAAGAAAAAQAAA+kAAAPqAAAD6AAAB9AAAAAMRXNjcm93U3RhdHVzAAAAAw==",
         "AAAAAAAAAJ5SZXR1cm5zIHRoZSBuZXh0IGlkIHRoYXQgYSBjcmVhdGlvbiBlbnRyeSBwb2ludCB3aWxsIGFzc2lnbi4gSXQgaXMgYQpyZWFkLW9ubHkgdmlldyBvZiB0aGUgaW5zdGFuY2UgY291bnRlcjsgYW4gdW5kZXBsb3llZCBvciB1bnRvdWNoZWQKY29udHJhY3QgcmVwb3J0cyB6ZXJvLgAAAAAADm5leHRfZXNjcm93X2lkAAAAAAAAAAAAAQAAAAY=",
         "AAAAAAAAALpSZXR1cm5zIHRoZSBlc2Nyb3cgaWQgaW5kZXhlZCBmb3IgYSB1bmlxdWVuZXNzLWVuYWJsZWQgYChwYXllciwKY29uZGl0aW9uX3JlZilgIHBhaXIsIGlmIG9uZSBleGlzdHMuIFRoZSBpbmRleCBpcyByZXRhaW5lZCB0aHJvdWdoCnNldHRsZW1lbnQgYW5kIGV4cGlyZXMgd2l0aCBpdHMgcGVyc2lzdGVudCBzdG9yYWdlIFRUTC4AAAAAABFnZXRfdW5pcXVlX2VzY3JvdwAAAAAAAAIAAAAAAAAABXBheWVyAAAAAAAAEwAAAAAAAAANY29uZGl0aW9uX3JlZgAAAAAAABAAAAABAAAD6AAAAAY=",
         "AAAAAAAAAHhUcmFuc2ZlcnMgdmVzdGVkIHRva2VucyB0byB0aGUgcGF5ZWUgYW5kIHJlZHVjZXMgdGhlIHJlbWFpbmluZwplc2Nyb3cgYW1vdW50IGFuZCBwZXItdG9rZW4gbGlhYmlsaXR5IGJ5IHRoZSBzYW1lIGFtb3VudC4AAAAId2l0aGRyYXcAAAACAAAAAAAAAAllc2Nyb3dfaWQAAAAAAAAGAAAAAAAAAAVwYXllZQAAAAAAABMAAAABAAAD6QAAAAsAAAAD",
@@ -1253,6 +1265,7 @@ export class Client extends ContractClient {
         get_escrow: this.txFromJSON<Result<EscrowData>>,
         get_status: this.txFromJSON<Result<EscrowStatus>>,
         get_escrows: this.txFromJSON<Result<Array<Option<EscrowData>>>>,
+        get_statuses: this.txFromJSON<Result<Array<Option<EscrowStatus>>>>,
         next_escrow_id: this.txFromJSON<u64>,
         get_unique_escrow: this.txFromJSON<Option<u64>>,
         withdraw: this.txFromJSON<Result<i128>>,
