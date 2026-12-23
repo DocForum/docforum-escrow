@@ -206,6 +206,7 @@ fn setup_with_fee(env: &Env) -> (Fixture<'_>, Address) {
     );
     (
         Fixture {
+            contract_id,
             client,
             token,
             payer,
