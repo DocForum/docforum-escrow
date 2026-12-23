@@ -20,7 +20,7 @@ import { Keypair } from "../dist/esm/index.js";
  * when you redeploy.
  */
 export const CONTRACT_ID =
-  process.env.ESCROW_CONTRACT_ID ?? "CAFI5QOTNLK5OIHEHGGQ7B22RN5IUOFGKKEID2OQCZSCJAQS4FLSS2DR";
+  process.env.ESCROW_CONTRACT_ID ?? "CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z";
 
 /** A token in the contract's allowlist. Defaults to the testnet native XLM SAC. */
 export const TOKEN =

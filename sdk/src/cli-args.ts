@@ -1,3 +1,5 @@
+export type OutputFormat = "text" | "json" | "prometheus";
+
 export interface Options {
   command?: string;
   values: Record<string, string>;
@@ -8,8 +10,22 @@ const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet",
 const VALUE_OPTIONS = new Set([
   "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
   "payee", "token", "tokens", "amount", "condition-ref", "releaser", "refund-after",
-  "escrow-id", "from-ledger", "start-ledger", "limit",
+  "escrow-id", "from-ledger", "start-ledger", "limit", "format",
 ]);
+
+/** Resolve `--format text|json|prometheus`, treating `--json` as an alias for `--format json`. */
+export function parseOutputFormat(options: Options): OutputFormat {
+  const raw = options.values.format;
+  const hasJsonFlag = options.flags.has("json");
+  if (raw === undefined) return hasJsonFlag ? "json" : "text";
+  if (raw !== "text" && raw !== "json" && raw !== "prometheus") {
+    throw new Error(`Invalid --format value ${JSON.stringify(raw)}; expected "text", "json", or "prometheus"`);
+  }
+  if (hasJsonFlag && raw !== "json") {
+    throw new Error(`Cannot combine --json with --format ${raw}`);
+  }
+  return raw;
+}
 
 /** Parse long options. Secrets are never accepted as option values. */
 export function parseArgs(args: string[]): Options {

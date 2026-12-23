@@ -67,7 +67,18 @@ const CLASSIFIERS: Array<[FailureClass, RegExp]> = [
 ];
 
 export function classifyFailure(error: unknown): FailureClass {
-  const message = error instanceof Error ? error.message : String(error);
+  let message: string;
+  if (error instanceof Error) {
+    message = error.message;
+  } else if (typeof error === "object" && error !== null) {
+    try {
+      message = JSON.stringify(error) ?? String(error);
+    } catch {
+      message = String(error);
+    }
+  } else {
+    message = String(error);
+  }
   for (const [name, pattern] of CLASSIFIERS) {
     if (pattern.test(message)) return name;
   }
