@@ -156,6 +156,37 @@ export async function run(deps: CliDeps = {}): Promise<void> {
     }
     case "status": result = (await contract.get_status({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap().tag; break;
     case "show": result = (await contract.get_escrow({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap(); break;
+    case "accept": {
+      const payee = localSigner!;
+      const args = { escrow_id: BigInt(required(options, "escrow-id")), payee: payee.publicKey() };
+      const tx = await contract.accept(args);
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
+      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
+    case "cancel": {
+      const payer = localSigner!;
+      const args = { escrow_id: BigInt(required(options, "escrow-id")), payer: payer.publicKey() };
+      const tx = await contract.cancel(args);
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
+      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
+    case "top-up": {
+      const payer = localSigner!;
+      const args = {
+        escrow_id: BigInt(required(options, "escrow-id")),
+        payer: payer.publicKey(),
+        amount: BigInt(required(options, "amount")),
+      };
+      const tx = await contract.top_up(args);
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId: args.escrow_id, amount: args.amount };
+      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, amount: args.amount, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
     case "release":
     case "refund": {
       const caller = localSigner!;
