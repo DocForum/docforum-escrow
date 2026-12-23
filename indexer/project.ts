@@ -6,6 +6,11 @@ import {
 // Extensionless: project.ts is loaded through ts-node (CommonJS), not compiled
 // with src/, so a `.js` specifier would not resolve at project load time.
 import { resolveNetworkConfig } from "./src/network";
+import {
+  ESCROW_TOPIC_NAMESPACE,
+  PARTIAL_TOPICS,
+  SCHEDULE_TOPIC_NAMESPACE,
+} from "./src/topics";
 
 const contractId = process.env.DOCFORUM_ESCROW_CONTRACT_ID;
 const startBlock = Number(process.env.DOCFORUM_START_LEDGER);
@@ -19,23 +24,6 @@ const network = resolveNetworkConfig();
 // runner must not float to whatever upstream released last.
 const NODE_STELLAR_VERSION = "6.2.1";
 const QUERY_VERSION = "2.25.0";
-
-// Lifecycle snapshots publish `(ESCROW, action, escrow_id)` and carry the whole
-// escrow record. The other topics are narrower events emitted by calls that
-// change one field without republishing a snapshot (issue #346):
-//   pay_xfer  -> (escrow_id) (old_payee, new_payee)
-//   rotate    -> (escrow_id) (old_releaser, new_releaser)
-//   top_up    -> (escrow_id) (amount, updated_amount)
-//   accepted  -> (escrow_id) (payee, accepted_at)
-//   contrib   -> (escrow_id) (payer, amount, funded)
-//   claimed   -> (escrow_id) (contributor, refund_amount)
-const PARTIAL_TOPICS = ["pay_xfer", "rotate", "top_up", "accepted", "contrib", "claimed"] as const;
-
-// Recurring schedules (issue #594) publish `(schedule, action, schedule_id)`:
-//   created -> (payer, payee, token, amount, period_seconds, total_periods, first_due)
-//   funded  -> (escrow_id, periods_funded, next_due)
-//   cancel  -> (payer, periods_funded)
-const SCHEDULE_TOPIC = "schedule";
 
 const project: StellarProject = {
   specVersion: "1.0.0",
@@ -64,7 +52,7 @@ const project: StellarProject = {
             kind: StellarHandlerKind.Event,
             filter: {
               contractId,
-              topics: ["ESCROW"],
+              topics: [ESCROW_TOPIC_NAMESPACE],
             },
           },
           ...PARTIAL_TOPICS.map((topic) => ({
@@ -80,7 +68,7 @@ const project: StellarProject = {
             kind: StellarHandlerKind.Event,
             filter: {
               contractId,
-              topics: [SCHEDULE_TOPIC],
+              topics: [SCHEDULE_TOPIC_NAMESPACE],
             },
           },
         ],
