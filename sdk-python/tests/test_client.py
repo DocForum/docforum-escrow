@@ -132,6 +132,117 @@ def test_create_escrow_sends_the_spec_arguments_and_returns_the_id(keypair: Keyp
     assert len(sent.signatures) == 1
 
 
+def test_create_escrow_unique_ref_routes_to_uniqueness_entry_point(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(43))
+    client(server, keypair).create_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=10,
+        condition_ref="retry-42",
+        unique_ref=True,
+    )
+    function, args = invoked(server)
+    assert function == "create_escrow_with_uniqueness"
+    assert_matches_spec(function, args)
+    assert scval.from_bool(args[-1]) is True
+
+
+def test_create_escrow_release_not_before_routes_to_time_locked_entry_point(
+    keypair: Keypair,
+) -> None:
+    server = FakeServer(return_value=scval.to_uint64(44))
+    deadline = 1_900_000_000
+    client(server, keypair).create_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=10,
+        condition_ref="scheduled-42",
+        release_not_before=deadline,
+    )
+    function, args = invoked(server)
+    assert function == "create_escrow_release_time"
+    assert_matches_spec(function, args)
+    assert scval.from_uint64(args[9]) == deadline
+
+
+def test_create_escrow_keeps_default_entry_point_and_argument_list(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(45))
+    client(server, keypair).create_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=10,
+        condition_ref="legacy-default",
+    )
+    function, args = invoked(server)
+    assert function == "create_escrow"
+    assert_matches_spec(function, args)
+    assert len(args) == len(spec_args("create_escrow"))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"unique_ref": True, "release_not_before": 1_900_000_000},
+        {"unique_ref": "yes"},
+        {"release_not_before": True},
+        {"release_not_before": -1},
+        {"release_not_before": 1_900_000_002, "refund_after": 1_900_000_001},
+    ],
+)
+def test_create_escrow_rejects_unsupported_options_before_request(
+    keypair: Keypair, overrides: dict[str, Any]
+) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(server, keypair).create_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=10,
+            condition_ref="invalid-options",
+            **overrides,
+        )
+    assert server.calls == []
+
+
+def test_get_unique_escrow_decodes_id_and_uses_supplied_pair(keypair: Keypair) -> None:
+    server = FakeServer(read_result=scval.to_uint64(42))
+    reader = client(server)
+    assert reader.get_unique_escrow(keypair.public_key, "retry-42") == 42
+    tx = next(tx for kind, tx in server.calls if kind == "simulate")
+    invoke = tx.transaction.operations[0].host_function.invoke_contract
+    assert invoke.function_name.sc_symbol.decode() == "get_unique_escrow"
+    assert Address.from_xdr_sc_address(invoke.args[0].address).address == keypair.public_key
+    assert scval.to_native(invoke.args[1]) == "retry-42"
+
+
+def test_get_unique_escrow_returns_none_when_not_indexed(keypair: Keypair) -> None:
+    server = FakeServer(read_result=scval.to_void())
+    assert client(server).get_unique_escrow(keypair.public_key, "not-created") is None
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (22, escrow.InvalidReleaseNotBeforeError),
+        (60, escrow.DuplicateConditionRefError),
+    ],
+)
+def test_new_creation_contract_errors_are_typed(
+    keypair: Keypair, code: int, expected: type[Exception]
+) -> None:
+    server = FakeServer(prepare_error=f"HostError: Error(Contract, #{code})")
+    options = {"unique_ref": True} if code == 60 else {"release_not_before": 1_900_000_000}
+    with pytest.raises(expected) as info:
+        client(server, keypair).create_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=10,
+            condition_ref="typed-contract-error",
+            **options,
+        )
+    assert info.value.code == code
+
+
 def test_create_escrow_optional_arguments_are_void(keypair: Keypair) -> None:
     server = FakeServer(return_value=scval.to_uint64(1))
     client(server, keypair).create_escrow(

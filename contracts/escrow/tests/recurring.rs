@@ -2,7 +2,9 @@
 // (issue #115, ADR 0015). Per AGENTS.md hard rule 2: contract logic
 // changes need tests here before merge.
 
-use docforum_escrow::{EscrowContract, EscrowContractClient, EscrowStatus};
+use docforum_escrow::{
+    DataKey, EscrowContract, EscrowContractClient, EscrowStatus, ESCROW_EXTEND_TO,
+};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
@@ -652,4 +654,113 @@ fn fund_next_uses_the_payers_signature_tree() {
     }]);
 
     assert_eq!(client.fund_next(&schedule_id), 0);
+}
+
+#[test]
+fn schedule_archival_fails_then_restores_and_funds_next_period() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    asset.approve(
+        &payer,
+        &contract_id,
+        &(AMOUNT * 2),
+        &(env.ledger().get().sequence_number + 5_000_000),
+    );
+
+    // The period is longer than the schedule TTL window, so the entry archives
+    // between periods unless a caller restores it.
+    let long_period = (ESCROW_EXTEND_TO as u64 + 100) * 5;
+    let schedule_id = client.create_schedule(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &String::from_str(&env, "monthly-subscription"),
+        &releaser,
+        &None,
+        &long_period,
+        &2,
+        &FIRST_DUE,
+    );
+    env.ledger().set_timestamp(FIRST_DUE);
+    let first_escrow = client.fund_next(&schedule_id);
+    assert_eq!(first_escrow, 0);
+
+    // Snapshot the live record, then push the ledger past its live-until.
+    let saved = client.get_schedule(&schedule_id);
+    let seq = env.ledger().sequence();
+    env.ledger()
+        .set_sequence_number(seq + ESCROW_EXTEND_TO + 100);
+    env.ledger().set_timestamp(FIRST_DUE + long_period);
+
+    // Under Soroban protocol 23+, the test host auto-restores an archived
+    // persistent entry when it is read. Remove the entry to model the state
+    // before restoration: reads and funding fail as missing/archived entries do.
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .remove(&DataKey::RecurringSchedule(schedule_id));
+    });
+    assert_eq!(
+        client.try_get_schedule(&schedule_id),
+        Err(Ok(docforum_escrow::Error::NotFound))
+    );
+    assert_eq!(
+        client.try_fund_next(&schedule_id),
+        Err(Ok(docforum_escrow::Error::NotFound))
+    );
+
+    // Restore the archived record the same way the host restores a persistent
+    // entry from its archive: write it back with a fresh TTL.
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::RecurringSchedule(schedule_id), &saved);
+        env.storage().persistent().extend_ttl(
+            &DataKey::RecurringSchedule(schedule_id),
+            ESCROW_EXTEND_TO / 2,
+            ESCROW_EXTEND_TO,
+        );
+    });
+
+    let restored = client.get_schedule(&schedule_id);
+    assert_eq!(restored.periods_funded, 1);
+    assert_eq!(restored.next_due, FIRST_DUE + long_period);
+
+    let second_escrow = client.fund_next(&schedule_id);
+    assert_eq!(second_escrow, 1);
+    let funded = client.get_schedule(&schedule_id);
+    assert_eq!(funded.periods_funded, 2);
+    assert_eq!(funded.next_due, FIRST_DUE + 2 * long_period);
+
+    let period = client.get_escrow(&second_escrow);
+    assert_eq!(period.payer, payer);
+    assert_eq!(period.payee, payee);
+    assert_eq!(period.token, token_id);
+    assert_eq!(period.amount, AMOUNT);
+    assert_eq!(period.status, EscrowStatus::Funded);
+    assert_eq!(token.balance(&contract_id), AMOUNT * 2);
+
+    // NextScheduleId must never be reused after the archive/restore cycle.
+    let next_schedule_id = client.create_schedule(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &String::from_str(&env, "next-subscription"),
+        &releaser,
+        &None,
+        &PERIOD,
+        &TOTAL_PERIODS,
+        &(FIRST_DUE + 2 * long_period),
+    );
+    assert_eq!(next_schedule_id, 1);
+    assert_eq!(client.get_schedule(&next_schedule_id).payer, payer);
 }

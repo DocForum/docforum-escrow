@@ -3,6 +3,7 @@ import {
   useEscrow,
   useEscrowActions,
   useEscrowTimeline,
+  useSettlementCheck,
   type Escrow,
   type EscrowSigner,
 } from "@docforum/escrow-react";
@@ -229,6 +230,10 @@ export function App() {
   });
   const timeline = useEscrowTimeline(escrow);
   const actions = useEscrowActions(signer);
+  const releaseCheck = useSettlementCheck(escrowId, { action: "release", caller: viewer, enabled: configured });
+  const refundCheck = useSettlementCheck(escrowId, { action: "refund", caller: viewer, enabled: configured });
+  const releaseCheckResult = releaseCheck.data;
+  const refundCheckResult = refundCheck.data;
 
   // Both actions exist only while the escrow is Funded, configured for
   // acceptance, and not yet accepted — exactly the window the contract allows.
@@ -240,7 +245,6 @@ export function App() {
   const isPayee = viewer !== undefined && viewer === escrow?.payee;
   const isPayer = viewer !== undefined && viewer === escrow?.payer;
   const acceptanceSatisfied = escrow !== undefined && (!escrow.requiresAcceptance || escrow.acceptedAt !== undefined);
-  const canSettle = Boolean(signer) && escrow?.status === "Funded" && acceptanceSatisfied;
 
   async function onConnect() {
     try {
@@ -471,10 +475,10 @@ export function App() {
                 {t("cancelUnavailable")}
               </p>
             )}
-            <button disabled={!canSettle} onClick={() => void act("release")}>
+            <button disabled={!releaseCheckResult?.ok} onClick={() => void act("release")}>
               {t("release")}
             </button>{" "}
-            <button disabled={!signer || escrow.status !== "Funded"} onClick={() => void act("refund")}>
+            <button disabled={!refundCheckResult?.ok} onClick={() => void act("refund")}>
               {t("refund")}
             </button>{" "}
             {acceptancePending && (
@@ -495,6 +499,24 @@ export function App() {
             )}
             {!acceptanceSatisfied && (
               <p style={muted}>{t("releaseWaitsAcceptance")}</p>
+            )}
+            {releaseCheckResult?.reason && (
+              <p style={muted}>
+                {t("settlementBlocked", {
+                  action: t("release"),
+                  code: releaseCheckResult.reason,
+                  explanation: explainError(t, releaseCheckResult.reason),
+                })}
+              </p>
+            )}
+            {refundCheckResult?.reason && (
+              <p style={muted}>
+                {t("settlementBlocked", {
+                  action: t("refund"),
+                  code: refundCheckResult.reason,
+                  explanation: explainError(t, refundCheckResult.reason),
+                })}
+              </p>
             )}
             {actions.isPending && <p>{t("waitingWallet")}</p>}
             {lastAction && <p>{lastAction(t)}</p>}

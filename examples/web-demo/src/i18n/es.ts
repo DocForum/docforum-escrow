@@ -55,6 +55,7 @@ export const es: Messages = {
   acceptOnlyPayee: "Aceptar solo está habilitado para el beneficiario del depósito.",
   cancelOnlyPayer: "Cancelar solo está habilitado para el pagador del depósito.",
   releaseWaitsAcceptance: "Liberar sigue deshabilitado hasta que el beneficiario acepte.",
+  settlementBlocked: "{action} está deshabilitado: {code} — {explanation}",
   waitingWallet: "Esperando a la billetera…",
 
   sent: "Enviado — {txHash}",
