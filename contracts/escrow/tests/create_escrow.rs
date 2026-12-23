@@ -467,33 +467,76 @@ fn notified_creation_pins_payer_and_payee_authorization_trees() {
     let payee = Address::generate(&env);
     let releaser = Address::generate(&env);
     asset.mint(&payer, &1_000);
-    let contract_id = env.register(EscrowContract, (Vec::<Address>::new(&env), Address::generate(&env)));
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
     let client = EscrowContractClient::new(&env, &contract_id);
     let condition_ref = String::from_str(&env, "notify-payee-exact-auth");
     let transfer = MockAuthInvoke {
-        contract: &token_id, fn_name: "transfer",
+        contract: &token_id,
+        fn_name: "transfer",
         args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
         sub_invokes: &[],
     };
     let payer_tree = MockAuthInvoke {
-        contract: &contract_id, fn_name: "create_escrow",
-        args: (payer.clone(), payee.clone(), token_id.clone(), 300i128,
-            condition_ref.clone(), releaser.clone(), None::<u64>, true,
-            None::<Address>, None::<Address>, None::<u32>).into_val(&env),
+        contract: &contract_id,
+        fn_name: "create_escrow",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            true,
+            None::<Address>,
+            None::<Address>,
+            None::<u32>,
+        )
+            .into_val(&env),
         sub_invokes: &[transfer],
     };
     let payee_tree = MockAuthInvoke {
-        contract: &contract_id, fn_name: "create_escrow",
-        args: (payer.clone(), payee.clone(), token_id.clone(), 300i128,
-            condition_ref.clone(), releaser.clone(), None::<u64>, true).into_val(&env),
+        contract: &contract_id,
+        fn_name: "create_escrow",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            true,
+        )
+            .into_val(&env),
         sub_invokes: &[],
     };
     env.mock_auths(&[
-        MockAuth { address: &payer, invoke: &payer_tree },
-        MockAuth { address: &payee, invoke: &payee_tree },
+        MockAuth {
+            address: &payer,
+            invoke: &payer_tree,
+        },
+        MockAuth {
+            address: &payee,
+            invoke: &payee_tree,
+        },
     ]);
-    let id = client.create_escrow(&payer, &payee, &token_id, &300,
-        &condition_ref, &releaser, &None, &true, &None, &None, &None);
+    let id = client.create_escrow(
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &condition_ref,
+        &releaser,
+        &None,
+        &true,
+        &None,
+        &None,
+        &None,
+    );
     auth::assert_auth_trees(&env, &[(&payer, &payer_tree), (&payee, &payee_tree)]);
     assert_eq!(token.balance(&payer), 700);
     assert_eq!(client.get_status(&id), EscrowStatus::Funded);
@@ -649,15 +692,43 @@ fn unique_creation_requires_exact_payer_tree_with_nested_transfer() {
         sub_invokes: &[],
     };
     let create = MockAuthInvoke {
-        contract: &contract_id, fn_name: "create_escrow_with_uniqueness",
-        args: (payer.clone(), payee.clone(), token_id.clone(), 300i128,
-            condition_ref.clone(), releaser.clone(), None::<u64>, false,
-            None::<Address>, None::<Address>, None::<u32>, true).into_val(&env),
+        contract: &contract_id,
+        fn_name: "create_escrow_with_uniqueness",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            false,
+            None::<Address>,
+            None::<Address>,
+            None::<u32>,
+            true,
+        )
+            .into_val(&env),
         sub_invokes: &[transfer],
     };
-    env.mock_auths(&[MockAuth { address: &payer, invoke: &create }]);
-    let id = client.create_escrow_with_uniqueness(&payer, &payee, &token_id, &300,
-        &condition_ref, &releaser, &None, &false, &None, &None, &None, &true);
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+    let id = client.create_escrow_with_uniqueness(
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &condition_ref,
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+        &true,
+    );
     auth::assert_auth_tree(&env, &payer, &create);
     assert_eq!(token.balance(&payer), 700);
     assert_eq!(client.get_status(&id), EscrowStatus::Funded);
