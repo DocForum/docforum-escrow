@@ -90,6 +90,19 @@ only signer-side read the contract exposes; each individual key is verified by
 the deployment's constructor validation (duplicates and bad keys are rejected
 on-chain) and by the recorded config hash.
 
+## Instance TTL and archival
+
+Successful release/refund (including batch settlement and other authorized
+escrow operations) and signed `manage` calls renew the account's instance and
+contract-code TTL when the remaining TTL is below the threshold of 120,960
+ledgers (~7 days at five seconds per ledger). The target is 518,400 ledgers
+(~30 days); both values are capped at the network's maximum TTL. Read-only
+getters do not renew it. The temporary rate-limit counter TTL is unchanged.
+
+This is an instance/code keepalive, not a migration of the account's separate
+persistent signer, policy or nonce entries. Operators of infrequently used
+accounts should still monitor archival and restore expired entries as needed.
+
 ## Record format
 
 Successful testnet deployments are appended to
