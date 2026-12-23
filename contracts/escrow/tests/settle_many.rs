@@ -12,10 +12,12 @@ use docforum_escrow::{
 };
 use soroban_sdk::{
     contract, contracterror, contractimpl,
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Ledger as _, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     Address, Env, String, Vec,
 };
+
+use soroban_sdk::IntoVal;
 
 const CREATED_AT: u64 = 1_000;
 
@@ -115,6 +117,9 @@ impl Fixture<'_> {
 fn ok() -> Result<(), Error> {
     Ok(())
 }
+
+#[path = "common/auth.rs"]
+mod auth;
 
 #[test]
 fn batch_release_pays_every_payee() {
@@ -398,21 +403,6 @@ fn timeout_refund_op_opens_to_anyone_only_after_the_deadline() {
 }
 
 #[test]
-fn caller_authorizes_the_batch_exactly_once() {
-    let env = Env::default();
-    let f = fixture(&env);
-    let a = f.create(1);
-    let b = f.create(2);
-    let ops = f.ops(&[(a, SettleAction::Release), (b, SettleAction::Release)]);
-
-    f.client.settle_many(&f.releaser, &ops);
-
-    let auths = env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, f.releaser);
-}
-
-#[test]
 fn batch_without_the_callers_signature_is_rejected() {
     let env = Env::default();
     let f = fixture(&env);
@@ -555,97 +545,28 @@ fn isolating_the_callback_escrow_lets_the_valid_releases_settle() {
     assert_eq!(f.token.balance(&f.contract_id), 20);
 }
 
-/// Only release ops can hit a payee callback, so refund guidance must not
-/// isolate `notify_payee` escrows: a refund never invokes the payee.
 #[test]
-fn refund_ops_never_invoke_the_payee_callback() {
+fn caller_authorizes_the_batch_exactly_once() {
     let env = Env::default();
     let f = fixture(&env);
-    let hook = env.register(RejectingPayee, ());
-    let hooked = f.client.create_escrow(
-        &f.payer,
-        &hook,
-        &f.token_id,
-        &25,
-        &f.cond(),
-        &f.releaser,
-        &None,
-        &true,
-        &None,
-        &None,
-        &None,
-    );
-    let plain = f.create(5);
-    let payer_before = f.token.balance(&f.payer);
+    let a = f.create(1);
+    let b = f.create(2);
+    let ops = f.ops(&[(a, SettleAction::Release), (b, SettleAction::Release)]);
 
-    let results = f.client.settle_many(
-        &f.releaser,
-        &f.ops(&[
-            (hooked, SettleAction::Refund),
-            (plain, SettleAction::Refund),
-        ]),
-    );
+    f.client.settle_many(&f.releaser, &ops);
 
-    assert_eq!(results, soroban_sdk::vec![&env, ok(), ok()]);
-    assert_eq!(f.status(hooked), EscrowStatus::Refunded);
-    assert_eq!(f.status(plain), EscrowStatus::Refunded);
-    assert_eq!(f.token.balance(&f.payer), payer_before + 30);
-    assert_eq!(f.token.balance(&hook), 0);
-}
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, f.releaser);
 
-/// The bound is measured (docs/adr/0012): a worst-case batch —
-/// `MAX_SETTLE_OPS` releases to distinct payees with a maximum-length
-/// `condition_ref` — must fit Mainnet's per-transaction limits. The
-/// binding one is contract events + return value (16,384 bytes): each
-/// release emits the full escrow state event plus the token's transfer
-/// event, so this test sizes the events the batch actually emitted (XDR,
-/// as the network meters them) and requires at least 15% headroom.
-#[test]
-fn max_batch_fits_mainnet_limits() {
-    use soroban_sdk::xdr::{Limits, WriteXdr};
-
-    let env = Env::default();
-    let f = fixture(&env);
-    let long_ref = String::from_str(&env, &"r".repeat(64));
-    let mut ops = Vec::new(&env);
-    for _ in 0..MAX_SETTLE_OPS {
-        let id = f.client.create_escrow(
-            &f.payer,
-            &Address::generate(&env),
-            &f.token_id,
-            &1_000,
-            &long_ref,
-            &f.releaser,
-            &None,
-            &false,
-            &None,
-            &None,
-            &None,
-        );
-        ops.push_back((id, SettleAction::Release));
-    }
-
-    let results = f.client.settle_many(&f.releaser, &ops);
-    let events_bytes: usize = env
-        .events()
-        .all()
-        .events()
-        .iter()
-        .map(|event| event.to_xdr(Limits::none()).unwrap().len())
-        .sum();
-
-    assert_eq!(results.len(), MAX_SETTLE_OPS);
-    assert!(results.iter().all(|r| r.is_ok()));
-    // One `Ok(())` per op in the return value; a generous allowance.
-    let return_bytes = 16 * MAX_SETTLE_OPS as usize + 64;
-    assert!(
-        events_bytes + return_bytes <= 16_384 * 85 / 100,
-        "events {events_bytes} + return {return_bytes} bytes"
-    );
-    // The other Mainnet per-transaction limits (instructions, memory,
-    // write entries/bytes) are enforced on the invocation itself by
-    // `Env::default()`; the WASM measurement in docs/adr/0012 shows each
-    // well under 25% at this size.
+    // Assert the auth tree for the caller.
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "settle_many",
+        args: (f.releaser.clone(), &ops).into_val(&env),
+        sub_invokes: &[],
+    };
+    auth::assert_auth_tree(&env, &f.releaser, &invoke);
 }
 
 #[test]

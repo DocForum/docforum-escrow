@@ -6,6 +6,9 @@ use soroban_sdk::{
     Address, Env, Event, String, Vec,
 };
 
+#[path = "common/auth.rs"]
+mod auth;
+
 #[test]
 fn settle_many_accepts_payee_voluntary_refund_and_emits_payee_event() {
     let env = Env::default();

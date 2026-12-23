@@ -97,6 +97,9 @@ fn subset(env: &Env, set: &Vec<Address>, indexes: &[u32]) -> Vec<Address> {
 
 // --- creation: what is stored, and which sets are rejected ---
 
+#[path = "common/auth.rs"]
+mod auth;
+
 #[test]
 fn quorum_escrow_stores_the_releaser_set_and_threshold() {
     let env = Env::default();
@@ -257,6 +260,21 @@ fn release_with_exactly_threshold_distinct_approvals_pays_the_payee() {
     let approvers = subset(&env, &f.releasers, &[2, 0]);
     f.client.release_with_approvals(&f.escrow_id, &approvers);
 
+    // Assert the auth trees for the two approvers.
+    auth::assert_auth_trees(&env, &[
+        (&approvers.get(0).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "release_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+        (&approvers.get(1).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "release_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+    ]);
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
     assert_eq!(f.token.balance(&f.payee), AMOUNT);
 }
@@ -269,6 +287,27 @@ fn release_with_more_than_threshold_approvals_succeeds() {
     let approvers = subset(&env, &f.releasers, &[0, 1, 2]);
     f.client.release_with_approvals(&f.escrow_id, &approvers);
 
+    // Assert the auth trees for all three approvers.
+    auth::assert_auth_trees(&env, &[
+        (&approvers.get(0).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "release_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+        (&approvers.get(1).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "release_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+        (&approvers.get(2).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "release_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+    ]);
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
 }
 
@@ -321,6 +360,7 @@ fn non_member_approver_is_rejected() {
 
     assert_eq!(result, Err(Ok(Error::Unauthorized)));
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Funded);
+
 }
 
 #[test]
