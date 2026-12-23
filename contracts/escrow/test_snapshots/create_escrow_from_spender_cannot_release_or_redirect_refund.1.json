@@ -111,7 +111,6 @@
                   "bool": false
                 },
                 "void",
-                "void",
                 "void"
               ]
             }
@@ -205,7 +204,6 @@
                 {
                   "bool": false
                 },
-                "void",
                 "void",
                 "void"
               ]
@@ -301,7 +299,6 @@
                 {
                   "bool": false
                 },
-                "void",
                 "void",
                 "void"
               ]

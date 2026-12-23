@@ -89,8 +89,8 @@ impl EscrowContract {
     /// Creates an escrow funded from `payer` via SEP-41 `transfer_from` under
     /// `payer`'s allowance to `spender` (issue #116). Requires `spender` auth
     /// only (`payer` does not sign). `spender` is recorded for transparency
-    /// only and confers no release or refund rights; refunds go to `refund_to`
-    /// (defaulting to `payer`).
+    /// only and confers no release or refund rights. Refunds always go to
+    /// `payer`: the payer signs nothing here, so there is no `refund_to`.
     pub fn create_escrow_from(
         env: Env,
         spender: Address,
@@ -102,7 +102,6 @@ impl EscrowContract {
         releaser: Address,
         refund_after: Option<u64>,
         notify_payee: bool,
-        refund_to: Option<Address>,
         fee_recipient: Option<Address>,
         fee_bps: Option<u32>,
     ) -> Result<u64, Error> {
@@ -120,7 +119,7 @@ impl EscrowContract {
             refund_after,
             notify_payee,
             false,
-            refund_to,
+            None, // refund_to: always the payer
             None,
             fee_recipient,
             fee_bps,

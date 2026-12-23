@@ -75,7 +75,6 @@ fn create_escrow_from_succeeds_with_sufficient_allowance() {
             None::<u64>,
             false,
             None::<Address>,
-            None::<Address>,
             None::<u32>,
         )
             .into_val(&env),
@@ -98,7 +97,6 @@ fn create_escrow_from_succeeds_with_sufficient_allowance() {
         &releaser,
         &None,
         &false,
-        &None,
         &None,
         &None,
     );
@@ -153,7 +151,6 @@ fn create_escrow_from_fails_with_insufficient_allowance() {
         &false,
         &None,
         &None,
-        &None,
     );
 
     assert_eq!(res, Err(Ok(Error::AllowanceExhausted)));
@@ -201,7 +198,6 @@ fn create_escrow_from_fails_with_expired_allowance() {
         &false,
         &None,
         &None,
-        &None,
     );
 
     assert_eq!(res, Err(Ok(Error::AllowanceExhausted)));
@@ -244,7 +240,6 @@ fn create_escrow_from_spender_cannot_release_or_redirect_refund() {
         &false,
         &None,
         &None,
-        &None,
     );
     assert_eq!(
         client.try_release(&id_release, &spender),
@@ -272,7 +267,6 @@ fn create_escrow_from_spender_cannot_release_or_redirect_refund() {
         &false,
         &None,
         &None,
-        &None,
     );
     assert_eq!(
         client.try_refund(&id_refund, &spender),
@@ -294,7 +288,6 @@ fn create_escrow_from_spender_cannot_release_or_redirect_refund() {
         &releaser,
         &Some(2_000),
         &false,
-        &None,
         &None,
         &None,
     );
@@ -350,7 +343,6 @@ fn create_escrow_from_requires_only_spender_auth() {
             None::<u64>,
             false,
             None::<Address>,
-            None::<Address>,
             None::<u32>,
         )
             .into_val(&env),
@@ -374,7 +366,6 @@ fn create_escrow_from_requires_only_spender_auth() {
         &releaser,
         &None,
         &false,
-        &None,
         &None,
         &None,
     );
@@ -418,8 +409,85 @@ fn create_escrow_from_fails_without_spender_auth() {
         &false,
         &None,
         &None,
+    );
+}
+
+// The spender picks the releaser, so it may name itself. Even then a refund
+// goes to `payer`: there is no `refund_to` argument to point elsewhere.
+#[test]
+fn create_escrow_from_refunds_payer_even_when_spender_is_releaser() {
+    let env = Env::default();
+    env.ledger().set_sequence_number(100);
+    env.mock_all_auths();
+
+    let (token_id, token, asset) = setup_token(&env);
+    let spender = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+
+    asset.mint(&payer, &1_000);
+    token.approve(&payer, &spender, &300, &200);
+
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let id = client.create_escrow_from(
+        &spender,
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &String::from_str(&env, "spender-is-releaser"),
+        &spender,
+        &None,
+        &false,
+        &None,
         &None,
     );
+    assert_eq!(client.get_escrow(&id).refund_to, payer);
+
+    client.refund(&id, &spender);
+    assert_eq!(client.get_status(&id), EscrowStatus::Refunded);
+    assert_eq!(token.balance(&payer), 1_000);
+    assert_eq!(token.balance(&spender), 0);
+}
+
+// Payers of recurring schedules grant an allowance to the escrow contract
+// itself. Nobody may spend it by naming the contract as `spender`.
+#[test]
+fn create_escrow_from_cannot_use_an_allowance_granted_to_the_escrow_contract() {
+    let env = Env::default();
+    env.ledger().set_sequence_number(100);
+
+    let (token_id, token, asset) = setup_token(&env);
+    let payer = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    env.mock_all_auths();
+    asset.mint(&payer, &1_000);
+    token.approve(&payer, &contract_id, &500, &200);
+
+    // Real auth rules from here on: no signatures are supplied.
+    env.mock_auths(&[]);
+    assert!(client
+        .try_create_escrow_from(
+            &contract_id,
+            &payer,
+            &attacker,
+            &token_id,
+            &300,
+            &String::from_str(&env, "contract-as-spender"),
+            &attacker,
+            &None,
+            &false,
+            &None,
+            &None,
+        )
+        .is_err());
+    assert_eq!(client.next_escrow_id(), 0);
+    assert_eq!(token.balance(&payer), 1_000);
+    assert_eq!(token.allowance(&payer, &contract_id), 500);
 }
 
 // --- Malicious tokens for the `transfer_from` balance-delta check ---
@@ -549,7 +617,6 @@ fn create_escrow_from_rejects_lying_and_short_delivering_tokens() {
             &false,
             &None,
             &None,
-            &None,
         ),
         Err(Ok(Error::BalanceMismatch))
     );
@@ -573,7 +640,6 @@ fn create_escrow_from_rejects_lying_and_short_delivering_tokens() {
             &releaser,
             &None,
             &false,
-            &None,
             &None,
             &None,
         ),

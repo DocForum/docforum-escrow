@@ -25,7 +25,8 @@
 //! |---------------------------------|-------------------------|-----------------------|
 //! | untagged map without `attester` | before issue #42 (#389) | V1, `attester: None`  |
 //! | untagged map with `attester`    | issue #42 until #37     | V1                    |
-//! | `StoredEscrow::V1(EscrowData)`  | current                 | V1                    |
+//! | `StoredEscrow::V1(EscrowDataV1)`| issue #37 until #116    | V1, `spender: None`   |
+//! | `StoredEscrow::V2(EscrowData)`  | current                 | V2                    |
 //!
 //! Entries written before this module existed are bare `EscrowData` maps,
 //! in one of two field sets: builds before attestation-based release
@@ -48,8 +49,8 @@
 //!    and point `StoredEscrow::V1` and the untagged-legacy branch at it.
 //! 2. Add the field to `EscrowData`, append `V2(EscrowData)` to
 //!    `StoredEscrow`, and bump [`ESCROW_LAYOUT_VERSION`].
-//! 3. Add a `V1 => …` arm to [`StoredEscrow::upgrade`] that fills the new
-//!    field with the value that reproduces the old behaviour exactly
+//! 3. In [`EscrowContract::decode_escrow`], fill the new field for every
+//!    older version with the value that reproduces the old behaviour exactly
 //!    (usually `None` / `false`).
 //! 4. Add a test that stores a V1 entry directly and settles it by release
 //!    **and** by refund (`tests/storage_layout.rs`).
