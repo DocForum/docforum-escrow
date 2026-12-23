@@ -1,0 +1,15 @@
+# Public contract functions not yet covered by benchmarks/baseline.json.
+# Remove each entry when its resource baseline is added.
+
+cancel_schedule
+create_escrow_with_attester
+create_schedule
+create_streamed_escrow
+fund_next
+get_pause_admin
+get_schedule
+get_vesting
+is_paused
+release_with_attestation
+version
+withdraw
