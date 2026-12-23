@@ -66,6 +66,17 @@ pub enum Error {
     RateLimited = 10,
 }
 
+/// Published after every successful signer, threshold, or policy update.
+/// The action payload contains public keys only; signatures are never emitted.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagementEvent {
+    #[topic]
+    pub action: Symbol,
+    pub action_data: ManagementAction,
+    pub nonce: u64,
+}
+
 #[contract]
 pub struct ReleaserAccount;
 
@@ -176,6 +187,7 @@ impl ReleaserAccount {
             get(&env, &DataKey::SignerCount),
         )?;
 
+        let event_action = action.clone();
         match action {
             ManagementAction::AddSigner(public_key) => {
                 let count = get::<u32>(&env, &DataKey::SignerCount);
@@ -240,6 +252,18 @@ impl ReleaserAccount {
         env.storage()
             .persistent()
             .set(&DataKey::ManagementNonce, &(nonce + 1));
+        let action_name = match &event_action {
+            ManagementAction::AddSigner(_) => Symbol::new(&env, "add_signer"),
+            ManagementAction::RemoveSigner(_) => Symbol::new(&env, "remove_signer"),
+            ManagementAction::SetThreshold(_) => Symbol::new(&env, "set_threshold"),
+            ManagementAction::SetPolicy(_, _) => Symbol::new(&env, "set_policy"),
+        };
+        ManagementEvent {
+            action: action_name,
+            action_data: event_action,
+            nonce: nonce + 1,
+        }
+        .publish(&env);
         Ok(())
     }
 }
