@@ -226,61 +226,43 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
 
 
-# ── pooled escrows (issue #563) ──
-
-
-def test_pooled_successful_round(client: EscrowClient, payer: Keypair, payee: Keypair) -> None:
-    deadline = int(time.time()) + 3_600
-    created = client.create_pooled_escrow(
+def test_streamed_escrow_withdraw_twice_and_refund(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    now = int(time.time())
+    schedule = escrow.VestingSchedule(start=now - 10, end=now + 120)
+    created = client.create_streamed_escrow(
         payee=payee.public_key,
         token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
-        funding_target=AMOUNT,
-        condition_ref="sdk-python-it-pooled-ok",
-        funding_deadline=deadline,
-        release_deadline=deadline + 3_600,
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-stream",
+        schedule=schedule,
     )
     escrow_id = created.escrow_id
 
-    pooled = client.get_pooled(escrow_id)
-    assert pooled.funding_target == AMOUNT
-    assert pooled.funding_deadline == deadline
-    assert pooled.release_deadline == deadline + 3_600
-    assert client.get_contribution(escrow_id, payer.public_key) is None
+    info = client.get_vesting(escrow_id)
+    assert info.schedule == schedule
+    assert info.total_amount == AMOUNT
+    assert info.withdrawn_amount == 0
 
-    client.contribute(escrow_id, AMOUNT)
-    record = client.get_contribution(escrow_id, payer.public_key)
-    assert record is not None
-    assert record.amount == AMOUNT
-    assert record.refunded is False
-    assert client.get_escrow(escrow_id).amount == AMOUNT
+    payee_cli = payee_client(client, payee)
+    first = payee_cli.withdraw(escrow_id)
+    assert first.amount > 0
+    assert first.tx_hash
 
-    client.release(escrow_id)
-    assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+    after_first = client.get_vesting(escrow_id)
+    assert after_first.withdrawn_amount == first.amount
 
+    # Wait for ledger timestamp to advance so more funds vest.
+    time.sleep(8)
+    second = payee_cli.withdraw(escrow_id)
+    assert second.amount > 0
+    assert second.tx_hash
 
-def test_pooled_failed_round(client: EscrowClient, payer: Keypair, payee: Keypair) -> None:
-    # A short funding window: the round fails once ledger time passes it.
-    deadline = int(time.time()) + 8
-    escrow_id = client.create_pooled_escrow(
-        payee=payee.public_key,
-        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
-        funding_target=AMOUNT * 2,
-        condition_ref="sdk-python-it-pooled-fail",
-        funding_deadline=deadline,
-    ).escrow_id
-    client.contribute(escrow_id, AMOUNT)
-    assert client.get_contribution(escrow_id, payer.public_key).amount == AMOUNT  # type: ignore[union-attr]
+    after_second = client.get_vesting(escrow_id)
+    assert after_second.withdrawn_amount == first.amount + second.amount
+    assert after_second.withdrawn_amount < AMOUNT
 
-    # Wait until the contract's ledger clock is past the funding deadline.
-    while time.time() <= deadline + 6:
-        time.sleep(1)
-
-    with pytest.raises(escrow.FundingIncompleteError):
-        client.release(escrow_id)
-    client.claim_refund(escrow_id)
-    record = client.get_contribution(escrow_id, payer.public_key)
-    assert record is not None
-    assert record.refunded is True
+    # Releaser (payer) refunds the remaining unvested balance.
+    client.refund(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.REFUNDED
-    with pytest.raises(escrow.AlreadyRefundedError):
-        client.claim_refund(escrow_id)

@@ -22,6 +22,9 @@ from .types import (
     PooledData,
     SolvencyReport,
     TxResult,
+    VestingInfo,
+    VestingSchedule,
+    WithdrawResult,
 )
 
 __version__ = "0.5.0"
@@ -40,6 +43,9 @@ __all__ = [
     "SUPPORTED_CONTRACT_VERSION_MIN",
     "SUPPORTED_CONTRACT_VERSION_MAX",
     "TxResult",
+    "VestingInfo",
+    "VestingSchedule",
+    "WithdrawResult",
     "__version__",
     *_errors_all,
 ]

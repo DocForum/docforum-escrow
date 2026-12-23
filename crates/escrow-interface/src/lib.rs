@@ -1,4 +1,7 @@
 #![no_std]
+// `Escrow::create_escrow` and the `#[contractclient]`-generated `EscrowClient`
+// methods mirror the deployed Soroban contract's 12-argument ABI.
+#![allow(clippy::too_many_arguments)]
 
 use soroban_sdk::{contractclient, contracterror, contracttype, Address, BytesN, Env, String, Vec};
 

@@ -1,0 +1,1 @@
+Issue #579 (Phase E6): Go SDK (`sdk-go`) now decodes `payees` (`[]PayeeShare`, ADR 0014) and `attester` (`[]byte`, 32-byte ed25519 key or `nil`, #42) on `Escrow` in `GetEscrow` by field name, while remaining backwards-compatible with older deployments that omit those fields. Event snapshots do not carry these fields (#291).

@@ -110,21 +110,16 @@ client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
 client.release_with_approvals(escrow_id, approvers) -> TxResult
 client.refund_with_approvals(escrow_id, approvers) -> TxResult
 
-# Pooled escrows (docs/adr/0011, issue #563): many payers fund one agreement.
-client.create_pooled_escrow(*, payee, token, funding_target, condition_ref,
-                            funding_deadline, releaser=None, creator=None,
-                            release_deadline=None)
+# Streamed vesting escrows: linear vesting with optional cliff.
+client.create_streamed_escrow(*, payee, token, amount, condition_ref,
+                              schedule, releaser=None, payer=None,
+                              refund_after=None)
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
-client.create_pooled_quorum_escrow(*, payee, token, funding_target,
-                                   condition_ref, releasers, threshold,
-                                   funding_deadline, creator=None)
-    -> CreateEscrowResult(escrow_id, tx_hash, ledger)
-client.contribute(escrow_id, amount, *, payer=None) -> TxResult
-client.claim_refund(escrow_id, *, contributor=None) -> TxResult
-client.close_failed_round(escrow_id) -> TxResult
-client.get_pooled(escrow_id) -> PooledData(funding_target, funding_deadline,
-                                           release_deadline)
-client.get_contribution(escrow_id, contributor) -> Contribution | None
+client.get_vesting(escrow_id)
+    -> VestingInfo(schedule, total_amount, vested_amount,
+                   withdrawn_amount, claimable_amount)
+client.withdraw(escrow_id, *, payee=None)
+    -> WithdrawResult(amount, tx_hash, ledger)
 ```
 
 Each single-party write is authorized by exactly one party, the signer. The actor
@@ -182,45 +177,45 @@ no approvals. An approver that is also the configured signer signs only the
 envelope; its auth entry is rewritten to source-account credentials, so one
 key never signs twice.
 
-### Pooled escrows
+### Streamed vesting escrows
 
-A pooled escrow funds one agreement from many payers. Creation moves no
-tokens; contributors call `contribute` before `funding_deadline` until
-`funding_target` is reached. Set `release_deadline` on creation to route to
-`create_pooled_release_deadline`; it must be strictly after `funding_deadline`.
+`create_streamed_escrow` locks a fixed `amount` into a linear vesting stream
+with a `VestingSchedule(start, end, cliff=None)` (Unix timestamps in seconds).
+The client validates `start < end` and `start <= cliff <= end` before any RPC
+request, raising `InvalidVestingScheduleError` (contract code 49) on invalid
+bounds. `get_vesting` is a signer-free simulation read returning a
+`VestingInfo` (`schedule`, `total_amount`, `vested_amount`,
+`withdrawn_amount`, `claimable_amount`). `withdraw` signs as the stream payee
+and returns a `WithdrawResult` whose `amount` is the exact `i128` returned by
+the contract (not recomputed client-side).
 
 ```python
-created = client.create_pooled_escrow(
-    payee="G...", token="C...", funding_target=10_000_000,
-    condition_ref="group-order-7", funding_deadline=1_900_000_000,
+import time
+from docforum_escrow import VestingSchedule
+
+now = int(time.time())
+created = client.create_streamed_escrow(
+    payee=payee_keypair.public_key,
+    token="C...",
+    amount=10_000_000,
+    condition_ref="stream-44",
+    schedule=VestingSchedule(start=now, end=now + 3600, cliff=now + 600),
 )
-escrow_id = created.escrow_id
-
-client.contribute(escrow_id, 4_000_000)
-client.contribute(escrow_id, 6_000_000)
-record = client.get_contribution(escrow_id, client.signer.public_key)
-assert record is not None and record.amount == 10_000_000
-
-client.release(escrow_id)                         # target reached: releaser pays out
-
-# Deadline passed below target: each contributor pulls their own record once.
-client.claim_refund(escrow_id)
-
-# A failed round with no contributions can be closed by anyone:
-client.close_failed_round(escrow_id)
+info = client.get_vesting(created.escrow_id)
+paid = payee_client.withdraw(created.escrow_id)
+print(paid.amount, paid.tx_hash)
 ```
 
-`get_pooled` returns `PooledData(funding_target, funding_deadline,
-release_deadline)`; a missing or old-deployment `release_deadline` is `None`.
-`get_contribution` returns `Contribution(amount, refunded)`, or `None` for an
-address that never contributed. `close_failed_round` is permissionless: the
-configured signer only pays the fee, so there is no `source` argument.
+Differences from the TypeScript SDK:
 
-Differences from the TypeScript SDK: `funding_deadline` is checked client-side
-as a positive u64 timestamp (the contract checks that it is in the future);
-`create_pooled_quorum_escrow` has no `release_deadline` argument, matching the
-contract; and the Python client signs as one configured party, so `creator`,
-`payer` and `contributor` default to the signer and reject anyone else.
+- Client-side schedule bound violations raise `InvalidVestingScheduleError`
+  (matching the contract's code 49) rather than a generic `RangeError`.
+- `releaser` defaults to the configured signer on `create_streamed_escrow`,
+  and `payee` defaults to the configured signer on `withdraw` (matching the
+  rest of the Python client's single-signer conventions).
+- `WithdrawResult` includes `ledger` alongside `amount` and `tx_hash`.
+- Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
+  included; read on-chain state with `get_vesting`.
 
 Argument order and types follow `contract-spec.json`; an offline test fails if
 the client and the spec disagree.

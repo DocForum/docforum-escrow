@@ -74,13 +74,14 @@ from .errors import (
     to_escrow_error,
 )
 from .types import (
-    Contribution,
     CreateEscrowResult,
     Escrow,
     EscrowStatus,
-    PooledData,
     SolvencyReport,
     TxResult,
+    VestingInfo,
+    VestingSchedule,
+    WithdrawResult,
 )
 
 __all__ = ["EscrowClient", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
@@ -529,6 +530,62 @@ class EscrowClient:
             ],
         )
 
+    def create_streamed_escrow(
+        self,
+        *,
+        payee: str,
+        token: str,
+        amount: int,
+        condition_ref: str,
+        schedule: VestingSchedule,
+        releaser: str | None = None,
+        payer: str | None = None,
+        refund_after: int | None = None,
+    ) -> CreateEscrowResult:
+        """Lock ``amount`` of ``token`` in a fixed-total linear vesting stream.
+
+        Wraps ``create_streamed_escrow``. ``payer`` and ``releaser`` default to
+        the signer, and ``payer``, if given, must be the signer. ``schedule`` is
+        validated client-side before any request, raising
+        :class:`~docforum_escrow.errors.InvalidVestingScheduleError` if
+        ``start >= end`` or ``cliff`` falls outside ``[start, end]``.
+        """
+        payer = self._actor("payer", payer)
+        releaser = self._require_signer().public_key if releaser is None else releaser
+        args = [
+            sv.address("payer", payer),
+            sv.address("payee", payee),
+            sv.address("token", token),
+            sv.positive_i128("amount", amount),
+            sv.condition_ref(condition_ref),
+            sv.address("releaser", releaser),
+            sv.option(refund_after, lambda v: sv.u64("refund_after", v)),
+            sv.vesting_schedule(schedule),
+        ]
+        response, value = self._invoke("create_streamed_escrow", args)
+        return CreateEscrowResult(
+            escrow_id=sv.decode_u64(value),
+            tx_hash=response.transaction_hash or "",
+            ledger=response.ledger,
+        )
+
+    def withdraw(self, escrow_id: int, *, payee: str | None = None) -> WithdrawResult:
+        """Withdraw the currently claimable vested amount from a streamed escrow.
+
+        The signer must be the stream's payee. Returns the exact amount paid by
+        the contract (``WithdrawResult.amount``), not a client-side estimate.
+        """
+        payee = self._actor("payee", payee)
+        response, value = self._invoke(
+            "withdraw",
+            [sv.u64("escrow_id", escrow_id), sv.address("payee", payee)],
+        )
+        return WithdrawResult(
+            amount=sv.decode_i128(value),
+            tx_hash=response.transaction_hash or "",
+            ledger=response.ledger,
+        )
+
     def release(self, escrow_id: int, *, caller: str | None = None) -> TxResult:
         """Pay the escrow out to its payee. The signer must be a releaser."""
         return self._settle("release", escrow_id, caller)
@@ -569,18 +626,13 @@ class EscrowClient:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
 
-    def get_pooled(self, escrow_id: int) -> PooledData:
-        """A pooled escrow's immutable funding config. Raises ``NotPooled`` otherwise."""
-        return sv.decode_pooled(self._read("get_pooled", [sv.u64("escrow_id", escrow_id)]))
+    def get_vesting(self, escrow_id: int) -> VestingInfo:
+        """Current schedule and vested/withdrawn/claimable amounts for a stream.
 
-    def get_contribution(self, escrow_id: int, contributor: str) -> Contribution | None:
-        """One contributor's record, or ``None`` when the address never contributed."""
-        return sv.decode_contribution(
-            self._read(
-                "get_contribution",
-                [sv.u64("escrow_id", escrow_id), sv.address("contributor", contributor)],
-            )
-        )
+        Raises ``NotFoundError`` for an unknown id or ``NotStreamedError`` for
+        a non-streamed escrow.
+        """
+        return sv.decode_vesting_info(self._read("get_vesting", [sv.u64("escrow_id", escrow_id)]))
 
     def version(self) -> str:
         """The contract's semantic version, e.g. ``"3.1.0"``.

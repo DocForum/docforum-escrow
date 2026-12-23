@@ -25,6 +25,7 @@ RUST_TO_SCV = {
     "bool": xdr.SCValType.SCV_BOOL,
     "String": xdr.SCValType.SCV_STRING,
     "Vec<Address>": xdr.SCValType.SCV_VEC,
+    "VestingSchedule": xdr.SCValType.SCV_MAP,
 }
 
 
@@ -806,316 +807,160 @@ def test_timeout_refund_on_a_quorum_escrow_needs_no_approvers(keypair: Keypair) 
     assert [kind for kind, _ in server.calls] == ["load_account", "prepare", "send", "poll"]
 
 
-# ── pooled escrows (issue #563) ──
-#
-# The Python client wraps the eight pooled entry points, mirrors the
-# TypeScript SDK's argument order (contract-spec.json) and client-side checks,
-# and decodes PooledData / Option<Contribution>.
-
-POOLED_PAYEE = Keypair.random().public_key
-POOLED_FUNDING_DEADLINE = 1_900_000_000
-POOLED_RELEASE_DEADLINE = 1_900_086_400
+# ── streamed vesting escrows (issue #564) ──
 
 
-def pooled_record(release_deadline: int | None = None) -> xdr.SCVal:
-    fields = {
-        scval.to_symbol("funding_target"): scval.to_int128(2**70),
-        scval.to_symbol("funding_deadline"): scval.to_uint64(POOLED_FUNDING_DEADLINE),
-    }
-    if release_deadline is not None:
-        fields[scval.to_symbol("release_deadline")] = scval.to_uint64(release_deadline)
-    return scval.to_map(fields)
-
-
-def contribution_record(amount: int = 400, refunded: bool = False) -> xdr.SCVal:
-    return scval.to_map(
-        {
-            scval.to_symbol("amount"): scval.to_int128(amount),
-            scval.to_symbol("refunded"): scval.to_bool(refunded),
-        }
-    )
-
-
-def test_create_pooled_escrow_sends_the_spec_arguments(keypair: Keypair) -> None:
-    server = FakeServer(return_value=scval.to_uint64(55))
-    result = client(server, keypair).create_pooled_escrow(
-        payee=POOLED_PAYEE,
+def test_create_streamed_escrow_sends_spec_arguments(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(88))
+    payee = Keypair.random().public_key
+    schedule = escrow.VestingSchedule(start=1_700_000_000, end=1_700_003_600, cliff=1_700_000_600)
+    result = client(server, keypair).create_streamed_escrow(
+        payee=payee,
         token=TOKEN_ID,
-        funding_target=2**70,
-        condition_ref="pool-1",
-        funding_deadline=POOLED_FUNDING_DEADLINE,
+        amount=2**70,
+        condition_ref="stream-88",
+        schedule=schedule,
+        refund_after=1_700_010_000,
     )
-    assert result == escrow.CreateEscrowResult(escrow_id=55, tx_hash="ab" * 32, ledger=123)
+    assert result == escrow.CreateEscrowResult(escrow_id=88, tx_hash="ab" * 32, ledger=123)
 
-    function, args = invoked(server)
-    assert function == "create_pooled_escrow"
-    assert_matches_spec(function, args)
-    assert scval.from_address(args[0]).address == keypair.public_key  # creator default
-    assert scval.from_address(args[1]).address == POOLED_PAYEE
+    name, args = invoked(server)
+    assert name == "create_streamed_escrow"
+    assert_matches_spec("create_streamed_escrow", args)
+    assert scval.from_address(args[0]).address == keypair.public_key  # payer
+    assert scval.from_address(args[1]).address == payee
     assert scval.from_address(args[2]).address == TOKEN_ID
     assert scval.from_int128(args[3]) == 2**70
-    assert scval.from_string(args[4]) == b"pool-1"
+    assert scval.from_string(args[4]) == b"stream-88"
     assert scval.from_address(args[5]).address == keypair.public_key  # releaser default
-    assert scval.from_uint64(args[6]) == POOLED_FUNDING_DEADLINE
+    assert scval.from_uint64(args[6]) == 1_700_010_000
+    assert scval.to_native(args[7]) == {
+        "cliff": 1_700_000_600,
+        "end": 1_700_003_600,
+        "start": 1_700_000_000,
+    }
 
 
-def test_create_pooled_escrow_routes_to_release_deadline_when_set(keypair: Keypair) -> None:
-    server = FakeServer(return_value=scval.to_uint64(56))
+def test_create_streamed_escrow_optional_arguments_are_void(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(89))
     releaser = Keypair.random().public_key
-    result = client(server, keypair).create_pooled_escrow(
-        payee=POOLED_PAYEE,
+    client(server, keypair).create_streamed_escrow(
+        payee=Keypair.random().public_key,
         token=TOKEN_ID,
-        funding_target=500,
-        condition_ref="pool-2",
-        funding_deadline=POOLED_FUNDING_DEADLINE,
-        release_deadline=POOLED_RELEASE_DEADLINE,
+        amount=100,
+        condition_ref="stream-89",
         releaser=releaser,
+        schedule=escrow.VestingSchedule(start=100, end=200),
     )
-    assert result.escrow_id == 56
-
-    function, args = invoked(server)
-    assert function == "create_pooled_release_deadline"
-    assert_matches_spec(function, args)
+    _, args = invoked(server)
+    assert_matches_spec("create_streamed_escrow", args)
     assert scval.from_address(args[5]).address == releaser
-    assert scval.from_uint64(args[7]) == POOLED_RELEASE_DEADLINE
+    assert args[6].type == xdr.SCValType.SCV_VOID
+    assert scval.to_native(args[7]) == {"cliff": None, "end": 200, "start": 100}
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    "schedule",
     [
-        {"funding_target": 0},
-        {"funding_target": -1},
-        {"funding_target": 2**127},
-        {"funding_deadline": 0},
-        {"funding_deadline": -1},
-        {"funding_deadline": True},
-        {"release_deadline": POOLED_FUNDING_DEADLINE},
-        {"release_deadline": POOLED_FUNDING_DEADLINE - 1},
-        {"payee": "not-an-address"},
-        {"condition_ref": "x" * 65},
-        {"creator": Keypair.random().public_key},
+        escrow.VestingSchedule(start=500, end=500),
+        escrow.VestingSchedule(start=600, end=500),
+        escrow.VestingSchedule(start=500, end=600, cliff=499),
+        escrow.VestingSchedule(start=500, end=600, cliff=601),
     ],
 )
-def test_create_pooled_escrow_validates_before_any_request(
-    keypair: Keypair, overrides: dict[str, Any]
+def test_create_streamed_escrow_rejects_invalid_schedule_before_request(
+    keypair: Keypair, schedule: escrow.VestingSchedule
 ) -> None:
     server = FakeServer()
-    kwargs: dict[str, Any] = {
-        "payee": POOLED_PAYEE,
-        "token": TOKEN_ID,
-        "funding_target": 500,
-        "condition_ref": "pool-1",
-        "funding_deadline": POOLED_FUNDING_DEADLINE,
-        **overrides,
-    }
-    with pytest.raises(escrow.InvalidArgumentError):
-        client(server, keypair).create_pooled_escrow(**kwargs)
+    with pytest.raises(escrow.InvalidVestingScheduleError) as info:
+        client(server, keypair).create_streamed_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=100,
+            condition_ref="bad-stream",
+            schedule=schedule,
+        )
+    assert info.value.code == 49
     assert server.calls == []
 
 
-def test_create_pooled_quorum_escrow_sends_the_spec_arguments(keypair: Keypair) -> None:
-    server = FakeServer(return_value=scval.to_uint64(57))
-    releasers = [keypair.public_key, RELEASERS[0].public_key, RELEASERS[1].public_key]
-    result = client(server, keypair).create_pooled_quorum_escrow(
-        payee=POOLED_PAYEE,
-        token=TOKEN_ID,
-        funding_target=900,
-        condition_ref="pool-quorum",
-        releasers=releasers,
-        threshold=2,
-        funding_deadline=POOLED_FUNDING_DEADLINE,
-    )
-    assert result == escrow.CreateEscrowResult(escrow_id=57, tx_hash="ab" * 32, ledger=123)
-
-    function, args = invoked(server)
-    assert function == "create_pooled_quorum_escrow"
-    assert_matches_spec(function, args)
-    assert [address.address for address in scval.to_native(args[5])] == releasers
-    assert scval.from_uint32(args[6]) == 2
-    assert scval.from_uint64(args[7]) == POOLED_FUNDING_DEADLINE
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"funding_target": 0},
-        {"funding_deadline": 0},
-        {"releasers": []},
-        {"releasers": [Keypair.random().public_key] * 2},
-        {"threshold": 0},
-        {"threshold": 4},
-        {"threshold": True},
-    ],
-)
-def test_create_pooled_quorum_escrow_validates(keypair: Keypair, overrides: dict[str, Any]) -> None:
-    server = FakeServer()
-    kwargs: dict[str, Any] = {
-        "payee": POOLED_PAYEE,
-        "token": TOKEN_ID,
-        "funding_target": 900,
-        "condition_ref": "pool-quorum",
-        "releasers": [keypair.public_key, RELEASERS[0].public_key],
-        "threshold": 2,
-        "funding_deadline": POOLED_FUNDING_DEADLINE,
-        **overrides,
-    }
-    with pytest.raises(escrow.InvalidArgumentError):
-        client(server, keypair).create_pooled_quorum_escrow(**kwargs)
-    assert server.calls == []
-
-
-@pytest.mark.parametrize(
-    ("function", "call", "expected"),
-    [
-        ("contribute", lambda c: c.contribute(7, 2**70), [7, "SIGNER", 2**70]),
-        ("claim_refund", lambda c: c.claim_refund(7), [7, "SIGNER"]),
-        ("close_failed_round", lambda c: c.close_failed_round(7), [7]),
-    ],
-)
-def test_pooled_writes_send_the_spec_arguments(
-    keypair: Keypair, function: str, call: Any, expected: list[Any]
-) -> None:
-    server = FakeServer()
-    result = call(client(server, keypair))
-    assert result == escrow.TxResult(tx_hash="ab" * 32, ledger=123)
-    name, args = invoked(server)
-    assert name == function
-    assert_matches_spec(function, args)
-    decoded = [decode(arg) for arg in args]
-    expected = [keypair.public_key if value == "SIGNER" else value for value in expected]
-    assert decoded == expected
-
-
-@pytest.mark.parametrize("amount", [0, -1, 2**127, True, 1.5])
-def test_contribute_validates_the_amount_before_any_request(keypair: Keypair, amount: Any) -> None:
-    server = FakeServer()
-    with pytest.raises(escrow.InvalidArgumentError):
-        client(server, keypair).contribute(7, amount)
-    assert server.calls == []
-
-
-def test_contribute_rejects_payer_other_than_signer(keypair: Keypair) -> None:
+def test_create_streamed_escrow_rejects_mismatched_payer_before_request(keypair: Keypair) -> None:
     server = FakeServer()
     with pytest.raises(escrow.InvalidArgumentError, match="payer"):
-        client(server, keypair).contribute(7, 5, payer=Keypair.random().public_key)
-    assert server.calls == []
-
-
-def test_claim_refund_rejects_contributor_other_than_signer(keypair: Keypair) -> None:
-    server = FakeServer()
-    with pytest.raises(escrow.InvalidArgumentError, match="contributor"):
-        client(server, keypair).claim_refund(7, contributor=Keypair.random().public_key)
-    assert server.calls == []
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda c: c.contribute(7, 5),
-        lambda c: c.claim_refund(7),
-        lambda c: c.close_failed_round(7),
-        lambda c: c.create_pooled_escrow(
-            payee=POOLED_PAYEE,
+        client(server, keypair).create_streamed_escrow(
+            payee=Keypair.random().public_key,
+            payer=Keypair.random().public_key,
             token=TOKEN_ID,
-            funding_target=500,
-            condition_ref="pool-1",
-            funding_deadline=POOLED_FUNDING_DEADLINE,
-        ),
-    ],
-)
-def test_pooled_writes_need_a_signer(call: Any) -> None:
-    server = FakeServer()
+            amount=100,
+            condition_ref="stream",
+            schedule=escrow.VestingSchedule(start=100, end=200),
+        )
+    assert server.calls == []
+
+
+def test_get_vesting_without_a_signer() -> None:
+    record = scval.to_map(
+        {
+            scval.to_symbol("claimable_amount"): scval.to_int128(400),
+            scval.to_symbol("schedule"): scval.to_map(
+                {
+                    scval.to_symbol("cliff"): scval.to_void(),
+                    scval.to_symbol("end"): scval.to_uint64(2_000),
+                    scval.to_symbol("start"): scval.to_uint64(1_000),
+                }
+            ),
+            scval.to_symbol("total_amount"): scval.to_int128(1_000),
+            scval.to_symbol("vested_amount"): scval.to_int128(600),
+            scval.to_symbol("withdrawn_amount"): scval.to_int128(200),
+        }
+    )
+    server = FakeServer(read_result=record)
+    got = client(server).get_vesting(12)
+    assert got == escrow.VestingInfo(
+        schedule=escrow.VestingSchedule(start=1_000, end=2_000, cliff=None),
+        total_amount=1_000,
+        vested_amount=600,
+        withdrawn_amount=200,
+        claimable_amount=400,
+    )
+    name, args = invoked(server, "simulate")
+    assert name == "get_vesting"
+    assert_matches_spec("get_vesting", args)
+    assert scval.from_uint64(args[0]) == 12
+
+
+def test_get_vesting_non_streamed_maps_to_not_streamed_error() -> None:
+    server = FakeServer(read_error="HostError: Error(Contract, #48)")
+    with pytest.raises(escrow.NotStreamedError) as info:
+        client(server).get_vesting(12)
+    assert info.value.code == 48
+
+
+def test_withdraw_returns_contract_paid_amount(keypair: Keypair) -> None:
+    paid = 2**70 + 17
+    server = FakeServer(return_value=scval.to_int128(paid))
+    result = client(server, keypair).withdraw(12)
+    assert result == escrow.WithdrawResult(amount=paid, tx_hash="ab" * 32, ledger=123)
+
+    name, args = invoked(server)
+    assert name == "withdraw"
+    assert_matches_spec("withdraw", args)
+    assert scval.from_uint64(args[0]) == 12
+    assert scval.from_address(args[1]).address == keypair.public_key
+
+
+def test_withdraw_payee_must_be_signer_and_requires_signer(keypair: Keypair) -> None:
     with pytest.raises(escrow.SignerRequiredError):
-        call(client(server))
-    assert server.calls == []
-
-
-def test_get_pooled_decodes_with_and_without_release_deadline() -> None:
-    server = FakeServer(read_result=pooled_record(POOLED_RELEASE_DEADLINE))
-    got = client(server).get_pooled(7)
-    assert got == escrow.PooledData(
-        funding_target=2**70,
-        funding_deadline=POOLED_FUNDING_DEADLINE,
-        release_deadline=POOLED_RELEASE_DEADLINE,
-    )
-    name, args = invoked(server, "simulate")
-    assert name == "get_pooled"
-    assert_matches_spec(name, args)
-
-    older = FakeServer(read_result=pooled_record())
-    assert client(older).get_pooled(7) == escrow.PooledData(
-        funding_target=2**70,
-        funding_deadline=POOLED_FUNDING_DEADLINE,
-        release_deadline=None,
-    )
-
-
-def test_get_contribution_decodes_none_and_a_record() -> None:
-    server = FakeServer(read_result=scval.to_void())
-    assert client(server).get_contribution(7, POOLED_PAYEE) is None
-    name, args = invoked(server, "simulate")
-    assert name == "get_contribution"
-    assert_matches_spec(name, args)
-    assert scval.from_address(args[1]).address == POOLED_PAYEE
-
-    record = FakeServer(read_result=contribution_record(400, True))
-    assert client(record).get_contribution(7, POOLED_PAYEE) == escrow.Contribution(
-        amount=400, refunded=True
-    )
-
-
-def test_get_contribution_rejects_an_invalid_address_before_any_request() -> None:
+        client(FakeServer()).withdraw(12)
     server = FakeServer()
-    with pytest.raises(escrow.InvalidArgumentError, match="contributor"):
-        client(server).get_contribution(7, "not-an-address")
+    with pytest.raises(escrow.InvalidArgumentError, match="payee"):
+        client(server, keypair).withdraw(12, payee=Keypair.random().public_key)
     assert server.calls == []
 
 
-@pytest.mark.parametrize(
-    ("call", "code", "error"),
-    [
-        (lambda c: c.contribute(7, 5), 28, escrow.FundingTargetReachedError),
-        (lambda c: c.contribute(7, 5), 27, escrow.FundingDeadlinePassedError),
-        (lambda c: c.claim_refund(7), 30, escrow.RefundNotOpenError),
-        (lambda c: c.claim_refund(7), 31, escrow.AlreadyRefundedError),
-        (lambda c: c.claim_refund(7), 32, escrow.NoContributionError),
-        (lambda c: c.close_failed_round(7), 30, escrow.RefundNotOpenError),
-        (
-            lambda c: c.create_pooled_escrow(
-                payee=POOLED_PAYEE,
-                token=TOKEN_ID,
-                funding_target=500,
-                condition_ref="pool-1",
-                funding_deadline=POOLED_FUNDING_DEADLINE,
-            ),
-            34,
-            escrow.InvalidFundingDeadlineError,
-        ),
-        (
-            lambda c: c.create_pooled_escrow(
-                payee=POOLED_PAYEE,
-                token=TOKEN_ID,
-                funding_target=500,
-                condition_ref="pool-1",
-                funding_deadline=POOLED_FUNDING_DEADLINE,
-                release_deadline=POOLED_RELEASE_DEADLINE,
-            ),
-            61,
-            escrow.InvalidReleaseDeadlineError,
-        ),
-    ],
-)
-def test_pooled_contract_errors_are_typed_and_nothing_is_sent(
-    keypair: Keypair, call: Any, code: int, error: type[escrow.ContractError]
-) -> None:
-    server = FakeServer(prepare_error=f"HostError: Error(Contract, #{code})\n\nEvent log...")
-    with pytest.raises(error) as info:
-        call(client(server, keypair))
-    assert info.value.code == code
+def test_withdraw_nothing_to_withdraw_maps_to_typed_error(keypair: Keypair) -> None:
+    server = FakeServer(prepare_error="HostError: Error(Contract, #50)")
+    with pytest.raises(escrow.NothingToWithdrawError) as info:
+        client(server, keypair).withdraw(12)
+    assert info.value.code == 50
     assert "send" not in [kind for kind, _ in server.calls]
-
-
-def test_get_pooled_maps_not_pooled() -> None:
-    server = FakeServer(read_error="HostError: Error(Contract, #26)")
-    with pytest.raises(escrow.NotPooledError):
-        client(server).get_pooled(7)
