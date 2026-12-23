@@ -115,6 +115,74 @@ fn quorum_escrow_stores_the_releaser_set_and_threshold() {
 }
 
 #[test]
+fn creation_requires_payer_auth_with_nested_token_transfer_tree_for_quorum() {
+    let env = Env::default();
+    env.mock_all_auths(); // authorize fixture minting; replaced with the exact call tree below
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let asset = StellarAssetClient::new(&env, &token_id);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releasers = releaser_set(&env, 3);
+    asset.mint(&payer, &1_000);
+
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition_ref = String::from_str(&env, "exact-quorum-create-auth");
+
+    let transfer = MockAuthInvoke {
+        contract: &token_id,
+        fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), AMOUNT).into_val(&env),
+        sub_invokes: &[],
+    };
+    let sub_invokes = [transfer];
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrow_with_releasers",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            AMOUNT,
+            condition_ref.clone(),
+            releasers.clone(),
+            2u32,
+            None::<u64>,
+            false,
+            None::<Address>,
+        )
+            .into_val(&env),
+        sub_invokes: &sub_invokes,
+    };
+
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+    let id = client.create_escrow_with_releasers(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &condition_ref,
+        &releasers,
+        &2,
+        &None,
+        &false,
+        &None,
+    );
+
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(asset.balance(&payer), 1_000 - AMOUNT);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
+}
+
+#[test]
 fn create_rejects_an_empty_releaser_set() {
     let env = Env::default();
     env.mock_all_auths();
@@ -443,6 +511,22 @@ fn refund_with_approvals_returns_funds_to_the_payer() {
     let approvers = subset(&env, &f.releasers, &[1, 2]);
 
     f.client.refund_with_approvals(&f.escrow_id, &approvers);
+
+    // Assert the auth trees for the two approvers.
+    auth::assert_auth_trees(&env, &[
+        (&approvers.get(0).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "refund_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+        (&approvers.get(1).unwrap(), &MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "refund_with_approvals",
+            args: (f.escrow_id, approvers.clone()).into_val(&env),
+            sub_invokes: &[],
+        }),
+    ]);
 
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Refunded);
     assert_eq!(f.token.balance(&f.payer), 1_000);
