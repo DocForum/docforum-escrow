@@ -366,18 +366,37 @@ public-network refusal. CI runs them in `.github/workflows/sdk-python.yml`.
 
 ### Integration tests
 
-Kept out of the default run and out of CI, the same policy as the TypeScript
-SDK's testnet suite: they depend on testnet liveness and Friendbot's rate
-limits.
+Kept out of the default pytest run: they need a deployed contract and funded
+accounts. CI runs them in `.github/workflows/sdk-python.yml` against a local
+quickstart. The same flow locally:
 
 ```bash
+# 1. Start the pinned quickstart (same digest as CI).
+docker run --rm -d -p 8000:8000 \
+  stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295 \
+  --local
+
+# 2. Build the contract and deploy it to that quickstart. This installs the
+#    pinned Stellar CLI, waits for RPC health, funds the accounts and exports
+#    the variables the tests read. With GITHUB_ENV unset it prints them.
+cd contracts/escrow && cargo build --target wasm32v1-none --release && cd ../..
+bash scripts/deploy-local-integration.sh
+
+# 3. Run the integration-marked tests.
 cd sdk-python
-ESCROW_INTEGRATION=1 pytest -m integration -v
+ESCROW_INTEGRATION=1 \
+STELLAR_RPC_URL=http://localhost:8000/rpc \
+STELLAR_NETWORK_PASSPHRASE='Standalone Network ; February 2017' \
+ESCROW_CONTRACT_ID=<printed contract id> \
+ESCROW_TOKEN_ID=<printed token id> \
+FRIENDBOT_URL=http://localhost:8000/friendbot \
+pytest -m integration -v
 ```
 
-By default they target the newest testnet deployment in `deployments.json`
-with the native XLM SAC, and generate and Friendbot-fund fresh payer and
-payee keypairs on every run, so no secret key is needed or committed.
+Without an explicit deployment they target the newest testnet deployment in
+`deployments.json` with the native XLM SAC, and generate and Friendbot-fund
+fresh payer and payee keypairs on every run, so no secret key is needed or
+committed.
 
 | Variable | Meaning |
 |---|---|
