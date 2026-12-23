@@ -920,7 +920,7 @@ fn claim_refund_emits_an_event() {
                     fee_bps: None,
                     attester: None,
                 }
-                    .into_val(&env),
+                .into_val(&env),
             ),
         ]
     );

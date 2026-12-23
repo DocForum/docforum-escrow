@@ -94,7 +94,17 @@ fn state_payload(
     refund_after: Option<u64>,
     status: EscrowStatus,
 ) -> Val {
-    state_event(env, payer, payee, token, amount, releasers, refund_after, status).into_val(env)
+    state_event(
+        env,
+        payer,
+        payee,
+        token,
+        amount,
+        releasers,
+        refund_after,
+        status,
+    )
+    .into_val(env)
 }
 
 struct Fixture<'a> {
@@ -711,12 +721,7 @@ fn release_time_escrow_emits_release_not_before_in_state() {
             &env,
             (
                 contract_id.clone(),
-                (
-                    symbol_short!("ESCROW"),
-                    symbol_short!("created"),
-                    escrow_id
-                )
-                    .into_val(&env),
+                (symbol_short!("ESCROW"), symbol_short!("created"), escrow_id).into_val(&env),
                 expected.into_val(&env),
             ),
         ]
@@ -786,12 +791,7 @@ fn split_escrow_emits_all_payees_in_state() {
             &env,
             (
                 contract_id.clone(),
-                (
-                    symbol_short!("ESCROW"),
-                    symbol_short!("created"),
-                    escrow_id
-                )
-                    .into_val(&env),
+                (symbol_short!("ESCROW"), symbol_short!("created"), escrow_id).into_val(&env),
                 expected.into_val(&env),
             ),
         ]
