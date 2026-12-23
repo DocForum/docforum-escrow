@@ -455,6 +455,116 @@ func TestIntegrationPooledFailedRoundTwoClaims(t *testing.T) {
 	}
 }
 
+func TestIntegrationPooledReleaseDeadlineAndCloseFailedRound(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	creator, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fundingDeadline := uint64(time.Now().Unix()) + 15
+	releaseDeadline := fundingDeadline + 120
+	created, err := client.CreatePooledEscrow(ctx, escrow.CreatePooledEscrowParams{
+		Creator:         creator.Address(),
+		Payee:           keypair.MustRandom().Address(),
+		Token:           os.Getenv("ESCROW_TOKEN_ID"),
+		FundingTarget:   big.NewInt(50_000_000),
+		ConditionRef:    fmt.Sprintf("go-sdk-pool-rd-%d", time.Now().UnixNano()),
+		Releaser:        creator.Address(),
+		FundingDeadline: fundingDeadline,
+		ReleaseDeadline: &releaseDeadline,
+	})
+	if err != nil {
+		t.Fatalf("create pooled escrow with release deadline: %v", err)
+	}
+
+	pooled, err := client.GetPooled(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get pooled: %v", err)
+	}
+	if pooled.ReleaseDeadline == nil || *pooled.ReleaseDeadline != releaseDeadline {
+		t.Fatalf("release deadline = %v, want %d", pooled.ReleaseDeadline, releaseDeadline)
+	}
+
+	// Invalid release deadline (<= funding deadline) is rejected by the contract.
+	badReleaseDeadline := fundingDeadline
+	if _, err := client.CreatePooledEscrow(ctx, escrow.CreatePooledEscrowParams{
+		Creator:         creator.Address(),
+		Payee:           keypair.MustRandom().Address(),
+		Token:           os.Getenv("ESCROW_TOKEN_ID"),
+		FundingTarget:   big.NewInt(50_000_000),
+		ConditionRef:    fmt.Sprintf("go-sdk-pool-bad-rd-%d", time.Now().UnixNano()),
+		Releaser:        creator.Address(),
+		FundingDeadline: fundingDeadline + 60,
+		ReleaseDeadline: &badReleaseDeadline,
+	}); !errors.Is(err, escrow.ErrInvalidReleaseDeadline) {
+		t.Fatalf("invalid release deadline = %v, want ErrInvalidReleaseDeadline", err)
+	}
+
+	// Zero-contribution failed round can be closed permissionlessly after fundingDeadline.
+	for uint64(time.Now().Unix()) <= fundingDeadline+3 {
+		time.Sleep(time.Second)
+	}
+	if _, err := client.CloseFailedRound(ctx, created.EscrowID); err != nil {
+		t.Fatalf("close failed round: %v", err)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status after close: %v", err)
+	} else if status != escrow.EscrowStatusRefunded {
+		t.Fatalf("status after close = %s, want Refunded", status)
+	}
+}
+
+func TestIntegrationPooledQuorumEscrow(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	creator, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contributor := contributorSigner(t)
+
+	deadline := uint64(time.Now().Unix()) + 120
+	created, err := client.CreatePooledQuorumEscrow(ctx, escrow.CreatePooledQuorumEscrowParams{
+		Creator:         creator.Address(),
+		Payee:           keypair.MustRandom().Address(),
+		Token:           os.Getenv("ESCROW_TOKEN_ID"),
+		FundingTarget:   big.NewInt(50_000_000),
+		ConditionRef:    fmt.Sprintf("go-sdk-pool-quorum-%d", time.Now().UnixNano()),
+		Releasers:       []string{creator.Address(), contributor.Address()},
+		Threshold:       2,
+		FundingDeadline: deadline,
+	})
+	if err != nil {
+		t.Fatalf("create pooled quorum escrow: %v", err)
+	}
+
+	stored, err := client.GetEscrow(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get escrow: %v", err)
+	}
+	if len(stored.Releasers) != 2 || stored.Threshold != 2 {
+		t.Fatalf("quorum config = %d releasers / threshold %d, want 2/2", len(stored.Releasers), stored.Threshold)
+	}
+
+	if _, err := client.Contribute(ctx, created.EscrowID, creator, big.NewInt(50_000_000)); err != nil {
+		t.Fatalf("contribute full target: %v", err)
+	}
+	if _, err := client.ReleaseWithApprovals(ctx, created.EscrowID, []escrow.Signer{creator, contributor}); err != nil {
+		t.Fatalf("release pooled quorum escrow: %v", err)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status: %v", err)
+	} else if status != escrow.EscrowStatusReleased {
+		t.Fatalf("status = %s, want Released", status)
+	}
+}
+
 func TestIntegrationBatchCreateAndSettle(t *testing.T) {
 	client := integrationClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -550,6 +660,108 @@ func TestIntegrationUnknownEscrowIsNotFound(t *testing.T) {
 }
 
 func TestIntegrationUniqueCreateRetryRecoversEscrowID(t *testing.T) {
+// TestIntegrationStreamedWithdrawTwiceThenRefund creates a stream that is
+// already vesting, withdraws twice, then has the releaser refund the rest.
+func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	payer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payee := contributorSigner(t)
+	total := big.NewInt(100_000_000)
+	now := uint64(time.Now().Unix())
+
+	created, err := client.CreateStreamedEscrow(ctx, escrow.CreateStreamedEscrowParams{
+		Payer:        payer.Address(),
+		Payee:        payee.Address(),
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       total,
+		ConditionRef: fmt.Sprintf("go-sdk-stream-%d", time.Now().UnixNano()),
+		Releaser:     payer.Address(),
+		// Started a minute ago and ending in an hour: some amount is
+		// claimable immediately and more accrues every second.
+		Schedule: escrow.VestingSchedule{Start: now - 60, End: now + 3600},
+	})
+	if err != nil {
+		t.Fatalf("create streamed escrow: %v", err)
+	}
+
+	info, err := client.GetVesting(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get vesting: %v", err)
+	}
+	if info.TotalAmount.Cmp(total) != 0 || info.WithdrawnAmount.Sign() != 0 || info.ClaimableAmount.Sign() <= 0 {
+		t.Fatalf("new stream vesting = total %s withdrawn %s claimable %s", info.TotalAmount, info.WithdrawnAmount, info.ClaimableAmount)
+	}
+
+	first, err := client.Withdraw(ctx, created.EscrowID, payee)
+	if err != nil {
+		t.Fatalf("first withdraw: %v", err)
+	}
+	if first.Amount.Sign() <= 0 || first.TxHash == "" {
+		t.Fatalf("first withdraw = %+v", first)
+	}
+
+	// Another ledger or two of vesting makes a second withdrawal positive.
+	time.Sleep(15 * time.Second)
+	second, err := client.Withdraw(ctx, created.EscrowID, payee)
+	if err != nil {
+		t.Fatalf("second withdraw: %v", err)
+	}
+	if second.Amount.Sign() <= 0 {
+		t.Fatalf("second withdraw amount = %s, want > 0", second.Amount)
+	}
+
+	// Someone other than the payee cannot withdraw.
+	if _, err := client.Withdraw(ctx, created.EscrowID, nil); !errors.Is(err, escrow.ErrUnauthorized) {
+		t.Fatalf("withdraw by non-payee = %v, want ErrUnauthorized", err)
+	}
+
+	withdrawn := new(big.Int).Add(first.Amount, second.Amount)
+	info, err = client.GetVesting(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get vesting after withdrawals: %v", err)
+	}
+	if info.WithdrawnAmount.Cmp(withdrawn) != 0 {
+		t.Fatalf("withdrawn = %s, want %s", info.WithdrawnAmount, withdrawn)
+	}
+
+	// Let the ledger clock move past the second withdrawal first. A refund pays
+	// the payee whatever has vested since the last withdrawal, and Soroban
+	// simulates against the latest closed ledger: if that is still the ledger
+	// of the withdrawal, nothing new has vested, the simulation records no
+	// payee transfer, and the transaction then traps on its footprint once a
+	// later ledger has vested more.
+	time.Sleep(15 * time.Second)
+	if _, err := client.Refund(ctx, created.EscrowID); err != nil {
+		t.Fatalf("refund: %v", err)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status: %v", err)
+	} else if status != escrow.EscrowStatusRefunded {
+		t.Fatalf("status = %s, want Refunded", status)
+	}
+	// A settled stream stays readable, with nothing left to claim.
+	info, err = client.GetVesting(ctx, created.EscrowID)
+	if err != nil {
+		t.Fatalf("get vesting after refund: %v", err)
+	}
+	// The refund pays the payee what vested since their last withdrawal, and
+	// the contract records that payout as withdrawn, so the total grows but
+	// never past the amount locked.
+	if info.ClaimableAmount.Sign() != 0 || info.WithdrawnAmount.Cmp(withdrawn) <= 0 || info.WithdrawnAmount.Cmp(total) > 0 {
+		t.Fatalf("settled stream claimable %s withdrawn %s", info.ClaimableAmount, info.WithdrawnAmount)
+	}
+	if _, err := client.Withdraw(ctx, created.EscrowID, payee); !errors.Is(err, escrow.ErrNotFunded) {
+		t.Fatalf("withdraw after refund = %v, want ErrNotFunded", err)
+	}
+}
+
+func TestIntegrationBulkReadsNextIDAndAllowedTokens(t *testing.T) {
 	client := integrationClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -589,5 +801,66 @@ func TestIntegrationUniqueCreateRetryRecoversEscrowID(t *testing.T) {
 	}
 	if recovered == nil || *recovered != created.EscrowID {
 		t.Fatalf("recovered id = %v, want %d", recovered, created.EscrowID)
+
+	if _, err := client.GetAllowedTokens(ctx); err != nil {
+		t.Fatalf("get allowed tokens: %v", err)
+	}
+
+	before, err := client.NextEscrowID(ctx)
+	if err != nil {
+		t.Fatalf("next escrow id before create: %v", err)
+	}
+
+	payee := keypair.MustRandom().Address()
+	amount := big.NewInt(10_000_000)
+	created, err := client.CreateEscrow(ctx, escrow.CreateEscrowParams{
+		Payer:        signer.Address(),
+		Payee:        payee,
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       amount,
+		ConditionRef: fmt.Sprintf("go-sdk-bulk-%d", time.Now().UnixNano()),
+		Releaser:     signer.Address(),
+	})
+	if err != nil {
+		t.Fatalf("create escrow: %v", err)
+	}
+
+	after, err := client.NextEscrowID(ctx)
+	if err != nil {
+		t.Fatalf("next escrow id after create: %v", err)
+	}
+	if after <= before {
+		t.Fatalf("next escrow id did not advance: before=%d after=%d", before, after)
+	}
+
+	const unknownID uint64 = 9_999_999_999
+	got, err := client.GetEscrows(ctx, []uint64{created.EscrowID, unknownID, created.EscrowID})
+	if err != nil {
+		t.Fatalf("get escrows: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2", len(got))
+	}
+	if got[created.EscrowID] == nil || got[created.EscrowID].Amount.Cmp(amount) != 0 || got[created.EscrowID].Payee != payee {
+		t.Fatalf("got[%d] = %+v, want amount %s / payee %s", created.EscrowID, got[created.EscrowID], amount, payee)
+	}
+	if entry, ok := got[unknownID]; !ok || entry != nil {
+		t.Fatalf("got[%d] = %+v (present=%t), want nil entry", unknownID, entry, ok)
+	}
+
+	if _, err := client.Release(ctx, created.EscrowID); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	afterSettle, err := client.GetEscrows(ctx, []uint64{created.EscrowID})
+	if err != nil {
+		t.Fatalf("get escrows after release: %v", err)
+	}
+	if entry, ok := afterSettle[created.EscrowID]; !ok || entry != nil {
+		t.Fatalf("reclaimed escrow %d = %+v (present=%t), want nil", created.EscrowID, entry, ok)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status after release: %v", err)
+	} else if status != escrow.EscrowStatusReleased {
+		t.Fatalf("status = %s, want Released", status)
 	}
 }
