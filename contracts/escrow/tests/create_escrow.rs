@@ -794,17 +794,20 @@ fn create_escrows_needs_one_payer_authorization_covering_every_transfer() {
         args: (payer.clone(), contract_id.clone(), 1i128).into_val(&env),
         sub_invokes: &[],
     };
+    let transfers = [transfer.clone(), transfer.clone(), transfer];
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrows",
+        args: (payer.clone(), items.clone()).into_val(&env),
+        sub_invokes: &transfers,
+    };
     let ids = client
         .mock_auths(&[MockAuth {
             address: &payer,
-            invoke: &MockAuthInvoke {
-                contract: &contract_id,
-                fn_name: "create_escrows",
-                args: (payer.clone(), items.clone()).into_val(&env),
-                sub_invokes: &[transfer.clone(), transfer.clone(), transfer],
-            },
+            invoke: &create,
         }])
         .create_escrows(&payer, &items);
+    auth::assert_auth_tree(&env, &payer, &create);
 
     assert_eq!(ids.len(), 3);
     assert_eq!(token_client.balance(&payer), 97);
