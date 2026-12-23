@@ -591,6 +591,39 @@ fn opted_in_self_payee_creation_requires_the_payer_once() {
 }
 
 #[test]
+fn unique_creation_requires_exact_payer_tree_with_nested_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(EscrowContract, (Vec::<Address>::new(&env), Address::generate(&env)));
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition_ref = String::from_str(&env, "exact-unique-auth");
+    let transfer = MockAuthInvoke {
+        contract: &token_id, fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let create = MockAuthInvoke {
+        contract: &contract_id, fn_name: "create_escrow_with_uniqueness",
+        args: (payer.clone(), payee.clone(), token_id.clone(), 300i128,
+            condition_ref.clone(), releaser.clone(), None::<u64>, false,
+            None::<Address>, None::<Address>, None::<u32>, true).into_val(&env),
+        sub_invokes: &[transfer],
+    };
+    env.mock_auths(&[MockAuth { address: &payer, invoke: &create }]);
+    let id = client.create_escrow_with_uniqueness(&payer, &payee, &token_id, &300,
+        &condition_ref, &releaser, &None, &false, &None, &None, &None, &true);
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(token.balance(&payer), 700);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
+    assert_eq!(client.get_unique_escrow(&payer, &condition_ref), Some(id));
+}
+
+#[test]
 fn creation_rejects_a_wrong_signer_even_with_the_exact_transfer_tree() {
     let env = Env::default();
     env.mock_all_auths(); // authorize fixture minting only
@@ -749,7 +782,7 @@ fn create_escrows_needs_one_payer_authorization_covering_every_transfer() {
     env.mock_all_auths();
     asset.mint(&payer, &100);
     env.set_auths(&[]);
-    let items = batch_of(&env, &token, 2);
+    let items = batch_of(&env, &token, 3);
 
     // Nobody signed: nothing is created.
     assert!(client.try_create_escrows(&payer, &items).is_err());
@@ -768,13 +801,13 @@ fn create_escrows_needs_one_payer_authorization_covering_every_transfer() {
                 contract: &contract_id,
                 fn_name: "create_escrows",
                 args: (payer.clone(), items.clone()).into_val(&env),
-                sub_invokes: &[transfer.clone(), transfer],
+                sub_invokes: &[transfer.clone(), transfer.clone(), transfer],
             },
         }])
         .create_escrows(&payer, &items);
 
-    assert_eq!(ids.len(), 2);
-    assert_eq!(token_client.balance(&payer), 98);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(token_client.balance(&payer), 97);
 }
 
 #[test]
