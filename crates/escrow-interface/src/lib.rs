@@ -13,6 +13,7 @@ pub enum EscrowStatus {
     Released,
     Refunded,
     Cancelled,
+    PartiallyReleased,
 }
 
 /// A direct release recipient and its share in basis points.

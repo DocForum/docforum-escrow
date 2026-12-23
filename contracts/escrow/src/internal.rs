@@ -383,7 +383,9 @@ impl EscrowContract {
             }
             (EscrowStatus::Released, None) => (data.amount, 0),
             (EscrowStatus::Refunded | EscrowStatus::Cancelled, None) => (0, data.amount),
-            (EscrowStatus::Funded, _) => return Err(Error::NotFunded),
+            (EscrowStatus::Funded | EscrowStatus::PartiallyReleased, _) => {
+                return Err(Error::NotFunded);
+            }
         };
         let notify_payee = data.notify_payee && settled == EscrowStatus::Released;
         if settled == EscrowStatus::Released
@@ -448,6 +450,30 @@ impl EscrowContract {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Escrow(escrow_id));
+        }
+        if let Some(mut tranches) = env
+            .storage()
+            .persistent()
+            .get::<_, Vec<MilestoneTranche>>(&DataKey::Milestones(escrow_id))
+        {
+            if settled == EscrowStatus::Released {
+                for idx in 0..tranches.len() {
+                    if let Some(mut tranche) = tranches.get(idx) {
+                        if !tranche.released {
+                            tranche.released = true;
+                            tranches.set(idx, tranche);
+                        }
+                    }
+                }
+                env.storage()
+                    .persistent()
+                    .set(&DataKey::Milestones(escrow_id), &tranches);
+            }
+            env.storage().persistent().extend_ttl(
+                &DataKey::Milestones(escrow_id),
+                SETTLED_ESCROW_TTL_THRESHOLD,
+                SETTLED_ESCROW_EXTEND_TO,
+            );
         }
         env.storage().persistent().extend_ttl(
             &DataKey::Status(escrow_id),
@@ -543,7 +569,7 @@ impl EscrowContract {
             }
         }
         let action = match &data.status {
-            EscrowStatus::Funded => symbol_short!("created"),
+            EscrowStatus::Funded | EscrowStatus::PartiallyReleased => symbol_short!("created"),
             EscrowStatus::Released => symbol_short!("released"),
             EscrowStatus::Refunded => symbol_short!("refunded"),
             EscrowStatus::Cancelled => symbol_short!("cancelled"),
@@ -565,6 +591,7 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("Released"),
             EscrowStatus::Refunded => symbol_short!("Refunded"),
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
+            EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
@@ -600,7 +627,7 @@ impl EscrowContract {
     ) -> Result<EscrowData, Error> {
         let data = Self::load(env, escrow_id)?;
         Self::check_single_caller(&data, caller)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Self::check_pooled_fully_funded(env, escrow_id, &data)?;
         Ok(data)
     }
@@ -626,7 +653,7 @@ impl EscrowContract {
         if !timeout_passed {
             Self::check_single_caller(&data, caller)?;
         }
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Ok(data)
     }
 
@@ -642,7 +669,7 @@ impl EscrowContract {
         let loaded = Self::load(env, escrow_id)?;
         if caller == &loaded.payee {
             Self::reject_pooled(env, escrow_id)?;
-            Self::check_funded(&loaded)?;
+            Self::check_active(&loaded)?;
             Ok((loaded, true))
         } else {
             Ok((Self::refund_checks(env, escrow_id, caller)?, false))
@@ -761,6 +788,18 @@ impl EscrowContract {
             return Err(Error::NotFunded);
         }
         Ok(())
+    }
+
+    /// Active (non-terminal) status check: allows both `Funded` and
+    /// `PartiallyReleased` (milestone escrows with remaining unreleased
+    /// tranches). Terminal statuses return `NotFunded`.
+    pub(crate) fn check_active(data: &EscrowData) -> Result<(), Error> {
+        match data.status {
+            EscrowStatus::Funded | EscrowStatus::PartiallyReleased => Ok(()),
+            EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled => {
+                Err(Error::NotFunded)
+            }
+        }
     }
 
     /// Loads a pooled escrow's immutable funding config, or errors

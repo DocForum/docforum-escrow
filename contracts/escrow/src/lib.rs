@@ -96,6 +96,7 @@ mod attestation;
 mod create;
 mod internal;
 mod layout;
+mod milestones;
 mod pause;
 mod payee_transfer;
 mod pooled;

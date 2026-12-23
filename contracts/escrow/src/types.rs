@@ -11,6 +11,9 @@ pub enum EscrowStatus {
     /// The payer withdrew the funds before the payee accepted — see
     /// docs/adr/0010. Terminal, like `Released` and `Refunded`.
     Cancelled,
+    /// One or more milestone tranches have been released while at least one
+    /// tranche remains unreleased (issue #21, docs/adr/0016). Non-terminal.
+    PartiallyReleased,
 }
 
 /// What one `settle_many` operation does to its escrow (issue #29).
@@ -224,6 +227,28 @@ pub struct VestingInfo {
     pub claimable_amount: i128,
 }
 
+/// One tranche of a contract-level milestone escrow (issue #21, docs/adr/0016).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneTranche {
+    /// Tranche payout amount in the token's smallest unit (strictly positive).
+    pub amount: i128,
+    /// Whether this tranche has already been released to the payee.
+    pub released: bool,
+}
+
+/// Emitted when one tranche of a milestone escrow is released (issue #21, docs/adr/0016).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReleased {
+    #[topic]
+    pub escrow_id: u64,
+    #[topic]
+    pub index: u32,
+    pub amount: i128,
+    pub remaining: i128,
+}
+
 #[contracttype]
 pub enum DataKey {
     Escrow(u64),
@@ -259,6 +284,9 @@ pub enum DataKey {
     RecurringSchedule(u64),
     /// Issue #115: next schedule id counter.
     NextScheduleId,
+    /// Milestone escrows only (issue #21, docs/adr/0016): tranche schedule and
+    /// per-tranche release flags.
+    Milestones(u64),
 }
 
 /// Emitted by `pause` (docs/adr/0011). Carries the custodian that flipped

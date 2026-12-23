@@ -42,7 +42,7 @@ impl EscrowContract {
         Self::extend_instance_ttl(&env);
         let mut data = Self::load(&env, escrow_id)?;
         Self::check_approvals(&env, &data, &approvers)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Self::check_pooled_fully_funded(&env, escrow_id, &data)?;
 
         Self::settle_full(&env, escrow_id, &mut data, EscrowStatus::Released)
@@ -199,7 +199,7 @@ impl EscrowContract {
         // See `refund`: pooled escrows never push refunds (docs/adr/0011).
         Self::reject_pooled(&env, escrow_id)?;
         Self::check_approvals(&env, &data, &approvers)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
 
         Self::settle_full(&env, escrow_id, &mut data, EscrowStatus::Refunded)
     }
