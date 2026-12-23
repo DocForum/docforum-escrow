@@ -296,20 +296,47 @@ fn split_creation_requires_exact_payer_tree_with_nested_transfer() {
     let contract_id = client.address.clone();
     let condition_ref = String::from_str(&env, "exact-split-auth");
     let transfer = MockAuthInvoke {
-        contract: &token_id, fn_name: "transfer",
+        contract: &token_id,
+        fn_name: "transfer",
         args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
         sub_invokes: &[],
     };
     let create = MockAuthInvoke {
-        contract: &contract_id, fn_name: "create_split_escrow",
-        args: (payer.clone(), payees.clone(), token_id.clone(), 300i128,
-            condition_ref.clone(), releaser.clone(), None::<u64>, false,
-            None::<Address>, None::<Address>, None::<u32>).into_val(&env),
+        contract: &contract_id,
+        fn_name: "create_split_escrow",
+        args: (
+            payer.clone(),
+            payees.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            false,
+            None::<Address>,
+            None::<Address>,
+            None::<u32>,
+        )
+            .into_val(&env),
         sub_invokes: &[transfer],
     };
-    env.mock_auths(&[MockAuth { address: &payer, invoke: &create }]);
-    let id = client.create_split_escrow(&payer, &payees, &token_id, &300,
-        &condition_ref, &releaser, &None, &false, &None, &None, &None);
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+    let id = client.create_split_escrow(
+        &payer,
+        &payees,
+        &token_id,
+        &300,
+        &condition_ref,
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+    );
     auth::assert_auth_tree(&env, &payer, &create);
     assert_eq!(token.balance(&payer), 700);
     assert_eq!(client.get_status(&id), EscrowStatus::Funded);
