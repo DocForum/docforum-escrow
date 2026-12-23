@@ -657,7 +657,7 @@ reason and exit condition in `docs/supply-chain.md`.
   tests in `sdk/tests/transaction-lifecycle.test.ts`.
 
 ## Phase E7 — Verification, testing & release engineering
-- [ ] Assert exact auth trees throughout contract tests (issue #105). `create_escrow`, `release`, `refund`, and the lifecycle amendments `cancel`, `top_up`, `transfer_payee`, `extend_refund_after`, `rotate_releaser` and `rotate_releaser_with_approvals` now compare complete trees and cover wrong-signer and missing-party regressions; remaining contract-test modules still need conversion.
+- [x] Assert exact auth trees throughout contract tests (issues #105 and #525). In addition to `create_escrow`, `release`, `refund` and lifecycle amendments, `create_streamed_escrow`, `create_split_escrow`, `create_escrow_with_uniqueness`, three-item `create_escrows`, `withdraw` and `settle` now pin complete authorization trees, including nested funding transfers and signer-specific payout authorization.
 - [x] Contract version and reproducible build provenance exposed in the
   contract interface and WASM metadata (issue #52).
 - [x] **Storage and resource optimisation guided by benchmarks (issue #98)** — `get_status` reads a dedicated persistent status value instead of decoding `EscrowData`. Benchmarks showed that moving `NextId` to persistent storage raised creation costs, so it remains in instance storage. The added status record improves `get_status` while adding writes to creation and settlement. Storage layout changed, so deploy as a new testnet contract ID under ADR 0005 and let existing escrows settle on their original contract.
