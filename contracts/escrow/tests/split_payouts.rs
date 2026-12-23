@@ -1,9 +1,12 @@
 use docforum_escrow::{Error, EscrowContract, EscrowContractClient, EscrowStatus, PayeeShare};
 use soroban_sdk::{
-    testutils::Address as _,
+    testutils::{Address as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, String, Vec,
+    Address, Env, IntoVal, String, Vec,
 };
+
+#[path = "common/auth.rs"]
+mod auth;
 
 fn setup<'a>(env: &Env) -> (EscrowContractClient<'a>, TokenClient<'a>, Address, Address) {
     let admin = Address::generate(env);
@@ -277,4 +280,37 @@ fn split_release_amounts_match_the_direct_formula_across_a_sweep() {
         );
         assert_eq!(token.balance(&client.address), 0, "amount {amount}");
     }
+}
+
+#[test]
+fn split_creation_requires_exact_payer_tree_with_nested_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, token, token_id, payer) = setup(&env);
+    let releaser = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    let mut payees = Vec::new(&env);
+    payees.push_back(share(&env, &first, 5_000));
+    payees.push_back(share(&env, &second, 5_000));
+    let contract_id = client.address.clone();
+    let condition_ref = String::from_str(&env, "exact-split-auth");
+    let transfer = MockAuthInvoke {
+        contract: &token_id, fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let create = MockAuthInvoke {
+        contract: &contract_id, fn_name: "create_split_escrow",
+        args: (payer.clone(), payees.clone(), token_id.clone(), 300i128,
+            condition_ref.clone(), releaser.clone(), None::<u64>, false,
+            None::<Address>, None::<Address>, None::<u32>).into_val(&env),
+        sub_invokes: &[transfer],
+    };
+    env.mock_auths(&[MockAuth { address: &payer, invoke: &create }]);
+    let id = client.create_split_escrow(&payer, &payees, &token_id, &300,
+        &condition_ref, &releaser, &None, &false, &None, &None, &None);
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(token.balance(&payer), 700);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
 }
