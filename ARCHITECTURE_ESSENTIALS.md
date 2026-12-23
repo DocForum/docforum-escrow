@@ -496,8 +496,8 @@ change was involved.
 
 ### GitHub Action
 
-The reusable [`action/`](action) runs `create`, `release`, `refund`, and
-`status` modes with the SDK. It defaults to Stellar testnet, masks the signer
+The reusable [`action/`](action) runs `create`, `release`, `refund`, `show`, and `status`
+modes with the SDK, writes a job summary, defaults to Stellar testnet, masks the signer
 secret, rejects mainnet configuration, and refuses fork-origin `pull_request`
 events before reading secrets. The generated `action/dist/` bundle is not
 committed; workflows must install `sdk/` and `action/` dependencies and build
