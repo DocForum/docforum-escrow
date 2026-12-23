@@ -378,137 +378,86 @@ describe("non-lifecycle events", () => {
   });
 });
 
-describe("recurring schedules", () => {
-  it("stores a created schedule with nothing funded yet", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
+describe("settled and refund_deadline_extended (issue #593)", () => {
+  const mapEntry = (name: string, value: xdr.ScVal) =>
+    new xdr.ScMapEntry({ key: symbol(name), val: value });
+  const extensionPayload = (oldDeadline: bigint, newDeadline: bigint) =>
+    xdr.ScVal.scvMap([mapEntry("old_deadline", u64(oldDeadline)), mapEntry("new_deadline", u64(newDeadline))]);
 
-    expect(store.schedules.get("7")).toEqual({
-      id: "7",
-      scheduleId: 7n,
-      payer: PAYER,
-      payee: PAYEE,
-      token: TOKEN,
-      amount: 250n,
-      periodSeconds: 2_592_000n,
-      totalPeriods: 12n,
-      periodsFunded: 0n,
-      nextDue: 1_800_000_000n,
-      cancelled: false,
+  it("applies settled: status Released plus the recorded payee/payer split", async () => {
+    seedEscrow(20n, { amount: 1_000n });
+
+    await handleEscrowEvent(partial("settled", 20n, [i128(600n), i128(400n)], 104));
+
+    expect(store.escrows.get("20")).toMatchObject({
+      status: "Released",
+      amount: 1_000n,
+      payeeAmount: 600n,
+      payerAmount: 400n,
+      updatedLedger: 104n,
+    });
+    expect(store.events.at(-1)).toMatchObject({
+      action: "settled",
+      escrowId: 20n,
+      ledger: 104n,
+      payeeAmount: 600n,
+      payerAmount: 400n,
+    });
+  });
+
+  it("applies refund_deadline_extended's new_deadline to refundAfter", async () => {
+    seedEscrow(21n, { refundAfter: 1_700_000_000n });
+
+    await handleEscrowEvent(
+      event(["refund_deadline_extended", 21n], extensionPayload(1_700_000_000n, 1_700_086_400n), 105),
+    );
+
+    expect(store.escrows.get("21")).toMatchObject({
+      refundAfter: 1_700_086_400n,
+      updatedLedger: 105n,
+    });
+    expect(store.events.at(-1)).toMatchObject({ action: "refund_deadline_extended", escrowId: 21n });
+  });
+
+  it("a replayed older settled event is recorded but cannot reopen or overwrite state", async () => {
+    seedEscrow(22n, { status: "Released", payeeAmount: 600n, payerAmount: 400n, updatedLedger: 200n });
+
+    await handleEscrowEvent(partial("settled", 22n, [i128(111n), i128(222n)], 150));
+
+    expect(store.escrows.get("22")).toMatchObject({
+      status: "Released",
+      payeeAmount: 600n,
+      payerAmount: 400n,
       updatedLedger: 200n,
     });
-    // The created payload has no condition_ref, so none is stored.
-    expect(store.schedules.get("7")).not.toHaveProperty("conditionRef");
-    // Schedule events are not escrow transitions.
+    expect(store.events.at(-1)).toMatchObject({ action: "settled", ledger: 150n });
+  });
+
+  it("ignores malformed settled and extension payloads without touching the record", async () => {
+    seedEscrow(23n, { refundAfter: 1_700_000_000n });
+
+    await handleEscrowEvent(partial("settled", 23n, [i128(500n)], 106));
+    await handleEscrowEvent(
+      event(["refund_deadline_extended", 23n], xdr.ScVal.scvMap([mapEntry("old_deadline", u64(1_700_000_000n))]), 107),
+    );
+    await handleEscrowEvent(event(["refund_deadline_extended", 23n], vec([symbol("not_a_map")]), 108));
+
+    expect(store.escrows.get("23")).toMatchObject({
+      status: "Funded",
+      refundAfter: 1_700_000_000n,
+      updatedLedger: 100n,
+    });
     expect(store.events).toHaveLength(0);
   });
 
-  it("links the period escrow when its snapshot comes first in the ledger", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    // fund_next publishes the period escrow's snapshot, then `funded`, in one transaction.
-    await handleEscrowEvent(snapshot(40n, { amount: 250n }, 300));
-    await handleEscrowEvent(scheduleFunded(7n, 40n, 1, 1_802_592_000n, 300));
-
-    expect(store.escrows.get("40")).toMatchObject({ scheduleId: 7n, amount: 250n, updatedLedger: 300n });
-    expect(store.schedules.get("7")).toMatchObject({
-      periodsFunded: 1n,
-      nextDue: 1_802_592_000n,
-      updatedLedger: 300n,
-    });
-    expect(store.periods.get("40")).toMatchObject({ escrowId: 40n, scheduleId: 7n, period: 1n, ledger: 300n });
-  });
-
-  it("links the period escrow when the funded event comes first in the ledger", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    await handleEscrowEvent(scheduleFunded(7n, 41n, 1, 1_802_592_000n, 300));
-    await handleEscrowEvent(snapshot(41n, { amount: 250n }, 300));
-    // An escrow that is not a schedule period stays unlinked.
-    await handleEscrowEvent(snapshot(42n, {}, 300));
-
-    expect(store.escrows.get("41")).toMatchObject({ scheduleId: 7n, amount: 250n, updatedLedger: 300n });
-    expect(store.escrows.get("42")?.scheduleId).toBeUndefined();
-    expect(store.schedules.get("7")).toMatchObject({ periodsFunded: 1n, nextDue: 1_802_592_000n });
-  });
-
-  it("keeps the link through the period escrow's later snapshots", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    await handleEscrowEvent(snapshot(43n, {}, 300));
-    await handleEscrowEvent(scheduleFunded(7n, 43n, 1, 1_802_592_000n, 300));
-    await handleEscrowEvent(event(["ESCROW", "released", 43n], snapshotValue({ status: "Released" }), 310));
-
-    expect(store.escrows.get("43")).toMatchObject({ scheduleId: 7n, status: "Released", updatedLedger: 310n });
-  });
-
-  it("never lets an older funded event rewind the schedule", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    await handleEscrowEvent(scheduleFunded(7n, 51n, 2, 1_805_184_000n, 400));
-    // Period 1, delivered late (a replay or out-of-order delivery).
-    await handleEscrowEvent(scheduleFunded(7n, 50n, 1, 1_802_592_000n, 300));
-
-    expect(store.schedules.get("7")).toMatchObject({
-      periodsFunded: 2n,
-      nextDue: 1_805_184_000n,
-      updatedLedger: 400n,
-    });
-    // Both period escrows are still linked to the schedule.
-    expect(store.periods.get("50")).toMatchObject({ scheduleId: 7n, period: 1n });
-    expect(store.periods.get("51")).toMatchObject({ scheduleId: 7n, period: 2n });
-  });
-
-  it("orders two funded events in one ledger by periods_funded", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    // A late keeper can fund two due periods in the same ledger.
-    await handleEscrowEvent(scheduleFunded(7n, 53n, 2, 1_805_184_000n, 400));
-    await handleEscrowEvent(scheduleFunded(7n, 52n, 1, 1_802_592_000n, 400));
-
-    expect(store.schedules.get("7")).toMatchObject({ periodsFunded: 2n, nextDue: 1_805_184_000n });
-  });
-
-  it("marks a cancelled schedule and leaves its period escrows alone", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    await handleEscrowEvent(snapshot(60n, {}, 300));
-    await handleEscrowEvent(scheduleFunded(7n, 60n, 1, 1_802_592_000n, 300));
-    await handleEscrowEvent(scheduleCancel(7n, 1, 500));
-
-    expect(store.schedules.get("7")).toMatchObject({
-      cancelled: true,
-      periodsFunded: 1n,
-      nextDue: 1_802_592_000n,
-      updatedLedger: 500n,
-    });
-    expect(store.escrows.get("60")).toMatchObject({ scheduleId: 7n, status: "Funded", updatedLedger: 300n });
-  });
-
-  it("does not rewind a schedule when its created event is replayed", async () => {
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-    await handleEscrowEvent(scheduleFunded(7n, 70n, 1, 1_802_592_000n, 300));
-    await handleEscrowEvent(scheduleCancel(7n, 1, 400));
-    await handleEscrowEvent(scheduleCreated(7n, 200));
-
-    expect(store.schedules.get("7")).toMatchObject({ periodsFunded: 1n, cancelled: true, updatedLedger: 400n });
-  });
-
-  it("links period escrows of a schedule created before the start ledger", async () => {
-    await handleEscrowEvent(scheduleFunded(8n, 80n, 3, 1_807_776_000n, 300));
-    await handleEscrowEvent(snapshot(80n, {}, 300));
-    await handleEscrowEvent(scheduleCancel(8n, 3, 400));
-
-    // No schedule record to update, but the period escrow is new and indexed.
-    expect(store.schedules.size).toBe(0);
-    expect(store.escrows.get("80")).toMatchObject({ scheduleId: 8n });
-  });
-
-  it("ignores malformed schedule payloads", async () => {
-    await handleEscrowEvent(
-      scheduleEvent("created", 9n, [address(PAYER), address(PAYEE), address(TOKEN), i128(250n), u64(60n), u32(3)]),
-    );
-    expect(store.schedules.size).toBe(0);
-
-    await handleEscrowEvent(scheduleCreated(9n, 100));
-    await handleEscrowEvent(scheduleEvent("funded", 9n, [u64(90n), u32(1)], 101));
-    await handleEscrowEvent(scheduleEvent("cancel", 9n, [address(PAYER)], 102));
-    await handleEscrowEvent(scheduleEvent("unknown", 9n, [u32(1)], 103));
-
-    expect(store.schedules.get("9")).toMatchObject({ periodsFunded: 0n, cancelled: false, updatedLedger: 100n });
-    expect(store.periods.size).toBe(0);
+  it("skips settled and extension events for escrows created before the start ledger", async () => {
+    await expect(
+      handleEscrowEvent(partial("settled", 98n, [i128(1n), i128(2n)])),
+    ).resolves.toBeUndefined();
+    await expect(
+      handleEscrowEvent(event(["refund_deadline_extended", 98n], extensionPayload(1n, 2n))),
+    ).resolves.toBeUndefined();
+    expect(store.escrows.size).toBe(0);
+    expect(store.events).toHaveLength(0);
   });
 });

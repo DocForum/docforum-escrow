@@ -29,7 +29,23 @@ const QUERY_VERSION = "2.25.0";
 //   accepted  -> (escrow_id) (payee, accepted_at)
 //   contrib   -> (escrow_id) (payer, amount, funded)
 //   claimed   -> (escrow_id) (contributor, refund_amount)
-const PARTIAL_TOPICS = ["pay_xfer", "rotate", "top_up", "accepted", "contrib", "claimed"] as const;
+// Split settlement and refund-deadline extension publish their own narrow
+// topics too (issue #593): `settle` emits `settled` with
+// (escrow_id) (payee_amount, payer_amount) — no ESCROW snapshot, because the
+// record is reclaimed on settlement (docs/adr/0013) — and
+// `extend_refund_after` emits the `#[contractevent]` topic
+// `refund_deadline_extended` with (escrow_id) and a map payload carrying
+// old_deadline/new_deadline.
+const PARTIAL_TOPICS = [
+  "pay_xfer",
+  "rotate",
+  "top_up",
+  "accepted",
+  "contrib",
+  "claimed",
+  "settled",
+  "refund_deadline_extended",
+] as const;
 
 // Recurring schedules (issue #594) publish `(schedule, action, schedule_id)`:
 //   created -> (payer, payee, token, amount, period_seconds, total_periods, first_due)

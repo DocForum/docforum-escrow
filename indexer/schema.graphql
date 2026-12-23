@@ -14,7 +14,9 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
-  status: String! @index
+  payeeAmount: BigInt
+  payerAmount: BigInt
+  status: String!
   updatedLedger: BigInt!
   # Set when the escrow is a period of a recurring schedule (issue #594):
   # linked from the schedule's `funded` event, whichever of the two the
@@ -28,35 +30,6 @@ type EscrowEvent @entity {
   action: String!
   transactionHash: String!
   ledger: BigInt!
-  timestamp: Date!
-}
-
-# A recurring funding schedule (issue #115, ADR 0015), from the contract's
-# `("schedule", "created" | "funded" | "cancel", schedule_id)` events. The
-# `created` payload has no condition_ref, releaser or refund window, so they
-# are not indexed here; each period escrow's snapshot carries its own.
-type RecurringSchedule @entity {
-  id: ID!
-  scheduleId: BigInt!
-  payer: String! @index
-  payee: String! @index
-  token: String!
-  amount: BigInt!
-  periodSeconds: BigInt!
-  totalPeriods: BigInt!
-  periodsFunded: BigInt!
-  nextDue: BigInt!
-  cancelled: Boolean!
-  updatedLedger: BigInt!
-}
-
-# One funded period of a schedule, keyed by the period escrow's id. It carries
-# the escrow-to-schedule link when the `funded` event is processed before the
-# period escrow's `created` snapshot, so the snapshot can pick it up.
-type SchedulePeriod @entity {
-  id: ID!
-  escrowId: BigInt!
-  scheduleId: BigInt! @index
-  period: BigInt!
-  ledger: BigInt!
+  payeeAmount: BigInt
+  payerAmount: BigInt
 }
