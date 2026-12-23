@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   useEscrow,
   useEscrowActions,
@@ -7,7 +7,20 @@ import {
   type Escrow,
   type EscrowSigner,
 } from "@docforum/escrow-react";
-import { formatAmount, parseAmount, signerAddress } from "@docforum/escrow-sdk";
+import { parseAmount, signerAddress } from "@docforum/escrow-sdk";
+import {
+  LOCALES,
+  LOCALE_NAMES,
+  createTranslator,
+  detectLocale,
+  explainError,
+  formatDateTime,
+  formatLocalAmount,
+  formatPercentFromBps,
+  resolveLocale,
+  type Locale,
+  type Translate,
+} from "./i18n/index.js";
 import { connectWallet } from "./wallet.js";
 
 const configured = Boolean(import.meta.env.VITE_ESCROW_CONTRACT_ID);
@@ -29,18 +42,31 @@ const notice = {
   margin: "0.75rem 0",
 } as const;
 
-function shortTime(unixSeconds: bigint): string {
-  // Unix seconds fit in a JS number for any realistic deadline.
-  return new Date(Number(unixSeconds) * 1_000).toLocaleString();
+/** Splits a translated string around one `{name}` slot so markup can fill it. */
+function withSlot(t: Translate, key: Parameters<Translate>[0], name: string, node: ReactNode) {
+  const marker = "\u0001";
+  const [before = "", after = ""] = t(key, { [name]: marker }).split(marker);
+  return (
+    <>
+      {before}
+      {node}
+      {after}
+    </>
+  );
 }
 
-function Address({ value, viewer }: { value: string; viewer?: string }) {
+function Address({ value, viewer, t }: { value: string; viewer?: string; t: Translate }) {
   return (
     <code style={code}>
       {value}
-      {viewer === value ? " (you)" : ""}
+      {viewer === value ? t("you") : ""}
     </code>
   );
+}
+
+/** A refused/failed call: the code stays untranslated, its explanation is localised. */
+function refusal(t: Translate, error: { code: string; message: string }): string {
+  return `${t("refusedBeforeSigning", { code: error.code, explanation: explainError(t, error.code) })} (${t("originalMessage", { message: error.message })})`;
 }
 
 /**
@@ -48,110 +74,115 @@ function Address({ value, viewer }: { value: string; viewer?: string }) {
  * threat model T8 (releasers/threshold, refundAfter, refundTo) plus the fee
  * from ADR 0010 and the remaining `Escrow` fields.
  */
-function PayeeReview({ escrow, viewer }: { escrow: Escrow; viewer?: string }) {
+function PayeeReview({ escrow, viewer, t, locale }: { escrow: Escrow; viewer?: string; t: Translate; locale: Locale }) {
+  const time = (value: bigint) => formatDateTime(value, locale);
   const payerIsReleaser = escrow.releasers.includes(escrow.payer);
   const refundsElsewhere = escrow.refundTo !== escrow.payer;
   const fee =
     escrow.feeBps !== undefined
-      ? `${escrow.feeBps} bps (${(escrow.feeBps / 100).toFixed(2)}%) to ${escrow.feeRecipient ?? "—"}`
-      : "None — the payee receives the full amount";
+      ? t("feeValue", {
+          bps: escrow.feeBps,
+          percent: formatPercentFromBps(escrow.feeBps, locale),
+          recipient: escrow.feeRecipient ?? "—",
+        })
+      : t("feeNone");
 
   return (
-    <section aria-label="Payee review" style={{ border: "1px solid #d1d5db", borderRadius: 6, padding: "0.75rem 1rem" }}>
-      <h3 style={{ marginTop: 0 }}>Payee review — read this before accepting</h3>
+    <section aria-label={t("reviewLabel")} style={{ border: "1px solid #d1d5db", borderRadius: 6, padding: "0.75rem 1rem" }}>
+      <h3 style={{ marginTop: 0 }}>{t("reviewHeading")}</h3>
       <p style={muted}>
-        A <code>Funded</code> status only means the funds are locked under the releasers&apos; control. It does not
-        mean the funds are committed to the payee (threat model T8).
+        {withSlot(t, "reviewIntro", "funded", <code>Funded</code>)}
       </p>
 
       <dl style={row}>
-        <dt>Status</dt>
+        <dt>{t("rowStatus")}</dt>
         <dd style={cell}>{escrow.status}</dd>
 
-        <dt>Payer</dt>
+        <dt>{t("rowPayer")}</dt>
         <dd style={cell}>
-          <Address value={escrow.payer} viewer={viewer} />
+          <Address value={escrow.payer} viewer={viewer} t={t} />
         </dd>
 
-        <dt>Payee (release destination)</dt>
+        <dt>{t("rowPayee")}</dt>
         <dd style={cell}>
-          <Address value={escrow.payee} viewer={viewer} />
+          <Address value={escrow.payee} viewer={viewer} t={t} />
         </dd>
 
-        <dt>Amount</dt>
+        <dt>{t("rowAmount")}</dt>
         <dd style={cell}>
-          {formatAmount(escrow.amount, XLM_DECIMALS)} ({escrow.amount.toString()} stroops)
+          {t("rowAmountValue", {
+            amount: formatLocalAmount(escrow.amount, XLM_DECIMALS, locale),
+            stroops: escrow.amount.toString(),
+          })}
         </dd>
 
-        <dt>Token</dt>
+        <dt>{t("rowToken")}</dt>
         <dd style={cell}>
-          <Address value={escrow.token} />
+          <Address value={escrow.token} t={t} />
         </dd>
 
-        <dt>Condition ref (public)</dt>
+        <dt>{t("rowConditionRef")}</dt>
         <dd style={cell}>
           <code style={code}>{escrow.conditionRef || "—"}</code>
         </dd>
 
-        <dt>Releasers / threshold</dt>
+        <dt>{t("rowReleasersThreshold")}</dt>
         <dd style={cell}>
-          {escrow.threshold} of {escrow.releasers.length} must approve a settlement
+          {t("thresholdValue", { threshold: escrow.threshold, total: escrow.releasers.length })}
         </dd>
 
-        <dt>Releaser addresses</dt>
+        <dt>{t("rowReleaserAddresses")}</dt>
         <dd style={cell}>
           <ul style={{ margin: 0, paddingLeft: "1.25rem" }}>
             {escrow.releasers.map((address) => (
               <li key={address}>
-                <Address value={address} viewer={viewer} />
+                <Address value={address} viewer={viewer} t={t} />
               </li>
             ))}
           </ul>
         </dd>
 
-        <dt>Refund after (deadline)</dt>
+        <dt>{t("rowRefundAfter")}</dt>
         <dd style={cell}>
           {escrow.refundAfter === undefined
-            ? "No deadline — refunds stay releaser-only"
-            : `${shortTime(escrow.refundAfter)} (unix ${escrow.refundAfter.toString()})`}
+            ? t("noDeadline")
+            : t("deadlineValue", { time: time(escrow.refundAfter), unix: escrow.refundAfter.toString() })}
         </dd>
 
-        <dt>Refund destination</dt>
+        <dt>{t("rowRefundDestination")}</dt>
         <dd style={cell}>
-          <Address value={escrow.refundTo} viewer={viewer} />
-          {refundsElsewhere ? " — refunds do not go back to the payer" : " (the payer)"}
+          <Address value={escrow.refundTo} viewer={viewer} t={t} />
+          {refundsElsewhere ? t("refundNotToPayer") : t("refundToPayer")}
         </dd>
 
-        <dt>Release not before</dt>
+        <dt>{t("rowReleaseNotBefore")}</dt>
         <dd style={cell}>
           {escrow.releaseNotBefore === undefined
-            ? "None — release is not time-locked"
-            : shortTime(escrow.releaseNotBefore)}
+            ? t("notTimeLocked")
+            : time(escrow.releaseNotBefore)}
         </dd>
 
-        <dt>Fee</dt>
+        <dt>{t("rowFee")}</dt>
         <dd style={cell}>{fee}</dd>
 
-        <dt>Payee callback</dt>
-        <dd style={cell}>{escrow.notifyPayee ? "Yes — release calls the payee's contract hook" : "No"}</dd>
+        <dt>{t("rowCallback")}</dt>
+        <dd style={cell}>{escrow.notifyPayee ? t("callbackYes") : t("callbackNo")}</dd>
 
-        <dt>Acceptance</dt>
+        <dt>{t("rowAcceptance")}</dt>
         <dd style={cell}>
-          {escrow.requiresAcceptance ? "Required" : "Not required"} ·{" "}
-          {escrow.acceptedAt === undefined ? "not accepted yet" : `accepted ${shortTime(escrow.acceptedAt)}`}
+          {escrow.requiresAcceptance ? t("acceptanceRequired") : t("acceptanceNotRequired")} ·{" "}
+          {escrow.acceptedAt === undefined ? t("notAcceptedYet") : t("acceptedAt", { time: time(escrow.acceptedAt) })}
         </dd>
       </dl>
 
       {payerIsReleaser && (
         <p style={notice} role="note">
-          The payer is one of the releasers. The payer can therefore choose release or refund, so this escrow gives
-          the payee no independent settlement protection.
+          {t("payerIsReleaserNote")}
         </p>
       )}
       {refundsElsewhere && (
         <p style={notice} role="note">
-          A refund pays <code style={code}>{escrow.refundTo}</code>, not the payer. Funds can be reversed to that
-          address if the releasers refund or the deadline passes.
+          {withSlot(t, "refundElsewhereNote", "address", <code style={code}>{escrow.refundTo}</code>)}
         </p>
       )}
     </section>
@@ -161,8 +192,20 @@ function PayeeReview({ escrow, viewer }: { escrow: Escrow; viewer?: string }) {
 export function App() {
   const [escrowIdText, setEscrowIdText] = useState("0");
   const [signer, setSigner] = useState<EscrowSigner>();
-  const [walletStatus, setWalletStatus] = useState("Wallet not connected");
-  const [lastAction, setLastAction] = useState<string>();
+  // Status/result lines are stored as renderers so they re-translate when the
+  // locale changes instead of freezing the language they were created in.
+  const [locale, setLocale] = useState<Locale>(detectLocale);
+  const t = useMemo(() => createTranslator(locale), [locale]);
+  type Render = (t: Translate) => string;
+  const [walletStatus, setWalletStatusRaw] = useState<Render>(() => (tr: Translate) => tr("walletNotConnected"));
+  const setWalletStatus = (render: Render) => setWalletStatusRaw(() => render);
+  const [lastAction, setLastActionRaw] = useState<Render>();
+  const setLastAction = (render: Render | undefined) => setLastActionRaw(() => render);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = t("appTitle");
+  }, [locale, t]);
 
   const [payee, setPayee] = useState("");
   const [token, setToken] = useState(TESTNET_XLM_SAC);
@@ -205,9 +248,10 @@ export function App() {
     try {
       const connected = await connectWallet();
       setSigner(connected);
-      setWalletStatus(`Connected as ${connected.address}`);
+      setWalletStatus((tr) => tr("walletConnectedAs", { address: connected.address }));
     } catch (cause) {
-      setWalletStatus(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setWalletStatus(() => message);
     }
   }
 
@@ -223,14 +267,17 @@ export function App() {
               ? await actions.accept(escrowId)
               : await actions.cancel(escrowId);
       if (result.status === "success") {
-        setLastAction(`Sent — ${result.data.txHash}`);
+        const { txHash } = result.data;
+        setLastAction((tr) => tr("sent", { txHash }));
       } else if (result.status === "rejected") {
-        setLastAction("Rejected in wallet");
+        setLastAction((tr) => tr("rejectedInWallet"));
       } else {
-        setLastAction(`Refused before signing: ${result.error.code} — ${result.error.message}`);
+        const { error } = result;
+        setLastAction((tr) => refusal(tr, error));
       }
     } catch (cause) {
-      setLastAction(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setLastAction(() => message);
     }
   }
 
@@ -238,7 +285,7 @@ export function App() {
     event.preventDefault();
     setLastAction(undefined);
     if (!signer) {
-      setLastAction("Connect a wallet first — the payer signs the creation.");
+      setLastAction((tr) => tr("connectFirst"));
       return;
     }
     try {
@@ -261,48 +308,61 @@ export function App() {
         ...(refundTo.trim() === "" ? {} : { refundTo: refundTo.trim() }),
       });
       if (result.status === "success") {
-        setEscrowIdText(result.data.escrowId.toString());
-        setLastAction(`Created escrow #${result.data.escrowId} — ${result.data.txHash}`);
+        const id = result.data.escrowId.toString();
+        const { txHash } = result.data;
+        setEscrowIdText(id);
+        setLastAction((tr) => tr("createdEscrow", { id, txHash }));
       } else if (result.status === "rejected") {
-        setLastAction("Rejected in wallet");
+        setLastAction((tr) => tr("rejectedInWallet"));
       } else {
-        setLastAction(`Refused before signing: ${result.error.code} — ${result.error.message}`);
+        const { error } = result;
+        setLastAction((tr) => refusal(tr, error));
       }
     } catch (cause) {
-      setLastAction(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setLastAction(() => message);
     }
   }
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 760, margin: "2rem auto", lineHeight: 1.5 }}>
-      <h1>docforum-escrow browser demo</h1>
+      <p style={{ textAlign: "right", margin: 0 }}>
+        <label>
+          {t("language")}{" "}
+          <select value={locale} onChange={(event) => setLocale(resolveLocale(event.target.value))}>
+            {LOCALES.map((code) => (
+              <option key={code} value={code} lang={code}>
+                {LOCALE_NAMES[code]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </p>
+      <h1>{t("appTitle")}</h1>
       <p>
-        Testnet only.{" "}
-        {configured
-          ? "Creates, reviews, accepts, cancels, releases and refunds a real escrow through the SDK and React hooks."
-          : "Set VITE_ESCROW_CONTRACT_ID to a testnet deployment first."}
+        {t("testnetOnly")} {configured ? t("configuredIntro") : t("unconfiguredIntro")}
       </p>
 
       <section>
-        <h2>Wallet</h2>
-        <button onClick={onConnect}>Connect wallet</button>
-        <p>{walletStatus}</p>
+        <h2>{t("walletHeading")}</h2>
+        <button onClick={onConnect}>{t("connectWallet")}</button>
+        <p>{walletStatus(t)}</p>
       </section>
 
       <section>
-        <h2>Create escrow</h2>
+        <h2>{t("createHeading")}</h2>
         <form onSubmit={(event) => void onCreate(event)}>
           <p>
             <label>
-              Payee address <input size={58} value={payee} onChange={(event) => setPayee(event.target.value)} />
+              {t("payeeAddress")} <input size={58} value={payee} onChange={(event) => setPayee(event.target.value)} />
             </label>
           </p>
           <p>
             <label>
-              Releaser address{" "}
+              {t("releaserAddress")}{" "}
               <input
                 size={58}
-                placeholder="defaults to the connected wallet"
+                placeholder={t("releaserPlaceholder")}
                 value={releaser}
                 onChange={(event) => setReleaser(event.target.value)}
               />
@@ -310,18 +370,18 @@ export function App() {
           </p>
           <p>
             <label>
-              Token contract <input size={58} value={token} onChange={(event) => setToken(event.target.value)} />
+              {t("tokenContract")} <input size={58} value={token} onChange={(event) => setToken(event.target.value)} />
             </label>
           </p>
           <p>
             <label>
-              Amount ({XLM_DECIMALS}-decimal units){" "}
+              {t("amountLabel", { decimals: XLM_DECIMALS })}{" "}
               <input value={amountText} onChange={(event) => setAmountText(event.target.value)} />
             </label>
           </p>
           <p>
             <label>
-              Condition ref{" "}
+              {t("conditionRef")}{" "}
               <input
                 size={40}
                 value={conditionRef}
@@ -330,12 +390,12 @@ export function App() {
             </label>
             <br />
             <small style={muted}>
-              Public on-chain forever — use an opaque id, never personal or sensitive data.
+              {t("conditionRefWarning")}
             </small>
           </p>
           <p>
             <label>
-              Refund deadline (optional){" "}
+              {t("refundDeadlineOptional")}{" "}
               <input
                 type="datetime-local"
                 value={refundAfterText}
@@ -345,10 +405,10 @@ export function App() {
           </p>
           <p>
             <label>
-              Refund destination (optional){" "}
+              {t("refundDestinationOptional")}{" "}
               <input
                 size={58}
-                placeholder="defaults to the payer"
+                placeholder={t("refundToPlaceholder")}
                 value={refundTo}
                 onChange={(event) => setRefundTo(event.target.value)}
               />
@@ -361,87 +421,85 @@ export function App() {
                 checked={requiresAcceptance}
                 onChange={(event) => setRequiresAcceptance(event.target.checked)}
               />{" "}
-              Require payee acceptance before release
+              {t("requireAcceptance")}
             </label>
             <br />
             <small style={muted}>
-              Until the payee accepts, the payer may cancel. The contract does not allow a fee on an acceptance
-              escrow.
+              {t("acceptanceFeeNote")}
             </small>
           </p>
           <button type="submit" disabled={!configured || !signer}>
-            Create escrow
+            {t("createButton")}
           </button>
         </form>
       </section>
 
       <section>
-        <h2>Escrow</h2>
+        <h2>{t("escrowHeading")}</h2>
         <label>
-          Escrow id <input value={escrowIdText} onChange={(event) => setEscrowIdText(event.target.value)} />
+          {t("escrowId")} <input value={escrowIdText} onChange={(event) => setEscrowIdText(event.target.value)} />
         </label>
-        <button onClick={() => void refetch()}>Refresh</button>
+        <button onClick={() => void refetch()}>{t("refresh")}</button>
 
-        {isPending && <p>Loading…</p>}
+        {isPending && <p>{t("loading")}</p>}
         {error && <p role="alert">{error.message}</p>}
         {escrow && (
           <>
-            <p>Status: {escrow.status}</p>
-            <p>Payee: {escrow.payee}</p>
+            <p>{t("statusLine", { status: escrow.status })}</p>
+            <p>{t("payeeLine", { payee: escrow.payee })}</p>
             <p>
-              Amount: {formatAmount(escrow.amount, XLM_DECIMALS)} XLM ({escrow.amount.toString()} stroops)
+              {t("amountLine", {
+                amount: formatLocalAmount(escrow.amount, XLM_DECIMALS, locale),
+                stroops: escrow.amount.toString(),
+              })}
             </p>
             <p>
-              Refund deadline:{" "}
+              {t("refundDeadlineLabel")}{" "}
               {timeline.hasDeadline
                 ? timeline.expired
-                  ? "passed (anyone may refund, back to the refund destination)"
-                  : `${Math.ceil((timeline.remainingMs ?? 0) / 1000)}s remaining`
-                : "none"}
+                  ? t("deadlinePassed")
+                  : t("deadlineRemaining", {
+                      seconds: new Intl.NumberFormat(locale).format(Math.ceil((timeline.remainingMs ?? 0) / 1000)),
+                    })
+                : t("deadlineNone")}
             </p>
-            {escrow.acceptedAt !== undefined && <p>Payee accepted at {shortTime(escrow.acceptedAt)}.</p>}
+            {escrow.acceptedAt !== undefined && <p>{t("payeeAcceptedAt", { time: formatDateTime(escrow.acceptedAt, locale) })}</p>}
 
-            {acceptancePending && <PayeeReview escrow={escrow} viewer={viewer} />}
+            {acceptancePending && <PayeeReview escrow={escrow} viewer={viewer} t={t} locale={locale} />}
 
-            <h3>Actions</h3>
+            <h3>{t("actionsHeading")}</h3>
             {escrow.requiresAcceptance && escrow.status === "Funded" && escrow.acceptedAt !== undefined && (
               <p style={muted}>
-                Cancel is no longer available: the payee accepted this escrow, so only a releaser can settle it.
+                {t("cancelUnavailable")}
               </p>
             )}
-            <button disabled={!releaseCheck.data?.ok} onClick={() => void act("release")}>
-              Release
-            </button>
-            {!releaseCheck.data?.ok && releaseCheck.data?.reason && (
-              <span role="status"> {releaseCheck.data.reason}</span>
-            )}{" "}
-            <button disabled={!refundCheck.data?.ok} onClick={() => void act("refund")}>
-              Refund
-            </button>
-            {!refundCheck.data?.ok && refundCheck.data?.reason && (
-              <span role="status"> {refundCheck.data.reason}</span>
-            )}{" "}
+            <button disabled={!canSettle} onClick={() => void act("release")}>
+              {t("release")}
+            </button>{" "}
+            <button disabled={!signer || escrow.status !== "Funded"} onClick={() => void act("refund")}>
+              {t("refund")}
+            </button>{" "}
             {acceptancePending && (
               <>
                 <button disabled={!isPayee} onClick={() => void act("accept")}>
-                  Accept
+                  {t("accept")}
                 </button>{" "}
                 <button disabled={!isPayer} onClick={() => void act("cancel")}>
-                  Cancel
+                  {t("cancel")}
                 </button>
               </>
             )}
             {acceptancePending && !isPayee && (
-              <p style={muted}>Accept is enabled only for the escrow&apos;s payee.</p>
+              <p style={muted}>{t("acceptOnlyPayee")}</p>
             )}
             {acceptancePending && !isPayer && (
-              <p style={muted}>Cancel is enabled only for the escrow&apos;s payer.</p>
+              <p style={muted}>{t("cancelOnlyPayer")}</p>
             )}
             {!acceptanceSatisfied && (
-              <p style={muted}>Release stays disabled until the payee accepts.</p>
+              <p style={muted}>{t("releaseWaitsAcceptance")}</p>
             )}
-            {actions.isPending && <p>Waiting for the wallet…</p>}
-            {lastAction && <p>{lastAction}</p>}
+            {actions.isPending && <p>{t("waitingWallet")}</p>}
+            {lastAction && <p>{lastAction(t)}</p>}
           </>
         )}
       </section>

@@ -13,6 +13,7 @@ import type {
   EscrowSigner,
   EscrowStatus,
   PooledEscrow,
+  PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
   SettlementCheck,
@@ -27,6 +28,7 @@ export type {
   EscrowEventType,
   EscrowPreconditionCode,
   PooledEscrow,
+  PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
   SettlementCheck,
@@ -42,6 +44,7 @@ export type {
 export type EscrowClientLike = Pick<
   EscrowClient,
   | "getEscrow"
+  | "getEscrows"
   | "getStatus"
   | "createEscrow"
   | "createQuorumEscrow"
@@ -54,6 +57,11 @@ export type EscrowClientLike = Pick<
   | "topUp"
   | "contribute"
   | "claimRefund"
+  | "transferPayee"
+  | "extendRefundAfter"
+  | "prepareLifecycleCall"
+  | "signLifecycleCall"
+  | "submitLifecycleCall"
   | "getPooled"
   | "getContribution"
   | "canRelease"
@@ -80,7 +88,7 @@ export interface CreateResult {
  */
 export interface EscrowPreconditionErrorInfo {
   readonly name: "EscrowPreconditionError";
-  /** Which rule refused the call, e.g. `AlreadyAccepted` or `NotFunded`. */
+  /** Which rule refused the call, e.g. `AlreadyAccepted`, `InvalidNewPayee` or `InvalidRefundExtension`. */
   readonly code: EscrowPreconditionCode;
   /** The contract function the call would have invoked. */
   readonly method: string;

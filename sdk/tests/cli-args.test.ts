@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseArgs } from "../src/cli-args.js";
+import { parseArgs, parseOutputFormat } from "../src/cli-args.js";
 
 describe("CLI argument parsing", () => {
   it("parses a command, valued options, and boolean flags", () => {
@@ -27,20 +27,13 @@ describe("CLI argument parsing", () => {
     expect(parsed.values).toEqual({ "contract-id": "C123", tokens: "CTOK1,CTOK2", "from-ledger": "42" });
   });
 
-  it("parses accept, cancel and top-up with dry-run and confirmation flags", () => {
-    expect(parseArgs(["accept", "--escrow-id", "7", "--dry-run", "--yes"])).toMatchObject({
-      command: "accept",
-      values: { "escrow-id": "7" },
-      flags: new Set(["dry-run", "yes"]),
-    });
-    expect(parseArgs(["cancel", "--escrow-id=8"])).toMatchObject({
-      command: "cancel",
-      values: { "escrow-id": "8" },
-    });
-    expect(parseArgs(["top-up", "--escrow-id", "9", "--amount", "500", "--json"])).toMatchObject({
-      command: "top-up",
-      values: { "escrow-id": "9", amount: "500" },
-      flags: new Set(["json"]),
-    });
+  it("resolves --format text|json|prometheus and treats --json as an alias for json", () => {
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1"]))).toBe("text");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--json"]))).toBe("json");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--format", "json"]))).toBe("json");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--json", "--format=json"]))).toBe("json");
+    expect(parseOutputFormat(parseArgs(["check-solvency", "--tokens", "CTOK1", "--format=prometheus"]))).toBe("prometheus");
+    expect(() => parseOutputFormat(parseArgs(["check-solvency", "--format", "yaml"]))).toThrow(/Invalid --format/);
+    expect(() => parseOutputFormat(parseArgs(["check-solvency", "--json", "--format", "prometheus"]))).toThrow(/Cannot combine --json/);
   });
 });

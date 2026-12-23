@@ -1,0 +1,1 @@
+- test(cli): refactor `sdk/src/cli.ts` `run(deps)` for dependency injection and add offline CLI command tests in `sdk/tests/cli.test.ts` (#555).
