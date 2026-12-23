@@ -16,6 +16,7 @@ import type {
   PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
 } from "@docforum/escrow-sdk";
 
 export type { Escrow, EscrowSigner, EscrowStatus };
@@ -30,6 +31,7 @@ export type {
   PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
 };
 
 /**
@@ -62,6 +64,8 @@ export type EscrowClientLike = Pick<
   | "submitLifecycleCall"
   | "getPooled"
   | "getContribution"
+  | "canRelease"
+  | "canRefund"
 > & {
   subscribe?: EscrowClient["subscribe"];
 };

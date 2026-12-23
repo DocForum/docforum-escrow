@@ -21,6 +21,7 @@ import {
   useEscrows,
   useEscrowTimeline,
   usePooledEscrow,
+  useSettlementCheck,
   type ContributionRecord,
   type Escrow,
   type EscrowClientLike,
@@ -94,6 +95,8 @@ function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> 
     submitLifecycleCall: vi.fn(async () => ({ txHash: "submit-hash" })),
     getPooled: vi.fn(async () => pooledConfig()),
     getContribution: vi.fn(async () => contribution()),
+    canRelease: vi.fn(async () => ({ ok: true, reasons: [] })),
+    canRefund: vi.fn(async () => ({ ok: true, reasons: [] })),
     subscribe: vi.fn(() => () => {}),
     ...overrides,
   } as unknown as EscrowClientLike & Record<string, ReturnType<typeof vi.fn>>;
@@ -777,6 +780,60 @@ describe("useEscrowEvents (issue #339)", () => {
     act(() => { registry.handlers[0](event("released", 53n, "cursor-e")); });
 
     await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("useSettlementCheck (issue #561)", () => {
+  it("refetches when acceptance lands and exposes the new reason", async () => {
+    const unaccepted = { ...escrow("Funded"), requiresAcceptance: true };
+    const accepted = { ...unaccepted, acceptedAt: 1_700_000_000n };
+    const client = fakeClient({
+      getEscrow: vi.fn().mockResolvedValueOnce(unaccepted).mockResolvedValue(accepted),
+      canRelease: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, reasons: ["AcceptanceRequired"], reason: "AcceptanceRequired" })
+        .mockResolvedValue({ ok: true, reasons: [] }),
+    });
+    const queryClient = makeQueryClient();
+    const { result } = renderHook(
+      () => useSettlementCheck(60n, { action: "release", caller: "GRELEASER" }),
+      { wrapper: wrapperFor(client, queryClient) },
+    );
+
+    await waitFor(() => expect(result.current.data?.reason).toBe("AcceptanceRequired"));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: escrowKeys.detail("default", 60n), exact: true });
+    });
+    await waitFor(() => expect(result.current.data?.ok).toBe(true));
+    expect(client.canRelease).toHaveBeenLastCalledWith({ escrowId: 60n, caller: "GRELEASER" });
+    expect(client.canRelease).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops polling once the escrow is terminal", async () => {
+    const client = fakeClient({
+      getEscrow: vi.fn(async () => escrow("Released")),
+      canRefund: vi.fn(async () => ({ ok: false, reasons: ["NotFunded"], reason: "NotFunded" })),
+    });
+    const { result } = renderHook(
+      () => useSettlementCheck(61n, { action: "refund", caller: "GRELEASER", pollIntervalMs: 20 }),
+      { wrapper: wrapperFor(client) },
+    );
+
+    await waitFor(() => expect(result.current.data?.reason).toBe("NotFunded"));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(client.getEscrow).toHaveBeenCalledTimes(1);
+    expect(client.canRefund).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs no query without a caller", () => {
+    const client = fakeClient();
+    const { result } = renderHook(() => useSettlementCheck(62n, { action: "release" }), {
+      wrapper: wrapperFor(client),
+    });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(client.getEscrow).not.toHaveBeenCalled();
+    expect(client.canRelease).not.toHaveBeenCalled();
   });
 });
 
