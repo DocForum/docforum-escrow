@@ -186,6 +186,30 @@ pub struct RecurringSchedule {
     pub cancelled: bool,
 }
 
+/// Options for `create_escrow_with_options` (issue #292).
+#[contracttype]
+#[derive(Clone)]
+pub struct EscrowOptions {
+    /// Settlers; `threshold` must authorize.
+    pub releasers: Vec<Address>,
+    /// Approvals required from `releasers`.
+    pub threshold: u32,
+    /// Refund deadline (unix seconds).
+    pub refund_after: Option<u64>,
+    /// Earliest release (unix seconds).
+    pub release_not_before: Option<u64>,
+    /// Call the payee release hook.
+    pub notify_payee: bool,
+    /// Require payee acceptance.
+    pub requires_acceptance: bool,
+    /// Refund destination; defaults to payer.
+    pub refund_to: Option<Address>,
+    /// Fee recipient; pair with `fee_bps`.
+    pub fee_recipient: Option<Address>,
+    /// Fee bps (at most `MAX_FEE_BPS`); pair with `fee_recipient`.
+    pub fee_bps: Option<u32>,
+}
+
 /// One entry of a `create_escrows` batch. Mirrors the single-escrow
 /// creation parameters minus the batch-wide `payer`.
 #[contracttype]

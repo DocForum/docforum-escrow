@@ -1,41 +1,20 @@
 //! Escrow creation entry points and payee acceptance.
+//!
+//! `create_escrow_with_options` (issue #292) is the additive entry point for
+//! any valid combination of the opt-in creation features; the legacy
+//! entry points remain unchanged for existing callers.
 
 use crate::internal::Funding;
 use crate::*;
 
 #[contractimpl]
 impl EscrowContract {
-    /// Locks `amount` of `token` pulled from `payer` and holds it for `payee`.
-    /// `condition_ref` is bounded (docs/threat-model.md T10 and ROADMAP.md
-    /// Phase E5). `releaser` is the
-    /// address permitted to call `release`/`refund` on this escrow
-    /// (docs/adr/0002). `refund_after` is optional (docs/adr/0004).
-    /// `notify_payee` opts an implementing contract payee into
-    /// `on_escrow_released(escrow_id, amount)` (docs/adr/0005-release-callback).
-    /// The payer
-    /// must authorize creation, and the payee must also authorize if
-    /// `notify_payee` is true. `refund_to` is the optional refund
-    /// destination for a sponsored escrow where the funder (`payer`) is
-    /// not who should get the money back (docs/adr/0009): `None` means
-    /// `payer`; it may not be this contract's own address, and the
-    /// `payer`'s auth on this call covers it. `condition_ref` is stored
-    /// verbatim and is public on-chain forever (docs/threat-model.md T9):
-    /// pass an opaque id, never private or personal data. For M-of-N
-    /// releasers use `create_escrow_with_releasers`.
-    ///
-    /// This is a deposit path, so it is gated by the emergency pause
-    /// (docs/adr/0011): while paused it fails with `Paused` before any
-    /// funds move, no escrow id is consumed and nothing is stored. The
-    /// same check covers every creation entry point, and `top_up` applies
-    /// it too.
-    /// `fee_recipient`/`fee_bps` are the optional protocol fee, fixed at
-    /// creation and taken at release — never on refund — with `fee_bps ≤`
-    /// [`MAX_FEE_BPS`] (10 %), floor rounding, and both given together or
-    /// not at all (docs/adr/0010). `None` on both means no fee.
     /// Creates an escrow that releases directly to up to eight unique
-    /// recipients. Shares must be positive and total exactly 10,000 bps.
-    /// Rounding remainder goes to the final recipient. If the callback is
-    /// enabled, it is invoked on the first recipient; refunds use refund_to.
+    /// recipients. Shares must be positive and total exactly 10,000 bps;
+    /// the rounding remainder goes to the final recipient. If the callback
+    /// is enabled it is invoked on the first recipient; refunds use
+    /// `refund_to`. Creation rules (pause, token allowlist, fees, auth)
+    /// match `create_escrow`.
     pub fn create_split_escrow(
         env: Env,
         payer: Address,
@@ -156,6 +135,37 @@ impl EscrowContract {
             None,
             unique_ref,
             Funding::Transfer,
+        )
+    }
+
+    /// Creates an escrow from `EscrowOptions` (issue #292).
+    pub fn create_escrow_with_options(
+        env: Env,
+        payer: Address,
+        payee: Address,
+        token: Address,
+        amount: i128,
+        condition_ref: String,
+        opts: EscrowOptions,
+    ) -> Result<u64, Error> {
+        Self::create_escrow_inner(
+            &env,
+            payer,
+            payee,
+            token,
+            amount,
+            condition_ref,
+            opts.releasers,
+            opts.threshold,
+            opts.refund_after,
+            opts.notify_payee,
+            opts.requires_acceptance,
+            opts.refund_to,
+            opts.release_not_before,
+            opts.fee_recipient,
+            opts.fee_bps,
+            None,
+            false,
         )
     }
 

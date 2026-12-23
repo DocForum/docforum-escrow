@@ -18,7 +18,11 @@
 #
 # Usage: scripts/deploy-local-integration.sh
 
-set -euo pipefail
+set -Eeuo pipefail
+
+# Surface the failing step in the GitHub check annotations; the job log is not
+# always available to contributors.
+trap 'echo "::error::deploy-local-integration.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -43,9 +47,12 @@ fi
 
 # --- Wait for the RPC to be healthy -----------------------------------------
 for attempt in $(seq 1 90); do
-  if curl -fsS -X POST "$rpc_url" \
+  health=$(curl -fsS -X POST "$rpc_url" \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' >/dev/null; then
+    -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' 2>/dev/null || true)
+  # The endpoint can answer 200 with an unhealthy or error body while
+  # quickstart is still booting, so wait for the healthy status itself.
+  if printf '%s' "$health" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
     echo "RPC is healthy after ${attempt} attempt(s)."
     break
   fi
@@ -103,12 +110,18 @@ token_id=$(stellar contract alias show native-token --network escrow-local)
 # __constructor(allowed_tokens: Vec<Address>, pause_admin: Address) — empty
 # list keeps the legacy open-token behavior, which is fine for an ephemeral
 # local net; the deployer doubles as the pause custodian (docs/adr/0011).
-stellar contract deploy \
+deploy_out=$(mktemp)
+if ! stellar contract deploy \
   --wasm "$wasm" \
   --source-account deployer \
   --network escrow-local \
   --alias escrow \
-  -- --allowed_tokens '[]' --pause_admin "$(stellar keys public-key deployer)"
+  -- --allowed_tokens '[]' --pause_admin "$(stellar keys public-key deployer)" \
+  >"$deploy_out" 2>&1; then
+  echo "::error::contract deploy failed: $(tail -c 1500 "$deploy_out" | tr '\n' ' ')"
+  exit 1
+fi
+rm -f "$deploy_out"
 contract_id=$(stellar contract alias show escrow --network escrow-local)
 
 echo "token_id=$token_id"

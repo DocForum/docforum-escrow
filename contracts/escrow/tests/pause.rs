@@ -39,6 +39,7 @@ const DEPOSIT_ENTRYPOINTS: &[&str] = &[
     "create_escrow_release_time",
     "create_escrow_with_acceptance",
     "create_escrow_with_attester",
+    "create_escrow_with_options",
     "create_escrow_with_releasers",
     "create_escrow_with_uniqueness",
     "create_escrows",

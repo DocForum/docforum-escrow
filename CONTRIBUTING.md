@@ -65,12 +65,48 @@ npm run test:futurenet    # futurenet suite
 `npm test` and `npm run test:offline` run the offline project only;
 `tests/testnet-integration.test.ts` (run via `npm run test:integration`)
 funds accounts through Friendbot and talks to the live testnet contract, and
-`npm run test:futurenet` runs the futurenet project. CI deliberately runs only
-offline checks (`test:offline`, `test:runtime`, browser smoke) for the SDK;
-run `npm run test:integration` locally when your change touches network calls,
-and expect it to need a testnet deployment that actually has the methods you're
+`npm run test:futurenet` runs the futurenet project. CI runs offline checks
+(`test:offline`, `test:runtime`, browser smoke) for the SDK, and runs the full
+integration suite against a local Stellar quickstart in the
+`SDK integration (local quickstart)` job (issue #92). Run
+`npm run test:integration` locally when your change touches network calls;
+against testnet it needs a deployment that actually has the methods you're
 testing. To run the SDK conformance suite against a local quickstart, use
 `make dev` from the repository root.
+
+To run the same SDK integration suite locally against a quickstart (the same
+flow as the CI job):
+
+```bash
+# 1. Start the pinned local quickstart (Soroban RPC on port 8000).
+docker run --rm -d --name stellar -p 8000:8000 \
+  -e NETWORK=local -e ENABLE_SOROBAN_RPC=true \
+  stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+
+# 2. Build the WASM and deploy it with the pinned Stellar CLI and test token.
+cd contracts/escrow
+cargo build --target wasm32v1-none --release
+cd ../..
+bash scripts/deploy-local-integration.sh > /tmp/escrow-local.env
+
+# 3. Point the integration suite at the local deployment and run it.
+export STELLAR_RPC_URL=http://localhost:8000/rpc
+export STELLAR_NETWORK_PASSPHRASE='Standalone Network ; February 2017'
+export FRIENDBOT_URL=http://localhost:8000/friendbot
+export ESCROW_CONTRACT_ID="$(sed -n 's/^ESCROW_CONTRACT_ID=//p' /tmp/escrow-local.env)"
+export ESCROW_TOKEN_ID="$(sed -n 's/^ESCROW_TOKEN_ID=//p' /tmp/escrow-local.env)"
+export SDK_INTEGRATION_NETWORK=local
+cd sdk
+npm ci
+npm run test:integration
+```
+
+The deploy script waits for RPC `getHealth`, funds the deployer and
+contributor, deploys the native asset SAC and the escrow contract, and writes
+the `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE`, `ESCROW_CONTRACT_ID`,
+`ESCROW_TOKEN_ID` and `FRIENDBOT_URL` variables the suite reads. Stop the
+container with `docker stop stellar`. Without `SDK_INTEGRATION_NETWORK=local`,
+`npm run test:integration` still targets live testnet.
 
 The SDK is published to npm as `@docforum/escrow-sdk` via an automated,
 provenance-signed release workflow — see [Releasing the SDK](#releasing-the-sdk)

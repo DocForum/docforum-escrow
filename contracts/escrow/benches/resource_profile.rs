@@ -27,7 +27,7 @@ use std::process::ExitCode;
 use std::string::String as StdString;
 
 use docforum_escrow::{
-    CreateItem, EscrowContract, EscrowContractClient, SettleAction, MAX_BATCH_SIZE,
+    CreateItem, EscrowContract, EscrowContractClient, EscrowOptions, SettleAction, MAX_BATCH_SIZE,
     MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_GET_ESCROWS, MAX_PAYEES, MAX_RELEASERS, MAX_SETTLE_OPS,
 };
 use soroban_sdk::{
@@ -365,6 +365,29 @@ fn profile_once() -> std::vec::Vec<Measurement> {
             &None,
             &false,
             &None,
+        );
+    }));
+
+    let f = fixture();
+    let options = EscrowOptions {
+        releasers: soroban_sdk::vec![&f.env, f.releaser.clone()],
+        threshold: 1,
+        refund_after: None,
+        release_not_before: None,
+        notify_payee: false,
+        requires_acceptance: false,
+        refund_to: None,
+        fee_recipient: None,
+        fee_bps: None,
+    };
+    measurements.push(measure("create_escrow_with_options", &f.env, || {
+        f.client.create_escrow_with_options(
+            &f.payer,
+            &f.payee,
+            &f.token,
+            &100,
+            &String::from_str(&f.env, "resource-profile"),
+            &options,
         );
     }));
 
