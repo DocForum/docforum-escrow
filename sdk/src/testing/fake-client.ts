@@ -1,4 +1,6 @@
 import type {
+  AcceptParams,
+  CancelParams,
   CreatedEscrow,
   CreateEscrowParams,
   CreatePooledQuorumEscrowParams,
@@ -6,6 +8,8 @@ import type {
   EscrowStatus,
   PooledEscrow,
   ReleaseOrRefundParams,
+  TopUpParams,
+  TransferPayeeParams,
   UniqueCreateEscrowParams,
   UniqueCreateEscrowResult,
 } from "../index.js";
@@ -34,13 +38,17 @@ export type FakeOperation =
   | "getEscrow"
   | "getPooled"
   | "release"
-  | "refund";
+  | "refund"
+  | "accept"
+  | "cancel"
+  | "topUp"
+  | "transferPayee";
 
 /** One queued failure for {@link FakeEscrowClient.failNext}. */
 export interface FakeFailure {
   kind: FakeFailureKind;
   /** For a simulated concurrent settlement, the competing transaction's result. */
-  winner?: "Released" | "Refunded";
+  winner?: "Released" | "Refunded" | "Cancelled";
 }
 
 /** Error codes the fake throws, mirroring the contract errors it models plus transport failures. */
@@ -56,6 +64,11 @@ export type FakeEscrowErrorCode =
   | "DuplicateReleaser"
   | "ConditionRefTooLong"
   | "NotPooled"
+  | "NotSupportedForPooled"
+  | "AcceptanceRequired"
+  | "AcceptanceNotConfigured"
+  | "AlreadyAccepted"
+  | "InvalidNewPayee"
   | "Timeout"
   | "RpcError";
 
@@ -102,13 +115,15 @@ export class FakeEscrowClient {
   private nextId = 0n;
   private nextTx = 0;
   private readonly clock: () => bigint;
+  private readonly contractId?: string;
 
   /**
-   * @param config - See {@link FakeEscrowClientConfig}. Only `clock` is read;
-   * other keys are accepted for signature compatibility with `EscrowClient`.
+   * @param config - See {@link FakeEscrowClientConfig}. `clock` and `contractId`
+   * are read; other keys are accepted for signature compatibility with `EscrowClient`.
    */
   constructor(config: FakeEscrowClientConfig) {
     this.clock = config.clock ?? (() => BigInt(Math.floor(Date.now() / 1000)));
+    this.contractId = typeof config.contractId === "string" ? config.contractId : undefined;
   }
 
   /** Queue one deterministic transport or concurrent-settlement failure. */
@@ -240,6 +255,9 @@ export class FakeEscrowClient {
     if (record.threshold !== 1 || !record.releasers.includes(signerAddress(params.caller))) {
       throw new FakeEscrowError("Unauthorized");
     }
+    if (record.requiresAcceptance && record.acceptedAt === undefined) {
+      throw new FakeEscrowError("AcceptanceRequired");
+    }
     record.status = "Released";
     return { txHash: `fake-tx-${++this.nextTx}` };
   }
@@ -255,6 +273,95 @@ export class FakeEscrowClient {
       throw new FakeEscrowError("Unauthorized");
     }
     record.status = "Refunded";
+    return { txHash: `fake-tx-${++this.nextTx}` };
+  }
+
+  /**
+   * Record the payee's one-time acceptance on a `Funded` escrow configured with
+   * `requiresAcceptance`. Sets `acceptedAt` from the fake clock.
+   */
+  async accept(params: AcceptParams): Promise<{ txHash: string }> {
+    const record = this.getRecord(params.escrowId);
+    this.maybeFail("accept", record);
+    if (signerAddress(params.payee) !== record.payee) {
+      throw new FakeEscrowError("Unauthorized");
+    }
+    this.requireFunded(record);
+    if (!record.requiresAcceptance) {
+      throw new FakeEscrowError("AcceptanceNotConfigured");
+    }
+    if (record.acceptedAt !== undefined) {
+      throw new FakeEscrowError("AlreadyAccepted");
+    }
+    record.acceptedAt = this.clock();
+    return { txHash: `fake-tx-${++this.nextTx}` };
+  }
+
+  /**
+   * Cancel a `Funded` escrow configured with `requiresAcceptance` before the
+   * payee accepts. Only the original payer may cancel; sets status to `Cancelled`.
+   */
+  async cancel(params: CancelParams): Promise<{ txHash: string }> {
+    const record = this.getRecord(params.escrowId);
+    this.maybeFail("cancel", record);
+    if (this.pooledEscrows.has(params.escrowId)) {
+      throw new FakeEscrowError("NotSupportedForPooled");
+    }
+    if (signerAddress(params.payer) !== record.payer) {
+      throw new FakeEscrowError("Unauthorized");
+    }
+    this.requireFunded(record);
+    if (!record.requiresAcceptance) {
+      throw new FakeEscrowError("AcceptanceNotConfigured");
+    }
+    if (record.acceptedAt !== undefined) {
+      throw new FakeEscrowError("AlreadyAccepted");
+    }
+    record.status = "Cancelled";
+    return { txHash: `fake-tx-${++this.nextTx}` };
+  }
+
+  /**
+   * Add a positive `amount` to a `Funded` non-pooled escrow. Only the original
+   * payer may top up.
+   */
+  async topUp(params: TopUpParams): Promise<{ txHash: string }> {
+    if (params.amount <= 0n) {
+      throw new FakeEscrowError("InvalidAmount");
+    }
+    const record = this.getRecord(params.escrowId);
+    this.maybeFail("topUp", record);
+    if (this.pooledEscrows.has(params.escrowId)) {
+      throw new FakeEscrowError("NotSupportedForPooled");
+    }
+    if (signerAddress(params.payer) !== record.payer) {
+      throw new FakeEscrowError("Unauthorized");
+    }
+    this.requireFunded(record);
+    record.amount += params.amount;
+    return { txHash: `fake-tx-${++this.nextTx}` };
+  }
+
+  /**
+   * Reassign payout rights on a `Funded` escrow to `newPayee`. Only the current
+   * payee may call it; `newPayee` must not be the payer or the contract id.
+   * Resets `notifyPayee` to `false`, matching the contract.
+   */
+  async transferPayee(params: TransferPayeeParams): Promise<{ txHash: string }> {
+    const record = this.getRecord(params.escrowId);
+    this.maybeFail("transferPayee", record);
+    if (signerAddress(params.currentPayee) !== record.payee) {
+      throw new FakeEscrowError("Unauthorized");
+    }
+    this.requireFunded(record);
+    if (
+      params.newPayee === record.payer ||
+      (this.contractId !== undefined && params.newPayee === this.contractId)
+    ) {
+      throw new FakeEscrowError("InvalidNewPayee");
+    }
+    record.payee = params.newPayee;
+    record.notifyPayee = false;
     return { txHash: `fake-tx-${++this.nextTx}` };
   }
 
