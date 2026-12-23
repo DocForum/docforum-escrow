@@ -14,6 +14,15 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
+  # Carried only by schema-2 `ESCROW` snapshots (issue #291, ADR 0016);
+  # left unset by older 12/13-field events.
+  refundTo: String
+  releaseNotBefore: BigInt
+  # Payout shares in order; one full share to `payee` for an ordinary escrow.
+  payees: [String!]
+  payeeBasisPoints: [Int!]
+  # Attester ed25519 public key as lowercase hex.
+  attester: String
   status: String! @index
   updatedLedger: BigInt!
   # Set when the escrow is a period of a recurring schedule (issue #594):

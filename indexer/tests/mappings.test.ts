@@ -160,6 +160,41 @@ function snapshotValue(fields: SnapshotFields = {}, options: { withFee?: boolean
   return vec(parts);
 }
 
+interface SnapshotV2Fields extends SnapshotFields {
+  refundTo?: string;
+  releaseNotBefore?: bigint | null;
+  payees?: [string, number][];
+  attester?: Uint8Array | null;
+  extra?: xdr.ScVal[];
+}
+
+/** Builds a schema-2 `ESCROW` payload (issue #291, docs/adr/0016). */
+function snapshotV2Value(fields: SnapshotV2Fields = {}, version = 2): xdr.ScVal {
+  return vec([
+    u32(version),
+    vec([
+      address(fields.payer ?? PAYER),
+      address(fields.payee ?? PAYEE),
+      address(TOKEN),
+      i128(fields.amount ?? 1_000n),
+      text("invoice-1"),
+      symbol(fields.status ?? "Funded"),
+    ]),
+    vec([vec((fields.releasers ?? [RELEASER]).map(address)), u32(fields.threshold ?? 1)]),
+    vec([fields.refundAfter == null ? none() : u64(fields.refundAfter), address(fields.refundTo ?? PAYER)]),
+    vec([
+      fields.releaseNotBefore == null ? none() : u64(fields.releaseNotBefore),
+      bool(false),
+      fields.acceptedAt == null ? none() : u64(fields.acceptedAt),
+      bool(true),
+    ]),
+    vec((fields.payees ?? []).map(([who, bps]) => vec([address(who), u32(bps)]))),
+    vec([address(OTHER_PAYEE), u32(25)]),
+    fields.attester == null ? none() : xdr.ScVal.scvBytes(Buffer.from(fields.attester)),
+    ...(fields.extra ?? []),
+  ]);
+}
+
 const CLOSE_TIME = "2026-01-01T00:00:00Z";
 
 function event(topic: unknown[], value: xdr.ScVal, ledger = 100, ledgerClosedAt = CLOSE_TIME): SorobanEvent {
@@ -297,6 +332,84 @@ describe("ESCROW snapshots", () => {
     await handleEscrowEvent(event(["ESCROW", "created", 3n], vec([symbol("short")])));
     expect(store.escrows.size).toBe(0);
     expect(store.events).toHaveLength(0);
+  });
+});
+
+describe("schema-2 ESCROW snapshots (issue #291)", () => {
+  const SPONSOR = account();
+
+  it("indexes every field, including refund_to and release_not_before", async () => {
+    const attester = new Uint8Array(32).fill(0xab);
+    await handleEscrowEvent(
+      event(
+        ["ESCROW", "created", 20n],
+        snapshotV2Value({ refundTo: SPONSOR, refundAfter: 5_000n, releaseNotBefore: 2_000n, attester }),
+      ),
+    );
+
+    expect(store.escrows.get("20")).toMatchObject({
+      payer: PAYER,
+      payee: PAYEE,
+      token: TOKEN,
+      amount: 1_000n,
+      conditionRef: "invoice-1",
+      releasers: [RELEASER],
+      threshold: 1n,
+      refundAfter: 5_000n,
+      refundTo: SPONSOR,
+      releaseNotBefore: 2_000n,
+      notifyPayee: true,
+      requiresAcceptance: false,
+      feeRecipient: OTHER_PAYEE,
+      feeBps: 25n,
+      // An empty share list is the implied single full share to the payee.
+      payees: [PAYEE],
+      payeeBasisPoints: [10_000],
+      attester: "ab".repeat(32),
+      status: "Funded",
+    });
+    expect(store.events).toHaveLength(1);
+  });
+
+  it("keeps split payout shares in order", async () => {
+    await handleEscrowEvent(
+      event(["ESCROW", "created", 21n], snapshotV2Value({ payees: [[PAYEE, 6_000], [OTHER_PAYEE, 4_000]] })),
+    );
+
+    expect(store.escrows.get("21")).toMatchObject({
+      payees: [PAYEE, OTHER_PAYEE],
+      payeeBasisPoints: [6_000, 4_000],
+      releaseNotBefore: undefined,
+      attester: undefined,
+    });
+  });
+
+  it("ignores values a later schema appends", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 22n], snapshotV2Value({ extra: [u64(7n), bool(true)] })));
+
+    expect(store.escrows.get("22")).toMatchObject({ refundTo: PAYER, status: "Funded" });
+  });
+
+  it("rejects an unknown schema version instead of guessing", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 23n], snapshotV2Value({}, 3)));
+
+    expect(store.escrows.size).toBe(0);
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("rejects a schema-2 payload with a malformed group", async () => {
+    const broken = vec([u32(2), vec([address(PAYER)]), vec([]), vec([]), vec([]), vec([]), vec([]), none()]);
+    await handleEscrowEvent(event(["ESCROW", "created", 24n], broken));
+
+    expect(store.escrows.size).toBe(0);
+  });
+
+  it("lets a schema-1 event update a record a schema-2 event created", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 25n], snapshotV2Value({ refundTo: SPONSOR }), 100));
+    await handleEscrowEvent(event(["ESCROW", "released", 25n], snapshotValue({ status: "Released" }, { withFee: true }), 110));
+
+    // Schema 1 carries no refund_to, so the stored value is kept.
+    expect(store.escrows.get("25")).toMatchObject({ status: "Released", refundTo: SPONSOR, updatedLedger: 110n });
   });
 });
 
