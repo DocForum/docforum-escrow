@@ -688,7 +688,9 @@ fn successful_release_authorization_extends_instance_ttl_near_expiry() {
     let before = env.as_contract(&account, || env.storage().instance().get_ttl());
     assert_eq!(before, 1);
 
-    let payload = env.crypto().sha256(&Bytes::from_slice(&env, b"release ttl"));
+    let payload = env
+        .crypto()
+        .sha256(&Bytes::from_slice(&env, b"release ttl"));
     let signatures = vec![
         &env,
         SignerSignature {
