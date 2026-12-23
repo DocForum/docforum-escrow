@@ -308,14 +308,21 @@ fn settle_requires_the_exact_single_releaser_authorization_tree() {
     let f = setup(&env);
     env.set_auths(&[]);
     let settle = MockAuthInvoke {
-        contract: &f.contract_id, fn_name: "settle",
+        contract: &f.contract_id,
+        fn_name: "settle",
         args: (f.id, f.releaser.clone(), 120i128).into_val(&env),
         sub_invokes: &[],
     };
-    env.mock_auths(&[MockAuth { address: &f.payer, invoke: &settle }]);
+    env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &settle,
+    }]);
     assert!(f.client.try_settle(&f.id, &f.releaser, &120).is_err());
     assert_eq!(f.token.balance(&f.payee), 0);
-    env.mock_auths(&[MockAuth { address: &f.releaser, invoke: &settle }]);
+    env.mock_auths(&[MockAuth {
+        address: &f.releaser,
+        invoke: &settle,
+    }]);
     f.client.settle(&f.id, &f.releaser, &120);
     auth::assert_auth_tree(&env, &f.releaser, &settle);
     assert_eq!(f.token.balance(&f.payee), 120);
