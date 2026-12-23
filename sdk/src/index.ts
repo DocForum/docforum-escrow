@@ -69,7 +69,9 @@ export { Keypair };
 export {
   getTokenInfo,
   parseAmount,
+  parseAmountLocale,
   formatAmount,
+  formatAmountLocale,
   normaliseAmount,
   clearTokenInfoCache,
   rpcTokenInfoSource,
@@ -79,6 +81,8 @@ export {
   type TokenInfo,
   type TokenInfoSource,
   type TokenInfoSourceOptions,
+  type FormatAmountLocaleOptions,
+  type ParseAmountLocaleOptions,
 } from "./amounts.js";
 export {
   KeypairSigner,
