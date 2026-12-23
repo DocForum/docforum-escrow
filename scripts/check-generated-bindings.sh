@@ -45,6 +45,8 @@ if [[ "$installed_version" != "$pinned_version" ]]; then
 fi
 
 echo "Building contract WASM..."
+# soroban-sdk 30 requires the pinned Stellar CLI version for contract builds.
+export STELLAR_CLI_VERSION="$pinned_version"
 (cd "$repo_root/contracts/escrow" && cargo build --target wasm32v1-none --release)
 if [[ ! -f "$wasm" ]]; then
   echo "error: expected WASM at $wasm after the build" >&2

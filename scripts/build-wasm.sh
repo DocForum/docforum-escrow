@@ -33,5 +33,10 @@ esac
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$repo_root=."
 export SOURCE_DATE_EPOCH=0
+# soroban-sdk 30 gates contract builds on the Stellar CLI version it was
+# released with: cargo needs the pinned version (scripts/stellar-cli-version)
+# in STELLAR_CLI_VERSION even when the CLI binary itself is not installed
+# (for example inside the reproducibility job's rust container).
+export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$repo_root/scripts/stellar-cli-version")"
 cd "$repo_root/$crate_dir"
 cargo build --locked --target wasm32v1-none --release

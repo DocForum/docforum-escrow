@@ -404,7 +404,9 @@ jobs:
         run: node scripts/check-orphaned-snapshots.mjs
 
       - name: cargo build --release (wasm)
-        run: cargo build --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --target wasm32v1-none --release
 
       - name: Confirm wasm artifact exists
         run: test -f target/wasm32v1-none/release/docforum_escrow.wasm
@@ -413,7 +415,9 @@ jobs:
         run: cargo test --manifest-path ../releaser-account/Cargo.toml
 
       - name: Build custom releaser account (wasm)
-        run: cargo build --manifest-path ../releaser-account/Cargo.toml --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --manifest-path ../releaser-account/Cargo.toml --target wasm32v1-none --release
 
       - name: Confirm custom account wasm exists
         run: test -f ../releaser-account/target/wasm32v1-none/release/docforum_releaser_account.wasm
@@ -428,7 +432,9 @@ jobs:
         run: cargo test --manifest-path ../examples/escrow-interface/Cargo.toml
 
       - name: Build escrow interface example contract (wasm)
-        run: cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
 
   fmt:
     name: Rust formatting (cargo fmt --check)
