@@ -18,7 +18,11 @@
 #
 # Usage: scripts/deploy-local-integration.sh
 
-set -euo pipefail
+set -Eeuo pipefail
+
+# Surface the failing step in the GitHub check annotations; the job log is not
+# always available to contributors.
+trap 'echo "::error::deploy-local-integration.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
