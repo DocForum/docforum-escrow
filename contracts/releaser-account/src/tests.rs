@@ -795,3 +795,25 @@ fn has_signer_reports_registered_unknown_and_removed_keys_without_mutation() {
     assert_eq!(client.signer_count(), 1);
     assert_eq!(client.management_nonce(), 1);
 }
+
+#[test]
+fn version_reports_the_crate_version() {
+    let env = Env::default();
+    let escrow = Address::generate(&env);
+    let (_key, public) = signer(&env, 61);
+    let account = env.register(
+        ReleaserAccount,
+        (&escrow, &vec![&env, public], &1u32, &10u32, &100u32),
+    );
+    let client = ReleaserAccountClient::new(&env, &account);
+
+    // The account reports the crate version from Cargo.toml, so a release can
+    // never advertise a version it was not built as (issue #519).
+    let expected = String::from_str(&env, env!("CARGO_PKG_VERSION"));
+    assert_eq!(client.version(), expected);
+    assert_eq!(
+        client.version(),
+        String::from_str(&env, CONTRACT_VERSION),
+        "version() must stay in step with the crate version"
+    );
+}
