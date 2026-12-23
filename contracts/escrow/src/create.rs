@@ -5,37 +5,9 @@ use crate::*;
 
 #[contractimpl]
 impl EscrowContract {
-    /// Locks `amount` of `token` pulled from `payer` and holds it for `payee`.
-    /// `condition_ref` is bounded (docs/threat-model.md T10 and ROADMAP.md
-    /// Phase E5). `releaser` is the
-    /// address permitted to call `release`/`refund` on this escrow
-    /// (docs/adr/0002). `refund_after` is optional (docs/adr/0004).
-    /// `notify_payee` opts an implementing contract payee into
-    /// `on_escrow_released(escrow_id, amount)` (docs/adr/0005-release-callback).
-    /// The payer
-    /// must authorize creation, and the payee must also authorize if
-    /// `notify_payee` is true. `refund_to` is the optional refund
-    /// destination for a sponsored escrow where the funder (`payer`) is
-    /// not who should get the money back (docs/adr/0009): `None` means
-    /// `payer`; it may not be this contract's own address, and the
-    /// `payer`'s auth on this call covers it. `condition_ref` is stored
-    /// verbatim and is public on-chain forever (docs/threat-model.md T9):
-    /// pass an opaque id, never private or personal data. For M-of-N
-    /// releasers use `create_escrow_with_releasers`.
-    ///
-    /// This is a deposit path, so it is gated by the emergency pause
-    /// (docs/adr/0011): while paused it fails with `Paused` before any
-    /// funds move, no escrow id is consumed and nothing is stored. The
-    /// same check covers every creation entry point, and `top_up` applies
-    /// it too.
-    /// `fee_recipient`/`fee_bps` are the optional protocol fee, fixed at
-    /// creation and taken at release — never on refund — with `fee_bps ≤`
-    /// [`MAX_FEE_BPS`] (10 %), floor rounding, and both given together or
-    /// not at all (docs/adr/0010). `None` on both means no fee.
     /// Creates an escrow that releases directly to up to eight unique
-    /// recipients. Shares must be positive and total exactly 10,000 bps.
-    /// Rounding remainder goes to the final recipient. If the callback is
-    /// enabled, it is invoked on the first recipient; refunds use refund_to.
+    /// recipients (shares positive, totalling 10,000 bps; rounding dust to
+    /// the final recipient). Refunds use `refund_to`.
     pub fn create_split_escrow(
         env: Env,
         payer: Address,
@@ -114,21 +86,11 @@ impl EscrowContract {
         )
     }
 
-    /// Creates an escrow funded from `payer`'s tokens via SEP-41
-    /// `transfer_from` under an allowance `payer` previously granted to
-    /// `spender` (issue #116).
-    ///
-    /// Only `spender` authorizes this call (plus `payee` when
-    /// `notify_payee` is true and `payee != spender`); `payer` does not
-    /// sign it. Fails with `Error::AllowanceExhausted` if the remaining
-    /// allowance for `(payer, spender)` is below `amount` or has expired,
-    /// and runs the same balance-delta check as `create_escrow`.
-    ///
-    /// `spender` is recorded in `EscrowData.spender` for transparency only
-    /// and confers **no** rights over the escrow after creation: it is not
-    /// consulted by release or refund logic, cannot release unless
-    /// separately named as `releaser`, and refunds always go to
-    /// `refund_to` (defaulting to `payer`), never to `spender`.
+    /// Creates an escrow funded from `payer` via SEP-41 `transfer_from` under
+    /// `payer`'s allowance to `spender` (issue #116). Requires `spender` auth
+    /// only (`payer` does not sign). `spender` is recorded for transparency
+    /// only and confers no release or refund rights; refunds go to `refund_to`
+    /// (defaulting to `payer`).
     pub fn create_escrow_from(
         env: Env,
         spender: Address,
@@ -320,13 +282,8 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Same as `create_escrow`, but the escrow is settled by M-of-N
-    /// releasers instead of one address (docs/adr/0007): `threshold`
-    /// distinct addresses from `releasers` must authorize a settlement.
-    /// The set is stored at creation and cannot be changed afterwards —
-    /// there is no admin and no setter. Rejects an empty set, more than
-    /// 10 releasers, duplicate addresses, and a threshold of 0 or one
-    /// larger than the set.
+    /// Same as `create_escrow`, with an immutable M-of-N `releasers` set and
+    /// `threshold` (docs/adr/0007; 1..=10 unique releasers).
     pub fn create_escrow_with_releasers(
         env: Env,
         payer: Address,
@@ -361,14 +318,8 @@ impl EscrowContract {
         )
     }
 
-    /// Batch version of `create_escrow`. Creates one escrow per item, in
-    /// input order, and returns the new ids in the same order as `items`.
-    /// `payer` authorizes once for the whole call. Fails atomically: if
-    /// any item is invalid (bad amount, past `refund_after`, oversized
-    /// `condition_ref`, short-delivering token) the whole call reverts and
-    /// no escrows are created.
-    ///
-    /// `items.len()` must be `<= MAX_BATCH_SIZE` — see docs/adr/0012.
+    /// Atomic batch version of `create_escrow` (at most `MAX_BATCH_SIZE`
+    /// items; docs/adr/0012). `payer` authorizes once for the whole call.
     pub fn create_escrows(
         env: Env,
         payer: Address,

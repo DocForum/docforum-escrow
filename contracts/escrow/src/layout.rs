@@ -78,42 +78,6 @@ pub enum StoredEscrow {
     V2(EscrowData),
 }
 
-impl StoredEscrow {
-    /// Wraps a record in the latest layout version for writing.
-    pub(crate) fn latest(data: EscrowData) -> Self {
-        StoredEscrow::V2(data)
-    }
-
-    /// Upgrades any known version to the latest in-memory record. Pure:
-    /// no storage access, so it costs only the field moves.
-    pub(crate) fn upgrade(self) -> EscrowData {
-        match self {
-            StoredEscrow::V1(v1) => EscrowData {
-                payer: v1.payer,
-                payee: v1.payee,
-                token: v1.token,
-                amount: v1.amount,
-                condition_ref: v1.condition_ref,
-                status: v1.status,
-                releasers: v1.releasers,
-                threshold: v1.threshold,
-                refund_after: v1.refund_after,
-                payees: v1.payees,
-                notify_payee: v1.notify_payee,
-                requires_acceptance: v1.requires_acceptance,
-                accepted_at: v1.accepted_at,
-                refund_to: v1.refund_to,
-                release_not_before: v1.release_not_before,
-                fee_recipient: v1.fee_recipient,
-                fee_bps: v1.fee_bps,
-                attester: v1.attester,
-                spender: None,
-            },
-            StoredEscrow::V2(data) => data,
-        }
-    }
-}
-
 impl EscrowContract {
     /// Reads `DataKey::Escrow(id)` in any known layout and returns it as the
     /// latest `EscrowData`. `None` when no record exists. An entry that is
@@ -128,6 +92,11 @@ impl EscrowContract {
     }
 
     /// Version dispatch for one stored value (see the module docs).
+    ///
+    /// Decodes V1 (both untagged legacy maps and tagged `[Symbol("V1"), map]`)
+    /// by patching missing fields into the raw Soroban `Map` before decoding
+    /// `EscrowData` once, rather than monomorphizing a second 18-field
+    /// `EscrowDataV1` deserializer in the contract WASM.
     pub(crate) fn decode_escrow(env: &Env, raw: Val) -> EscrowData {
         if let Ok(mut map) = soroban_sdk::Map::<Val, Val>::try_from_val(env, &raw) {
             // Untagged legacy entry written before issue #37. Builds from
@@ -138,22 +107,43 @@ impl EscrowContract {
             if !map.contains_key(attester) {
                 map.set(attester, None::<BytesN<32>>.into_val(env));
             }
-            let v1 = EscrowDataV1::try_from_val(env, &map.to_val())
+            let spender: Val = symbol_short!("spender").into_val(env);
+            if !map.contains_key(spender) {
+                map.set(spender, None::<Address>.into_val(env));
+            }
+            return EscrowData::try_from_val(env, &map.to_val())
                 .unwrap_or_else(|_| panic!("unreadable legacy EscrowData entry"));
-            return StoredEscrow::V1(v1).upgrade();
         }
-        StoredEscrow::try_from_val(env, &raw)
-            .unwrap_or_else(|_| panic!("unknown EscrowData layout version"))
-            .upgrade()
+        let vec = soroban_sdk::Vec::<Val>::try_from_val(env, &raw)
+            .unwrap_or_else(|_| panic!("unknown EscrowData layout version"));
+        assert!(vec.len() == 2, "unknown EscrowData layout version");
+        let tag = soroban_sdk::Symbol::try_from_val(env, &vec.get_unchecked(0))
+            .unwrap_or_else(|_| panic!("unknown EscrowData layout version"));
+        let payload = vec.get_unchecked(1);
+        if tag == symbol_short!("V2") {
+            return EscrowData::try_from_val(env, &payload)
+                .unwrap_or_else(|_| panic!("unreadable V2 EscrowData entry"));
+        }
+        if tag == symbol_short!("V1") {
+            let mut map = soroban_sdk::Map::<Val, Val>::try_from_val(env, &payload)
+                .unwrap_or_else(|_| panic!("unreadable V1 EscrowData entry"));
+            let spender: Val = symbol_short!("spender").into_val(env);
+            if !map.contains_key(spender) {
+                map.set(spender, None::<Address>.into_val(env));
+            }
+            return EscrowData::try_from_val(env, &map.to_val())
+                .unwrap_or_else(|_| panic!("unreadable V1 EscrowData entry"));
+        }
+        panic!("unknown EscrowData layout version")
     }
 
-    /// Writes `data` under `DataKey::Escrow(id)` in the latest layout. Every
-    /// state change goes through here, which is what migrates an old entry
-    /// on its next write. TTL handling stays with the callers.
+    /// Writes `data` under `DataKey::Escrow(id)` in the latest layout
+    /// (`[Symbol("V2"), data]`, wire-identical to `StoredEscrow::V2(data)`).
+    /// Every state change goes through here, which is what migrates an old
+    /// entry on its next write. TTL handling stays with the callers.
     pub(crate) fn write_escrow(env: &Env, escrow_id: u64, data: &EscrowData) {
-        env.storage().persistent().set(
-            &DataKey::Escrow(escrow_id),
-            &StoredEscrow::latest(data.clone()),
-        );
+        env.storage()
+            .persistent()
+            .set(&DataKey::Escrow(escrow_id), &(symbol_short!("V2"), data));
     }
 }
