@@ -52,6 +52,7 @@ export const en = {
   acceptOnlyPayee: "Accept is enabled only for the escrow's payee.",
   cancelOnlyPayer: "Cancel is enabled only for the escrow's payer.",
   releaseWaitsAcceptance: "Release stays disabled until the payee accepts.",
+  settlementBlocked: "{action} is disabled: {code} — {explanation}",
   waitingWallet: "Waiting for the wallet…",
 
   sent: "Sent — {txHash}",
