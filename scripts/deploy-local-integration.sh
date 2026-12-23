@@ -43,9 +43,12 @@ fi
 
 # --- Wait for the RPC to be healthy -----------------------------------------
 for attempt in $(seq 1 90); do
-  if curl -fsS -X POST "$rpc_url" \
+  health=$(curl -fsS -X POST "$rpc_url" \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' >/dev/null; then
+    -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' 2>/dev/null || true)
+  # The endpoint can answer 200 with an unhealthy or error body while
+  # quickstart is still booting, so wait for the healthy status itself.
+  if printf '%s' "$health" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
     echo "RPC is healthy after ${attempt} attempt(s)."
     break
   fi

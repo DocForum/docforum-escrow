@@ -4,8 +4,8 @@
 // rejection cases assert the same error codes as the legacy paths.
 
 use docforum_escrow::{
-    Error, EscrowContract, EscrowContractClient, EscrowOptions, EscrowStatus, MAX_CONDITION_REF_LEN,
-    MAX_FEE_BPS, MAX_RELEASERS,
+    Error, EscrowContract, EscrowContractClient, EscrowOptions, EscrowStatus,
+    MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_RELEASERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractimpl,
@@ -28,6 +28,8 @@ struct PayeeHook;
 
 #[contractimpl]
 impl PayeeHook {
+    // The callback ABI the escrow invokes returns a Result.
+    #[allow(clippy::unnecessary_wraps)]
     pub fn on_escrow_released(_env: Env, _escrow_id: u64, _amount: i128) -> Result<(), HookError> {
         Ok(())
     }
@@ -143,7 +145,16 @@ fn quorum_with_protocol_fee_creates_and_settles() {
     opts.fee_recipient = Some(f.fee_recipient.clone());
     opts.fee_bps = Some(250);
 
-    let id = create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 1_000, opts).unwrap();
+    let id = create(
+        &env,
+        &f.client,
+        &f.payer,
+        &f.payee,
+        &f.token_id,
+        1_000,
+        opts,
+    )
+    .unwrap();
     let stored = f.client.get_escrow(&id);
     assert_eq!(stored.releasers.len(), 2);
     assert_eq!(stored.threshold, 2);
@@ -276,7 +287,16 @@ fn all_options_can_be_combined_in_one_creation() {
     opts.fee_recipient = Some(f.fee_recipient.clone());
     opts.fee_bps = Some(100);
 
-    let id = create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 1_000, opts).unwrap();
+    let id = create(
+        &env,
+        &f.client,
+        &f.payer,
+        &f.payee,
+        &f.token_id,
+        1_000,
+        opts,
+    )
+    .unwrap();
     let stored = f.client.get_escrow(&id);
     assert_eq!(stored.releasers.len(), 2);
     assert_eq!(stored.threshold, 2);
@@ -332,14 +352,30 @@ fn rejects_malformed_or_excessive_fee_pair() {
     let mut missing_bps = base_options(&env, &f.releaser);
     missing_bps.fee_recipient = Some(f.fee_recipient.clone());
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, missing_bps),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            missing_bps
+        ),
         Err(Error::InvalidFee)
     );
 
     let mut missing_recipient = base_options(&env, &f.releaser);
     missing_recipient.fee_bps = Some(1);
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, missing_recipient),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            missing_recipient
+        ),
         Err(Error::InvalidFee)
     );
 
@@ -347,7 +383,15 @@ fn rejects_malformed_or_excessive_fee_pair() {
     too_large.fee_recipient = Some(f.fee_recipient.clone());
     too_large.fee_bps = Some(MAX_FEE_BPS + 1);
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, too_large),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            too_large
+        ),
         Err(Error::InvalidFee)
     );
 
@@ -355,7 +399,15 @@ fn rejects_malformed_or_excessive_fee_pair() {
     self_fee.fee_recipient = Some(f.contract_id.clone());
     self_fee.fee_bps = Some(1);
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, self_fee),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            self_fee
+        ),
         Err(Error::InvalidFee)
     );
 }
@@ -375,7 +427,15 @@ fn rejects_invalid_releaser_sets() {
     let mut zero_threshold = base_options(&env, &f.releaser);
     zero_threshold.threshold = 0;
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, zero_threshold),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            zero_threshold
+        ),
         Err(Error::InvalidThreshold)
     );
 
@@ -383,14 +443,30 @@ fn rejects_invalid_releaser_sets() {
     duplicate.releasers.push_back(f.releaser.clone());
     duplicate.threshold = 2;
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, duplicate),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            duplicate
+        ),
         Err(Error::DuplicateReleaser)
     );
 
     let mut contract_releaser = base_options(&env, &f.releaser);
     contract_releaser.releasers.push_back(f.contract_id.clone());
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, contract_releaser),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            contract_releaser
+        ),
         Err(Error::InvalidReleaser)
     );
 
@@ -399,7 +475,15 @@ fn rejects_invalid_releaser_sets() {
         too_many.releasers.push_back(Address::generate(&env));
     }
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, too_many),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            too_many
+        ),
         Err(Error::TooManyReleasers)
     );
 }
@@ -411,7 +495,15 @@ fn rejects_invalid_amount_condition_ref_refund_after_and_refund_to() {
 
     let opts = base_options(&env, &f.releaser);
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 0, opts.clone()),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            0,
+            opts.clone()
+        ),
         Err(Error::InvalidAmount)
     );
 
@@ -431,14 +523,30 @@ fn rejects_invalid_amount_condition_ref_refund_after_and_refund_to() {
     let mut past_refund = base_options(&env, &f.releaser);
     past_refund.refund_after = Some(NOW);
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, past_refund),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            past_refund
+        ),
         Err(Error::InvalidRefundAfter)
     );
 
     let mut self_refund = base_options(&env, &f.releaser);
     self_refund.refund_to = Some(f.contract_id.clone());
     assert_eq!(
-        create(&env, &f.client, &f.payer, &f.payee, &f.token_id, 100, self_refund),
+        create(
+            &env,
+            &f.client,
+            &f.payer,
+            &f.payee,
+            &f.token_id,
+            100,
+            self_refund
+        ),
         Err(Error::InvalidRefundTo)
     );
 }
@@ -477,10 +585,7 @@ fn creation_still_honors_pause_and_token_allowlist() {
     let other_token = Address::generate(&env);
     let mut allowlist = Vec::new(&env);
     allowlist.push_back(other_token);
-    let restricted_contract = env.register(
-        EscrowContract,
-        (allowlist, Address::generate(&env)),
-    );
+    let restricted_contract = env.register(EscrowContract, (allowlist, Address::generate(&env)));
     let restricted = EscrowContractClient::new(&env, &restricted_contract);
     assert_eq!(
         restricted.try_create_escrow_with_options(
