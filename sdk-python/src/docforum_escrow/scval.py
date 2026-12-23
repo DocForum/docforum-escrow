@@ -15,9 +15,11 @@ from stellar_sdk import Address, scval, xdr
 
 from .errors import InvalidArgumentError, InvalidVestingScheduleError
 from .types import (
+    Contribution,
     Escrow,
     EscrowStatus,
     PayeeShare,
+    PooledData,
     SolvencyReport,
     VestingInfo,
     VestingSchedule,
