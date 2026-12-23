@@ -529,39 +529,24 @@ impl EscrowContract {
 
     /// Emits a complete state snapshot for indexers, with releaser sets
     /// preserved for M-of-N escrows.
+    ///
+    /// The payload is the named [`EscrowStateEvent`] map, not a positional
+    /// tuple: soroban-sdk's event payloads support tuples of at most 13 values,
+    /// so the old tuple had no room for `refund_to`, `release_not_before`,
+    /// `payees` or `attester` and none left to grow (issue #291). A map keyed
+    /// by field name carries every stored field and takes a new one without
+    /// changing the meaning of an existing key — see docs/adr/0016. The topic
+    /// is unchanged, so a consumer can still filter by `("ESCROW", action, id)`
+    /// and then decide on the payload by its `schema_version`.
     pub(crate) fn publish_state(
         env: &Env,
         action: soroban_sdk::Symbol,
         id: u64,
         data: &EscrowData,
     ) {
-        let status = match &data.status {
-            EscrowStatus::Funded => symbol_short!("Funded"),
-            EscrowStatus::Released => symbol_short!("Released"),
-            EscrowStatus::Refunded => symbol_short!("Refunded"),
-            EscrowStatus::Cancelled => symbol_short!("Cancelled"),
-        };
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
-            (
-                data.payer.clone(),
-                data.payee.clone(),
-                data.token.clone(),
-                data.amount,
-                data.condition_ref.clone(),
-                data.releasers.clone(),
-                data.threshold,
-                data.refund_after,
-                data.notify_payee,
-                data.requires_acceptance,
-                data.accepted_at,
-                status,
-                // The fee is one nested (recipient, bps) pair: soroban-sdk's
-                // event payloads support tuples of at most 13 values, and
-                // keeping the pair atomic matches how it is stored
-                // (docs/adr/0010).
-                (data.fee_recipient.clone(), data.fee_bps),
-            ),
+            EscrowStateEvent::from_data(data),
         );
     }
 

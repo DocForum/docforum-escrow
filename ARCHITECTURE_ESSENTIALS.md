@@ -33,7 +33,7 @@ release_with_approvals(escrow_id, approvers) -> result   // IMPLEMENTED (Phase E
 settle(escrow_id, caller, payee_amount) -> result   // IMPLEMENTED (Phase E5, split settlement) — single releaser only, funded only; pays payee_amount (0..=amount, else InvalidSettlementAmount 35) to payee and the rest to refund_to; applies the release-time and acceptance gates
 refund(escrow_id, caller) -> result    // releaser (threshold 1), stored payee voluntarily while Funded, or anyone after timeout; always pays stored `refund_to` (ADR 0009/0010)
 refund_with_approvals(escrow_id, approvers) -> result    // IMPLEMENTED (Phase E5, issue #119) — same approval rules as release_with_approvals
-settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>) -> Vec<Result<(), Error>> // IMPLEMENTED (Phase E5, issue #29, ADR 0012) — caller authorizes once; each op gets exactly the checks of release/refund against that escrow's own releasers; best-effort, one result per op in input order (Err = untouched; same escrow twice → second NotFunded); a post-transfer failure (payee callback) reverts the whole batch; at most MAX_SETTLE_OPS = 12 (BatchTooLarge)
+settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>) -> Vec<Result<(), Error>> // IMPLEMENTED (Phase E5, issue #29, ADR 0012) — caller authorizes once; each op gets exactly the checks of release/refund against that escrow's own releasers; best-effort, one result per op in input order (Err = untouched; same escrow twice → second NotFunded); a post-transfer failure (payee callback) reverts the whole batch; at most MAX_SETTLE_OPS = 9 (BatchTooLarge)
 top_up(escrow_id, payer, amount) -> result // IMPLEMENTED (issue #26) — original payer only, funded state only; emits `top_up`
 transfer_payee(escrow_id, current_payee, new_payee) -> result // IMPLEMENTED (Phase E5, issue #45) — current payee only, funded state only; new_payee may not be the contract address or the payer; rotation tool, not key-loss recovery
 create_pooled_escrow(creator, payee, token, funding_target, condition_ref, releaser, funding_deadline) -> escrow_id // IMPLEMENTED (Phase E5, issue #113, ADR 0011) — pooled escrow; amount starts at 0, `funding_target` > 0 and a strictly-future `funding_deadline` are fixed at creation
@@ -49,7 +49,7 @@ fund_next(schedule_id) -> escrow_id // IMPLEMENTED (Phase E5, issue #115) — ke
 cancel_schedule(schedule_id, payer) -> () // IMPLEMENTED (Phase E5, issue #115) — payer only; period escrows already created are unaffected
 get_schedule(schedule_id) -> RecurringSchedule // read-only schedule record
 create_escrow_with_uniqueness(..., fee_recipient, fee_bps, unique_ref) -> escrow_id // IMPLEMENTED (issue #47) — optional persistent `(payer, condition_ref)` index; duplicate attempts return `DuplicateConditionRef`, and `get_unique_escrow` recovers the original id; legacy creation remains unchanged
-create_escrows(payer, items: Vec<CreateItem>) -> Vec<escrow_id> // IMPLEMENTED (ADR 0012) — batch of single-releaser creations; payer authorizes once for the whole call; atomic (any invalid item reverts every escrow, ids returned in input order); at most MAX_BATCH_SIZE = 16 items (BatchTooLarge)
+create_escrows(payer, items: Vec<CreateItem>) -> Vec<escrow_id> // IMPLEMENTED (ADR 0012) — batch of single-releaser creations; payer authorizes once for the whole call; atomic (any invalid item reverts every escrow, ids returned in input order); at most MAX_BATCH_SIZE = 9 items (BatchTooLarge)
 create_streamed_escrow(payer, payee, token, amount, condition_ref, releaser, refund_after, schedule: VestingSchedule) -> escrow_id // IMPLEMENTED (issue #44, ADR 0012) — payer-authorized via create_escrow; fixed total vesting linearly; schedule needs start < end and any cliff within [start, end] (InvalidVestingSchedule)
 get_vesting(escrow_id) -> VestingInfo // IMPLEMENTED (issue #44, ADR 0012) — read-only: schedule, total, vested, withdrawn and claimable amounts; claimable is 0 once settled, and a settled stream stays readable; NotStreamed on a non-streamed id, NotFound on an unknown one
 withdraw(escrow_id, payee) -> amount // IMPLEMENTED (issue #44, ADR 0012) — stored payee only, funded streams only; pays the vested-but-unwithdrawn amount and lowers the escrow amount and token liability by the same figure; NothingToWithdraw when none is claimable
@@ -83,15 +83,15 @@ Topic:   ("ESCROW", action, escrow_id)
            action  ∈ { "created", "released", "refunded", "cancelled" }
            escrow_id : u64
 
-Payload: (payer, payee, token, amount, condition_ref, releasers, threshold,
-          refund_after, notify_payee, requires_acceptance, accepted_at,
-          status, (fee_recipient, fee_bps))
+Payload: a map keyed by field name (issue #291), carrying `schema_version`
+          plus every `EscrowData` field: payer, payee, token, amount, condition_ref,
+          status, releasers, threshold, refund_after, payees, notify_payee, requires_acceptance, accepted_at, refund_to, release_not_before, fee_recipient, fee_bps, attester
 ```
 
-The status value is the matching `Funded`, `Released`, `Refunded`, or
-`Cancelled` symbol. The fee fields are nested because Soroban event tuples
-support at most 13 values. `condition_ref` remains opaque: callers must not
-put sensitive data in it (threat model T9).
+The status value is the matching `Funded`, `Released`, `Refunded`, or `Cancelled`
+symbol. The payload is a field-named map, not a positional tuple: Soroban caps an
+event tuple at 13 values, too few for the whole snapshot. A pre-#291 positional
+payload stays decodable. `condition_ref` stays opaque (threat model T9).
 
 Other emitted events (not lifecycle):
 - `top_up`   — topic `("top_up", escrow_id)`,   payload `(added, new_total)`

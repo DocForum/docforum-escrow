@@ -19,7 +19,10 @@
 // contract call made in a test, not a cumulative log. Each test
 // therefore ends on the call whose events it wants to assert.
 
-use docforum_escrow::{EscrowContract, EscrowContractClient};
+use docforum_escrow::{
+    EscrowContract, EscrowContractClient, EscrowStateEvent, EscrowStatus, PayeeShare,
+    ESCROW_STATE_SCHEMA_VERSION,
+};
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Events as _, Ledger as _},
@@ -37,6 +40,50 @@ fn setup_token(env: &Env) -> (Address, TokenClient<'_>, StellarAssetClient<'_>) 
     (id, token, asset)
 }
 
+/// The `ESCROW` lifecycle payload for a single-payee escrow whose `refund_to`
+/// is its payer and whose `release_not_before` is unset. Shape: the named
+/// [`EscrowStateEvent`] map (issue #291, ADR 0016).
+#[allow(clippy::too_many_arguments)]
+fn state_event(
+    env: &Env,
+    payer: &Address,
+    payee: &Address,
+    token: &Address,
+    amount: i128,
+    releasers: Vec<Address>,
+    refund_after: Option<u64>,
+    status: EscrowStatus,
+) -> EscrowStateEvent {
+    EscrowStateEvent {
+        schema_version: ESCROW_STATE_SCHEMA_VERSION,
+        payer: payer.clone(),
+        payee: payee.clone(),
+        token: token.clone(),
+        amount,
+        condition_ref: String::from_str(env, "opaque-ref"),
+        status,
+        releasers,
+        threshold: 1,
+        refund_after,
+        payees: vec![
+            env,
+            PayeeShare {
+                payee: payee.clone(),
+                basis_points: 10_000,
+            },
+        ],
+        notify_payee: false,
+        requires_acceptance: false,
+        accepted_at: None,
+        refund_to: payer.clone(),
+        release_not_before: None,
+        fee_recipient: None,
+        fee_bps: None,
+        attester: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn state_payload(
     env: &Env,
     payer: &Address,
@@ -45,24 +92,9 @@ fn state_payload(
     amount: i128,
     releasers: Vec<Address>,
     refund_after: Option<u64>,
-    status: soroban_sdk::Symbol,
+    status: EscrowStatus,
 ) -> Val {
-    (
-        payer.clone(),
-        payee.clone(),
-        token.clone(),
-        amount,
-        String::from_str(env, "opaque-ref"),
-        releasers,
-        1u32,
-        refund_after,
-        false,
-        false,
-        Option::<u64>::None,
-        status,
-        (Option::<Address>::None, Option::<u32>::None),
-    )
-        .into_val(env)
+    state_event(env, payer, payee, token, amount, releasers, refund_after, status).into_val(env)
 }
 
 struct Fixture<'a> {
@@ -147,7 +179,7 @@ fn create_emits_one_event_with_correct_topic_and_payload() {
                     300,
                     vec![&env, f.releaser.clone()],
                     None,
-                    symbol_short!("Funded"),
+                    EscrowStatus::Funded,
                 ),
             ),
         ]
@@ -234,7 +266,7 @@ fn release_emits_event_with_correct_topic_and_payload() {
                     300,
                     vec![&env, f.releaser.clone()],
                     None,
-                    symbol_short!("Released"),
+                    EscrowStatus::Released,
                 ),
             ),
         ]
@@ -323,7 +355,7 @@ fn refund_emits_event_with_correct_topic_and_payload() {
                     300,
                     vec![&env, f.releaser.clone()],
                     None,
-                    symbol_short!("Refunded"),
+                    EscrowStatus::Refunded,
                 ),
             ),
         ]
@@ -366,6 +398,20 @@ fn refund_event_destination_is_refund_to_not_payer() {
     // refund is the last call — its events are captured.
     client.refund(&escrow_id, &releaser);
 
+    // The snapshot now carries `refund_to`, so this pins the sponsored
+    // destination rather than just the surrounding fields (issue #291).
+    let mut expected = state_event(
+        &env,
+        &payer,
+        &payee,
+        &token_id,
+        400,
+        vec![&env, releaser.clone()],
+        None,
+        EscrowStatus::Refunded,
+    );
+    expected.refund_to = refund_to.clone();
+
     assert_eq!(
         env.events().all().filter_by_contract(&contract_id),
         vec![
@@ -378,16 +424,7 @@ fn refund_event_destination_is_refund_to_not_payer() {
                     escrow_id
                 )
                     .into_val(&env),
-                state_payload(
-                    &env,
-                    &payer,
-                    &payee,
-                    &token_id,
-                    400,
-                    vec![&env, releaser.clone()],
-                    None,
-                    symbol_short!("Refunded"),
-                ),
+                expected.into_val(&env),
             ),
         ]
     );
@@ -539,7 +576,7 @@ fn timeout_refund_after_deadline_emits_refunded_event() {
                     500,
                     vec![&env, releaser.clone()],
                     Some(deadline),
-                    symbol_short!("Refunded"),
+                    EscrowStatus::Refunded,
                 ),
             ),
         ]
@@ -588,6 +625,21 @@ fn release_with_approvals_emits_released_event() {
 
     client.release_with_approvals(&escrow_id, &approvers);
 
+    // This escrow's condition_ref and threshold differ from the helper's
+    // single-releaser default, so pin them on the expected snapshot.
+    let mut expected = state_event(
+        &env,
+        &payer,
+        &payee,
+        &token_id,
+        350,
+        releasers,
+        None,
+        EscrowStatus::Released,
+    );
+    expected.condition_ref = String::from_str(&env, "quorum-ref");
+    expected.threshold = 2;
+
     assert_eq!(
         env.events().all().filter_by_contract(&contract_id),
         vec![
@@ -600,22 +652,147 @@ fn release_with_approvals_emits_released_event() {
                     escrow_id
                 )
                     .into_val(&env),
+                expected.into_val(&env),
+            ),
+        ]
+    );
+}
+
+/// `create_escrow_release_time` must carry `release_not_before` in the
+/// snapshot (issue #291): the field had no slot in the positional payload.
+#[test]
+fn release_time_escrow_emits_release_not_before_in_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(1_000);
+
+    let (token_id, _token, asset) = setup_token(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let escrow_id = client.create_escrow_release_time(
+        &payer,
+        &payee,
+        &token_id,
+        &500,
+        &String::from_str(&env, "opaque-ref"),
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &Some(2_000u64),
+        &None,
+        &None,
+    );
+
+    let mut expected = state_event(
+        &env,
+        &payer,
+        &payee,
+        &token_id,
+        500,
+        vec![&env, releaser.clone()],
+        None,
+        EscrowStatus::Funded,
+    );
+    expected.release_not_before = Some(2_000);
+
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        vec![
+            &env,
+            (
+                contract_id.clone(),
                 (
-                    payer.clone(),
-                    payee.clone(),
-                    token_id.clone(),
-                    350i128,
-                    String::from_str(&env, "quorum-ref"),
-                    releasers,
-                    2u32,
-                    Option::<u64>::None,
-                    false,
-                    false,
-                    Option::<u64>::None,
-                    symbol_short!("Released"),
-                    (Option::<Address>::None, Option::<u32>::None),
+                    symbol_short!("ESCROW"),
+                    symbol_short!("created"),
+                    escrow_id
                 )
                     .into_val(&env),
+                expected.into_val(&env),
+            ),
+        ]
+    );
+}
+
+/// A split escrow's snapshot must list every payee share (issue #291):
+/// `payees` had no slot in the positional payload either.
+#[test]
+fn split_escrow_emits_all_payees_in_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (token_id, _token, asset) = setup_token(&env);
+    let payer = Address::generate(&env);
+    let primary = Address::generate(&env);
+    let secondary = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let shares = vec![
+        &env,
+        PayeeShare {
+            payee: primary.clone(),
+            basis_points: 6_000,
+        },
+        PayeeShare {
+            payee: secondary.clone(),
+            basis_points: 4_000,
+        },
+    ];
+    let escrow_id = client.create_split_escrow(
+        &payer,
+        &shares,
+        &token_id,
+        &500,
+        &String::from_str(&env, "opaque-ref"),
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+    );
+
+    let mut expected = state_event(
+        &env,
+        &payer,
+        &primary,
+        &token_id,
+        500,
+        vec![&env, releaser.clone()],
+        None,
+        EscrowStatus::Funded,
+    );
+    expected.payees = shares.clone();
+
+    assert_eq!(
+        env.events().all().filter_by_contract(&contract_id),
+        vec![
+            &env,
+            (
+                contract_id.clone(),
+                (
+                    symbol_short!("ESCROW"),
+                    symbol_short!("created"),
+                    escrow_id
+                )
+                    .into_val(&env),
+                expected.into_val(&env),
             ),
         ]
     );
@@ -897,7 +1074,7 @@ fn golden_payee_refunded_event() {
                     300,
                     vec![&env, f.releaser.clone()],
                     None,
-                    symbol_short!("Refunded"),
+                    EscrowStatus::Refunded,
                 ),
             ),
             (

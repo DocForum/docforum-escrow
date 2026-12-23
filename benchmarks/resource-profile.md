@@ -214,11 +214,11 @@ the bench's stderr output.
 ## Worst-case batches vs Mainnet limits
 
 The batch fixtures use the most expensive configuration each entry point
-accepts. `create_escrows` takes `MAX_BATCH_SIZE` (16) items, each with a
+accepts. `create_escrows` takes `MAX_BATCH_SIZE` (9) items, each with a
 distinct payee, the 64-byte maximum `condition_ref` and a `refund_after`
 deadline set; the entry point fixes one releaser per item by shape, so there
 is no wider releaser set to measure. `settle_many` releases `MAX_SETTLE_OPS`
-(12) escrows, each created with the maximum protocol fee (`MAX_FEE_BPS` =
+(9) escrows, each created with the maximum protocol fee (`MAX_FEE_BPS` =
 1,000), an opted-in payee callback (a real contract payee, so the
 cross-contract `on_escrow_released` invoke is metered) and the 64-byte maximum
 `condition_ref`. A ten-address releaser set cannot be combined with a fee at
@@ -232,15 +232,15 @@ reports the modelled footprint and its share of the limits from docs/adr/0012
 
 | Batch | Ops | CPU instructions (400M) | Memory | Write entries (200) | Write bytes (132,096) | Event bytes (16,384 incl. return) |
 |---|---:|---:|---:|---:|---:|---:|
-| `create_escrows` | 16 | 8,960,447 (2.2%) | 2,116,299 | 37 (18.5%) | 18,636 (14.1%) | 10,944 + return |
-| `settle_many` (fee + callback) | 12 | 10,445,336 (2.6%) | 2,335,616 | 40 (20.0%) | 4,844 (3.7%) | 11,424 + return |
-| `settle_many` (10 releasers) | 12 | 6,937,643 (1.7%) | 1,528,107 | 28 (14.0%) | 2,156 (1.6%) | 12,432 + return |
+| `create_escrows` | 9 | 4,932,759 (1.2%) | 1,186,116 | 23 (11.5%) | 10,908 (8.3%) | 11,016 + return |
+| `settle_many` (fee + callback) | 9 | 7,362,722 (1.8%) | 1,605,980 | 31 (15.5%) | 3,800 (2.9%) | 13,428 + return |
+| `settle_many` (10 releasers) | 9 | 4,902,664 (1.2%) | 1,071,078 | 22 (11.0%) | 1,784 (1.4%) | 14,184 + return |
 
 The events budget is the tightest limit in every case. With the return
 allowance (16 bytes per id or result plus 64 bytes of overhead, the same
 allowance the `tests/create_escrow.rs` and `tests/settle_many.rs` headroom
-tests use) a worst-case batch keeps 31.2% headroom for `create_escrows`,
-28.7% for the fee + callback `settle_many` and 22.6% for the ten-releaser
+tests use) a worst-case batch keeps 31.5% headroom for `create_escrows`,
+16.8% for the fee + callback `settle_many` and 12.2% for the ten-releaser
 shape. The bench prints these footprints on stderr (`events_bytes`,
 `write_entries`, `write_bytes`); only CPU and memory go into the baseline.
 Settled escrows remove their record (ADR 0013), which is why `settle_many`
@@ -249,4 +249,5 @@ writes far fewer bytes than `create_escrows` stores.
 The ten-releaser batch emits a bigger state event (the full releaser set)
 while the fee batch spends more CPU on two token transfers and the callback,
 so the fee + callback shape is the CPU worst case and the ten-releaser shape
-is the events worst case; both stay under 80% of the events budget.
+is the events worst case; the fee shape keeps 16.8% headroom and the
+ten-releaser shape 12.2%, both inside the budget.

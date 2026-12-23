@@ -52,7 +52,7 @@ the top at release and never on a refund — see
 topped up by the original payer, and `get_status`/`get_escrow` are
 read-only (`get_escrow` is for funded escrows; a settled escrow's record is
 reclaimed, so use `get_status` and the state event:
-[ADR 0013](docs/adr/0013-reclaim-storage-for-settled-escrows.md)). `settle_many` releases or refunds up to 12 escrows in one
+[ADR 0013](docs/adr/0013-reclaim-storage-for-settled-escrows.md)). `settle_many` releases or refunds up to 9 escrows in one
 transaction with per-op results (the fast response to a leaked releaser
 key, see [ADR 0012](docs/adr/0012-batch-settlement-best-effort.md)). A token
 allowlist and an optional emergency-pause custodian are fixed at deploy
@@ -131,7 +131,7 @@ sequenceDiagram
 — it never calls this contract as a running network service, and this
 repo never crosses back into `docforum-core`'s database or domain model.
 
-**On-chain batch mode.** `createEscrows(items, { mode: "onchain" })` / `settleMany(ops, { mode: "onchain" })` submits chunks through the contract's `create_escrows` (up to `MAX_BATCH_SIZE = 16`) and `settle_many` (up to `MAX_SETTLE_OPS = 12`) entry points, grouping by signer/caller and mapping per-op results back to input order. Default mode remains `"sequential"`. A failing opted-in payee callback reverts a whole `settle_many` call, so `settleMany` retries a reverted chunk one transaction per op, keeping a hostile payee from blocking other releases (issue #367, docs/adr/0012).
+**On-chain batch mode.** `createEscrows(items, { mode: "onchain" })` / `settleMany(ops, { mode: "onchain" })` submits chunks through the contract's `create_escrows` (up to `MAX_BATCH_SIZE = 9`) and `settle_many` (up to `MAX_SETTLE_OPS = 9`) entry points, grouping by signer/caller and mapping per-op results back to input order. Default mode remains `"sequential"`. A failing opted-in payee callback reverts a whole `settle_many` call, so `settleMany` retries a reverted chunk one transaction per op, keeping a hostile payee from blocking other releases (issue #367, docs/adr/0012).
 
 ### `waitForStatus` helper for settlement confirmation
 

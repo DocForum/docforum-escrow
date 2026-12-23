@@ -77,13 +77,15 @@ type Escrow struct {
 	RequiresAcceptance bool
 	AcceptedAt         *uint64
 	// Payees lists the direct release recipients and their basis-point shares
-	// (ADR 0014). Only decoded by GetEscrow; event snapshots do not carry this
-	// field (#291). Older deployments that predate split payouts leave it nil.
+	// (ADR 0014). Decoded by GetEscrow and by the map-shaped lifecycle events
+	// introduced for #291. Older deployments that predate split payouts leave
+	// it nil, as do the legacy positional event snapshots.
 	Payees []PayeeShare
 	// Attester is the optional 32-byte ed25519 public key authorised to sign
 	// attestation-based releases (#42). nil means no attester is configured
-	// (or an older deployment that lacks the field). Only decoded by GetEscrow;
-	// event snapshots do not carry this field (#291).
+	// (or an older deployment that lacks the field). Decoded by GetEscrow and
+	// by the map-shaped lifecycle events introduced for #291; the legacy
+	// positional event snapshots do not carry it.
 	Attester []byte
 }
 

@@ -55,32 +55,148 @@ export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
   }
 }
 
-/** Applies a 12- or 13-field `ESCROW` snapshot. */
+/**
+ * The fields common to every `ESCROW` snapshot shape, decoded but not yet
+ * validated into the entity's types.
+ */
+interface DecodedSnapshot {
+  payer: unknown;
+  payee: unknown;
+  token: unknown;
+  amount: unknown;
+  conditionRef: string;
+  releasers: string[];
+  threshold: unknown;
+  refundAfter: unknown;
+  notifyPayee: boolean;
+  requiresAcceptance: boolean;
+  acceptedAt: unknown;
+  status: string;
+  feeRecipient: unknown;
+  feeBps: unknown;
+  // These three are absent from the legacy payload, where they are left as
+  // `undefined` so a snapshot never clears a value it cannot speak to.
+  payees: string[] | undefined;
+  refundTo: unknown;
+  releaseNotBefore: unknown;
+}
+
+const ESCROW_STATUSES = new Set(["Funded", "Released", "Refunded", "Cancelled"]);
+
+/**
+ * Normalizes a decoded `EscrowStatus`. The contract encodes a unit enum variant
+ * as a symbol, which `scValToNative` renders as a string; some SDK versions
+ * instead render it as a one-element array (`["Funded"]`) or a `{ tag }`
+ * object, so accept all three.
+ */
+function asStatusString(value: unknown): string | undefined {
+  const candidate = Array.isArray(value)
+    ? value[0]
+    : value !== null && typeof value === "object" && "tag" in value
+      ? (value as { tag: unknown }).tag
+      : value;
+  return typeof candidate === "string" && ESCROW_STATUSES.has(candidate) ? candidate : undefined;
+}
+
+/**
+ * Decodes the current `EscrowStateEvent` map, keyed by field name (issue #291).
+ * Returns null when a required field is missing or mistyped.
+ */
+function decodeSnapshotMap(map: Record<string, unknown>): DecodedSnapshot | null {
+  const conditionRef = map.condition_ref;
+  const status = asStatusString(map.status);
+  const notifyPayee = map.notify_payee;
+  const requiresAcceptance = map.requires_acceptance;
+  const releasers = map.releasers;
+  if (
+    typeof conditionRef !== "string" ||
+    status === undefined ||
+    typeof notifyPayee !== "boolean" ||
+    typeof requiresAcceptance !== "boolean" ||
+    !Array.isArray(releasers)
+  ) {
+    return null;
+  }
+  return {
+    payer: map.payer,
+    payee: map.payee,
+    token: map.token,
+    amount: map.amount,
+    conditionRef,
+    releasers: releasers.map(String),
+    threshold: map.threshold,
+    refundAfter: map.refund_after,
+    notifyPayee,
+    requiresAcceptance,
+    acceptedAt: map.accepted_at,
+    status,
+    feeRecipient: map.fee_recipient,
+    feeBps: map.fee_bps,
+    payees: Array.isArray(map.payees) ? map.payees.map(String) : [],
+    refundTo: map.refund_to,
+    releaseNotBefore: map.release_not_before,
+  };
+}
+
+/**
+ * Decodes a legacy positional `ESCROW` snapshot. It has 13 fields since the
+ * optional protocol fee was appended as one nested `(recipient, bps)` pair
+ * (docs/adr/0010); older 12-field events are still indexed fee-free. Returns
+ * null when the array is neither length or a field is mistyped.
+ */
+function decodeSnapshotArray(raw: unknown[]): DecodedSnapshot | null {
+  if (raw.length !== 12 && raw.length !== 13) return null;
+  const [payer, payee, token, amount, conditionRef, rawReleasers, threshold, refundAfter, notifyPayee, requiresAcceptance, acceptedAt, rawStatus, rawFee] = raw;
+  const [feeRecipient, feeBps] = Array.isArray(rawFee) ? rawFee : [null, null];
+  const status = asStatusString(rawStatus);
+  if (typeof conditionRef !== "string" || status === undefined || typeof notifyPayee !== "boolean" || typeof requiresAcceptance !== "boolean" || !Array.isArray(rawReleasers)) return null;
+  return {
+    payer,
+    payee,
+    token,
+    amount,
+    conditionRef,
+    releasers: rawReleasers.map(String),
+    threshold,
+    refundAfter,
+    notifyPayee,
+    requiresAcceptance,
+    acceptedAt,
+    status,
+    feeRecipient,
+    feeBps,
+    // The pre-#291 payload carried neither a split payee list, a refund
+    // destination nor a release window, so they stay undefined.
+    payees: undefined,
+    refundTo: undefined,
+    releaseNotBefore: undefined,
+  };
+}
+
+/** Applies an `ESCROW` snapshot: the current map payload or a legacy array. */
 async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown): Promise<void> {
   const escrowId = toBigInt(rawId);
   if (escrowId === undefined) return;
 
-  const raw = scValToNative(event.value);
-  // 13 fields since the optional protocol fee was appended as one nested
-  // (recipient, bps) pair (docs/adr/0010); older 12-field events are still
-  // indexed fee-free.
-  if (!Array.isArray(raw) || (raw.length !== 12 && raw.length !== 13)) return;
-  const [payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, rawFee] = raw;
-  const [feeRecipient, rawFeeBps] = Array.isArray(rawFee) ? rawFee : [null, null];
-  if (typeof conditionRef !== "string" || typeof status !== "string" || typeof notifyPayee !== "boolean" || typeof requiresAcceptance !== "boolean" || !Array.isArray(rawReleasers)) return;
+  const native = scValToNative(event.value);
+  const snapshot = Array.isArray(native)
+    ? decodeSnapshotArray(native)
+    : native !== null && typeof native === "object"
+      ? decodeSnapshotMap(native as Record<string, unknown>)
+      : null;
+  if (snapshot === null) return;
 
   const ledger = eventLedger(event);
   if (ledger === null) return;
-  const amount = toBigInt(rawAmount) ?? 0n;
-  const releasers = rawReleasers.map(String);
-  const threshold = toBigInt(rawThreshold) ?? 0n;
+  const amount = toBigInt(snapshot.amount) ?? 0n;
+  const threshold = toBigInt(snapshot.threshold) ?? 0n;
 
   const existing = await Escrow.get(escrowId.toString());
   const record =
     existing ??
     // The generated entity constructor takes every non-nullable field, so seed
     // it with this snapshot and then apply the nullable ones below.
-    new Escrow(escrowId.toString(), escrowId, String(payer), String(payee), String(token), amount, conditionRef, releasers, threshold, notifyPayee, requiresAcceptance, status, ledger);
+    new Escrow(escrowId.toString(), escrowId, String(snapshot.payer), String(snapshot.payee), String(snapshot.token), amount, snapshot.conditionRef, snapshot.releasers, threshold, snapshot.notifyPayee, snapshot.requiresAcceptance, snapshot.status, ledger);
   if (!existing) {
     // A schedule's `funded` event may have been processed before this period
     // escrow's first snapshot; it left the link behind in SchedulePeriod. A
@@ -90,20 +206,31 @@ async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown
     if (period) record.scheduleId = period.scheduleId;
   }
   record.escrowId = escrowId;
-  record.payer = String(payer);
-  record.payee = String(payee);
-  record.token = String(token);
+  record.payer = String(snapshot.payer);
+  record.payee = String(snapshot.payee);
+  record.token = String(snapshot.token);
   record.amount = amount;
-  record.conditionRef = conditionRef;
-  record.releasers = releasers;
+  record.conditionRef = snapshot.conditionRef;
+  record.releasers = snapshot.releasers;
   record.threshold = threshold;
-  record.refundAfter = rawRefundAfter == null ? undefined : toBigInt(rawRefundAfter);
-  record.notifyPayee = notifyPayee;
-  record.requiresAcceptance = requiresAcceptance;
-  record.acceptedAt = rawAcceptedAt == null ? undefined : toBigInt(rawAcceptedAt);
-  record.feeRecipient = feeRecipient == null ? undefined : String(feeRecipient);
-  record.feeBps = rawFeeBps == null ? undefined : toBigInt(rawFeeBps);
-  record.status = status;
+  record.refundAfter = snapshot.refundAfter == null ? undefined : toBigInt(snapshot.refundAfter);
+  record.notifyPayee = snapshot.notifyPayee;
+  record.requiresAcceptance = snapshot.requiresAcceptance;
+  record.acceptedAt = snapshot.acceptedAt == null ? undefined : toBigInt(snapshot.acceptedAt);
+  record.feeRecipient = snapshot.feeRecipient == null ? undefined : String(snapshot.feeRecipient);
+  record.feeBps = snapshot.feeBps == null ? undefined : toBigInt(snapshot.feeBps);
+  // Absent from the legacy array, so left untouched there. A present but empty
+  // `payees` means "not a split escrow", which is stored as unset.
+  if (snapshot.refundTo !== undefined) {
+    record.refundTo = snapshot.refundTo == null ? undefined : String(snapshot.refundTo);
+  }
+  if (snapshot.releaseNotBefore !== undefined) {
+    record.releaseNotBefore = snapshot.releaseNotBefore == null ? undefined : toBigInt(snapshot.releaseNotBefore);
+  }
+  if (snapshot.payees !== undefined) {
+    record.payees = snapshot.payees.length > 0 ? snapshot.payees : undefined;
+  }
+  record.status = snapshot.status;
   record.updatedLedger = ledger;
   await record.save();
 

@@ -177,8 +177,8 @@ func (*Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (Wit
 func (VestingSchedule) Validate() error
 
 const (
-    MaxBatchSize  = 16 // contract MAX_BATCH_SIZE  (contracts/escrow/src/constants.rs)
-    MaxSettleOps  = 12 // contract MAX_SETTLE_OPS  (contracts/escrow/src/constants.rs)
+    MaxBatchSize  = 9  // contract MAX_BATCH_SIZE  (contracts/escrow/src/constants.rs)
+    MaxSettleOps  = 9  // contract MAX_SETTLE_OPS  (contracts/escrow/src/constants.rs)
     MaxGetEscrows = 24 // contract MAX_GET_ESCROWS (contracts/escrow/src/constants.rs)
 )
 ```
@@ -392,7 +392,7 @@ for id, rec := range escrows {
 `CreateEscrows` maps to the contract's atomic `create_escrows` and `SettleMany`
 to its best-effort `settle_many` (issue #344, `docs/adr/0012`). Both chunk their
 input to the contract's measured limits, which are exported as `MaxBatchSize`
-(16) and `MaxSettleOps` (12).
+(9) and `MaxSettleOps` (9).
 
 ```go
 created, err := client.CreateEscrows(ctx, escrow.CreateEscrowsParams{

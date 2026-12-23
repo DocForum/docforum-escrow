@@ -3,21 +3,24 @@ import { type CreateEscrowParams } from "./escrow-types.js";
 
 /**
  * Maximum number of items in one batched call — must match the contract's
- * `MAX_BATCH_SIZE` (currently 16, see docs/adr/0012). `createEscrows` and
- * `settleMany` chunk larger inputs automatically. Keep in sync with the
- * contract; a change is an SDK semver event (hard rule 3).
+ * `MAX_BATCH_SIZE` (currently 9; lowered from 16 when lifecycle snapshots grew
+ * to carry every `EscrowData` field, issue #291 / docs/adr/0016; the batch
+ * mechanism itself is docs/adr/0012). `createEscrows` and `settleMany` chunk
+ * larger inputs automatically. Keep in sync with the contract; a change is an
+ * SDK semver event (hard rule 3).
  */
-export const MAX_BATCH_SIZE = 16;
+export const MAX_BATCH_SIZE = 9;
 
 /**
  * Maximum number of operations in one on-chain `settle_many` call — must
- * match the contract's `MAX_SETTLE_OPS` (currently 12, see docs/adr/0012).
+ * match the contract's `MAX_SETTLE_OPS` (currently 9; lowered from 12 for the
+ * same reason as {@link MAX_BATCH_SIZE}, issue #291 / docs/adr/0016).
  * `settleMany` sends one `release`/`refund` per operation by default, chunked
  * by {@link MAX_BATCH_SIZE}; with `{ mode: "onchain" }` it uses `settle_many`
  * chunks of at most this size. Keep in sync with
  * the contract: `scripts/check-sdk-constants.mjs` fails CI on a mismatch.
  */
-export const MAX_SETTLE_OPS = 12;
+export const MAX_SETTLE_OPS = 9;
 
 /** One escrow to create in a batched `createEscrows` call. */
 export interface BatchCreateItem extends CreateEscrowParams {}
@@ -76,8 +79,8 @@ export interface BatchOptions<T> {
    */
   mode?: BatchMode;
   /**
-   * Operations attempted per chunk. Defaults to `MAX_BATCH_SIZE` (`16`) for
-   * `createEscrows` or `MAX_SETTLE_OPS` (`12`) for `settleMany` in `"onchain"`
+   * Operations attempted per chunk. Defaults to `MAX_BATCH_SIZE` (`9`) for
+   * `createEscrows` or `MAX_SETTLE_OPS` (`9`) for `settleMany` in `"onchain"`
    * mode, and is clamped to the contract's limit.
    */
   chunkSize?: number;

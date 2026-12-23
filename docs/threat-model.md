@@ -179,7 +179,7 @@ pause custodian.
   escrow. The scoping benefit is available, but nobody uses it.
 - **Response: race the attacker with `settle_many` (issue #29, ADR 0012).**
   Settle every still-`Funded` escrow of the leaked key correctly before
-  the attacker does, up to `MAX_SETTLE_OPS` (20) escrows per transaction
+  the attacker does, up to `MAX_SETTLE_OPS` (9) escrows per transaction
   instead of one:
   1. List the key's `Funded` escrows from your index and decide each
      one's correct outcome (`Release` or `Refund`).

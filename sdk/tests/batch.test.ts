@@ -277,7 +277,7 @@ describe("on-chain batch mode (issue #328)", () => {
     expect(results.every((r) => r.ok)).toBe(true);
   });
 
-  it("settleMany(mode: 'onchain') chunks by MAX_SETTLE_OPS (12), groups by caller, and maps outcomes", async () => {
+  it("settleMany(mode: 'onchain') chunks by MAX_SETTLE_OPS (9), groups by caller, and maps outcomes", async () => {
     const client = newClient();
     const callerA = Keypair.random();
     const callerB = Keypair.random();
@@ -302,7 +302,8 @@ describe("on-chain batch mode (issue #328)", () => {
       contractClient: () => ({ settle_many }),
     });
 
-    // 13 ops for callerA (chunks into 12 + 1) + 1 op for callerB = 3 transactions.
+    // 13 ops for callerA, chunked at MAX_SETTLE_OPS (the request's 16 clamps
+    // to 9), so 9 + 4 chunk transactions; plus 1 op for callerB = 3 in all.
     const ops: BatchSettleOperation[] = [
       ...Array.from({ length: 13 }, (_, i) => ({
         escrowId: BigInt(i + 1),

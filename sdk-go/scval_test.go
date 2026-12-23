@@ -1,6 +1,7 @@
 package escrow
 
 import (
+	"bytes"
 	"errors"
 	"math/big"
 	"reflect"
@@ -605,6 +606,82 @@ func TestDecodeEventSnapshotRejectsShort(t *testing.T) {
 func TestDecodeEventSnapshotRejectsUnknownShape(t *testing.T) {
 	if _, err := decodeEventSnapshot(&xdr.ScVal{Type: xdr.ScValTypeScvBool}); err == nil {
 		t.Fatal("decodeEventSnapshot accepted a non-vec value")
+	}
+}
+
+// makeMapEventSnapshot builds the post-#291 map-shaped lifecycle payload: the
+// EscrowData fields (named) plus schema_version and the event-only fee pair.
+func makeMapEventSnapshot(t *testing.T) xdr.ScVal {
+	t.Helper()
+	payer := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	releaser := keypair.MustRandom().Address()
+	feeRecipient := keypair.MustRandom().Address()
+	splitPayee := keypair.MustRandom().Address()
+	refundAfter := uint64(1_912_000_000)
+	releaseNotBefore := uint64(1_910_000_000)
+	acceptedAt := uint64(1_911_000_000)
+	refundTo := payer
+
+	base, err := escrowDataScVal(Escrow{
+		Payer:              payer,
+		Payee:              payee,
+		Token:              testContractID,
+		Amount:             big.NewInt(300),
+		ConditionRef:       "invoice-42",
+		Releasers:          []string{releaser},
+		Threshold:          1,
+		RefundAfter:        &refundAfter,
+		RefundTo:           &refundTo,
+		ReleaseNotBefore:   &releaseNotBefore,
+		NotifyPayee:        true,
+		Status:             EscrowStatusReleased,
+		RequiresAcceptance: true,
+		AcceptedAt:         &acceptedAt,
+		Payees:             []PayeeShare{{Payee: splitPayee, BasisPoints: 10_000}},
+		Attester:           bytes.Repeat([]byte{7}, 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := **base.Map
+	entries = append(entries,
+		xdr.ScMapEntry{Key: scvSymbol("schema_version"), Val: scvU32(1)},
+		xdr.ScMapEntry{Key: scvSymbol("fee_recipient"), Val: mustAddress(t, feeRecipient)},
+		xdr.ScMapEntry{Key: scvSymbol("fee_bps"), Val: scvU32(100)},
+	)
+	return scvMap(entries)
+}
+
+func TestDecodeEventSnapshotMap(t *testing.T) {
+	snap := makeMapEventSnapshot(t)
+	got, err := decodeEventSnapshot(&snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != EscrowStatusReleased {
+		t.Fatalf("unexpected status: %v", got.Status)
+	}
+	if got.Amount == nil || got.Amount.Cmp(big.NewInt(300)) != 0 {
+		t.Fatalf("unexpected amount: %v", got.Amount)
+	}
+	if got.RefundTo == nil || *got.RefundTo != got.Payer {
+		t.Fatalf("refund_to missing from map snapshot: %v", got.RefundTo)
+	}
+	if got.ReleaseNotBefore == nil || *got.ReleaseNotBefore != 1_910_000_000 {
+		t.Fatalf("release_not_before missing from map snapshot: %v", got.ReleaseNotBefore)
+	}
+	if len(got.Payees) != 1 || got.Payees[0].BasisPoints != 10_000 {
+		t.Fatalf("payees missing from map snapshot: %v", got.Payees)
+	}
+	if len(got.Attester) != 32 {
+		t.Fatalf("attester missing from map snapshot: %v", got.Attester)
+	}
+	if got.FeeRecipient == nil || *got.FeeRecipient == "" {
+		t.Fatal("fee recipient missing")
+	}
+	if got.FeeBps == nil || *got.FeeBps != 100 {
+		t.Fatalf("unexpected fee bps: %v", got.FeeBps)
 	}
 }
 

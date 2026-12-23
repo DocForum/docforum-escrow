@@ -25,7 +25,8 @@
 #![allow(clippy::many_single_char_names)]
 
 use docforum_escrow::{
-    Contribution, Error, EscrowContract, EscrowContractClient, EscrowStatus, PooledData,
+    Contribution, Error, EscrowContract, EscrowContractClient, EscrowStateEvent, EscrowStatus,
+    PayeeShare, PooledData, ESCROW_STATE_SCHEMA_VERSION,
 };
 use soroban_sdk::{
     symbol_short,
@@ -892,21 +893,33 @@ fn claim_refund_emits_an_event() {
             (
                 f.contract_id.clone(),
                 (symbol_short!("ESCROW"), symbol_short!("refunded"), f.id).into_val(&env),
-                (
-                    f.creator.clone(),
-                    f.payee.clone(),
-                    f.token.address.clone(),
-                    0i128,
-                    String::from_str(&env, "pooled-condition"),
-                    vec![&env, f.releaser.clone()],
-                    1u32,
-                    Option::<u64>::None,
-                    false,
-                    false,
-                    Option::<u64>::None,
-                    symbol_short!("Refunded"),
-                    (Option::<Address>::None, Option::<u32>::None),
-                )
+                EscrowStateEvent {
+                    schema_version: ESCROW_STATE_SCHEMA_VERSION,
+                    payer: f.creator.clone(),
+                    payee: f.payee.clone(),
+                    token: f.token.address.clone(),
+                    amount: 0,
+                    condition_ref: String::from_str(&env, "pooled-condition"),
+                    status: EscrowStatus::Refunded,
+                    releasers: vec![&env, f.releaser.clone()],
+                    threshold: 1,
+                    refund_after: None,
+                    payees: vec![
+                        &env,
+                        PayeeShare {
+                            payee: f.payee.clone(),
+                            basis_points: 10_000,
+                        },
+                    ],
+                    notify_payee: false,
+                    requires_acceptance: false,
+                    accepted_at: None,
+                    refund_to: f.creator.clone(),
+                    release_not_before: None,
+                    fee_recipient: None,
+                    fee_bps: None,
+                    attester: None,
+                }
                     .into_val(&env),
             ),
         ]

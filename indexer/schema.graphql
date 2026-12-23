@@ -12,6 +12,13 @@ type Escrow @entity {
   notifyPayee: Boolean!
   requiresAcceptance: Boolean!
   acceptedAt: BigInt
+  # From the issue #291 snapshot map. The pre-#291 positional payload never
+  # carried these, so all three are nullable: `refundTo` is the refund
+  # destination, `releaseNotBefore` the release window's lower bound and
+  # `payees` a split escrow's payee list (empty/absent when not a split).
+  refundTo: String
+  releaseNotBefore: BigInt
+  payees: [String!]
   feeRecipient: String
   feeBps: BigInt
   status: String! @index

@@ -571,8 +571,8 @@ func TestCreateEscrowsArgs(t *testing.T) {
 		t.Fatalf("zero amount error = %v", err)
 	}
 
-	if MaxBatchSize != 16 || MaxSettleOps != 12 {
-		t.Fatalf("limits = %d/%d, want 16/12 (contracts/escrow/src/constants.rs)", MaxBatchSize, MaxSettleOps)
+	if MaxBatchSize != 9 || MaxSettleOps != 9 {
+		t.Fatalf("limits = %d/%d, want 9/9 (contracts/escrow/src/constants.rs)", MaxBatchSize, MaxSettleOps)
 	}
 }
 

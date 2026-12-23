@@ -14,20 +14,25 @@ pub const MAX_CONDITION_REF_LEN: u32 = 64;
 /// (including the SDK) must chunk larger inputs. Measured, not guessed: each
 /// item emits a full escrow state event plus the token's transfer event, and
 /// the per-transaction contract-events budget (16,384 bytes on Mainnet) is
-/// the first limit a batch hits, at 24 items. 16 leaves about 30% headroom;
+/// the first limit a batch hits, at 13 items. 9 leaves about 30% headroom;
 /// `tests/create_escrow.rs::max_create_batch_fits_mainnet_limits` re-measures
-/// it on every `cargo test`. See docs/adr/0012.
-pub const MAX_BATCH_SIZE: u32 = 16;
+/// it on every `cargo test`. The bound dropped from 16 when the state event
+/// became a named map that carries every field — key names cost bytes the old
+/// positional tuple did not spend (issue #291, docs/adr/0016). See
+/// docs/adr/0012.
+pub const MAX_BATCH_SIZE: u32 = 9;
 
 /// Maximum number of operations accepted by one `settle_many` call (issue
 /// #29). Measured, not guessed: every settled op emits a full escrow state
 /// event plus the token's transfer event, and the per-transaction
 /// contract-events-plus-return-value budget (16,384 bytes on Mainnet) is
-/// the first limit a batch hits. The bound keeps a worst-case batch under
-/// that and every other Mainnet per-transaction limit with headroom;
+/// the first limit a batch hits, at 13 ops. 9 leaves about 30% headroom and
+/// keeps a worst-case batch under that and every other Mainnet
+/// per-transaction limit;
 /// `tests/settle_many.rs::max_batch_fits_mainnet_limits` re-measures it on
-/// every `cargo test`. See docs/adr/0012.
-pub const MAX_SETTLE_OPS: u32 = 12;
+/// every `cargo test`. The bound dropped from 12 with the wider state event
+/// (issue #291, docs/adr/0016). See docs/adr/0012.
+pub const MAX_SETTLE_OPS: u32 = 9;
 
 /// Maximum number of escrow records returned by one `get_escrows` call.
 /// Measured against the read-only simulation budget with the full

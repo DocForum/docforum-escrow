@@ -97,11 +97,16 @@ func decodeAddressVec(v xdr.ScVal) ([]string, error) {
 }
 
 // decodeEventSnapshot decodes an ESCROW lifecycle event's data payload (the
-// full-state snapshot) into an Escrow. It accepts both the 12-field layout
-// (payer ... status) and the 13-field layout (with the trailing fee pair).
+// full-state snapshot) into an Escrow. It accepts the current map layout
+// (issue #291: a symbol-keyed map of the named EscrowData fields plus the
+// fee pair) and both older positional layouts — the 12-field one
+// (payer ... status) and the 13-field one (with the trailing fee pair).
 func decodeEventSnapshot(data *xdr.ScVal) (*Escrow, error) {
 	if data == nil {
 		return nil, fmt.Errorf("escrow: event data is nil")
+	}
+	if data.Type == xdr.ScValTypeScvMap {
+		return decodeEventSnapshotMap(*data)
 	}
 	vals, err := decodeVec(*data)
 	if err != nil {
@@ -169,6 +174,38 @@ func decodeEventSnapshot(data *xdr.ScVal) (*Escrow, error) {
 		}
 	}
 	return e, nil
+}
+
+// decodeEventSnapshotMap decodes the map-shaped lifecycle snapshot introduced
+// in issue #291: a symbol-keyed map carrying schema_version plus every
+// EscrowData field, with the event-only fee_recipient/fee_bps alongside. The
+// EscrowData fields are read with decodeEscrow, which also decodes payees and
+// attester now that the snapshot carries them; the two fee fields are decoded
+// here.
+func decodeEventSnapshotMap(v xdr.ScVal) (*Escrow, error) {
+	escrow, err := decodeEscrow(v)
+	if err != nil {
+		return nil, err
+	}
+	fields, err := decodeMap(v)
+	if err != nil {
+		return nil, err
+	}
+	if field, ok := fields["fee_recipient"]; ok {
+		decoded, err := decodeOptionAddress(field)
+		if err != nil {
+			return nil, err
+		}
+		escrow.FeeRecipient = decoded
+	}
+	if field, ok := fields["fee_bps"]; ok {
+		decoded, err := decodeOptionU32(field)
+		if err != nil {
+			return nil, err
+		}
+		escrow.FeeBps = decoded
+	}
+	return &escrow, nil
 }
 
 // decodeContractEvent decodes a single RPC contract event. Events whose topic

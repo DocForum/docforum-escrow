@@ -130,6 +130,9 @@ interface SnapshotFields {
   refundAfter?: bigint | null;
   acceptedAt?: bigint | null;
   status?: string;
+  payees?: string[];
+  refundTo?: string;
+  releaseNotBefore?: bigint | null;
 }
 
 /** Builds the `ESCROW` snapshot payload: 12 fields, or 13 with the nested fee. */
@@ -154,6 +157,36 @@ function snapshotValue(fields: SnapshotFields = {}, options: { withFee?: boolean
   return vec(parts);
 }
 
+const mapEntry = (key: string, val: xdr.ScVal) => new xdr.ScMapEntry({ key: symbol(key), val });
+
+/**
+ * Builds the current `EscrowStateEvent` payload (issue #291): a map keyed by
+ * field name, carrying every `EscrowData` field plus a leading schema version.
+ */
+function snapshotMapValue(fields: SnapshotFields = {}, options: { withFee?: boolean } = {}): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    mapEntry("schema_version", u32(1)),
+    mapEntry("payer", address(fields.payer ?? PAYER)),
+    mapEntry("payee", address(fields.payee ?? PAYEE)),
+    mapEntry("token", address(TOKEN)),
+    mapEntry("amount", i128(fields.amount ?? 1_000n)),
+    mapEntry("condition_ref", text("invoice-1")),
+    mapEntry("status", symbol(fields.status ?? "Funded")),
+    mapEntry("releasers", vec((fields.releasers ?? [RELEASER]).map(address))),
+    mapEntry("threshold", u32(fields.threshold ?? 1)),
+    mapEntry("refund_after", fields.refundAfter == null ? none() : u64(fields.refundAfter)),
+    mapEntry("payees", vec((fields.payees ?? []).map(address))),
+    mapEntry("notify_payee", bool(true)),
+    mapEntry("requires_acceptance", bool(false)),
+    mapEntry("accepted_at", fields.acceptedAt == null ? none() : u64(fields.acceptedAt)),
+    mapEntry("refund_to", address(fields.refundTo ?? PAYEE)),
+    mapEntry("release_not_before", fields.releaseNotBefore == null ? none() : u64(fields.releaseNotBefore)),
+    mapEntry("fee_recipient", options.withFee ? address(OTHER_PAYEE) : none()),
+    mapEntry("fee_bps", options.withFee ? u32(25) : none()),
+    mapEntry("attester", none()),
+  ]);
+}
+
 const CLOSE_TIME = "2026-01-01T00:00:00Z";
 
 function event(topic: unknown[], value: xdr.ScVal, ledger = 100, ledgerClosedAt = CLOSE_TIME): SorobanEvent {
@@ -174,6 +207,10 @@ function event(topic: unknown[], value: xdr.ScVal, ledger = 100, ledgerClosedAt 
 
 const snapshot = (id: bigint, fields: SnapshotFields = {}, ledger = 100, withFee = false) =>
   event(["ESCROW", "created", id], snapshotValue(fields, { withFee }), ledger);
+
+/** An `ESCROW` snapshot in the current map shape (issue #291). */
+const snapshotMap = (id: bigint, fields: SnapshotFields = {}, ledger = 100, withFee = false) =>
+  event(["ESCROW", "created", id], snapshotMapValue(fields, { withFee }), ledger);
 
 const partial = (action: string, id: bigint, values: xdr.ScVal[], ledger = 100) =>
   event([action, id], vec(values), ledger);
@@ -277,6 +314,68 @@ describe("ESCROW snapshots", () => {
     expect(record).toMatchObject({ amount: 4_200n, status: "Released" });
     expect(record?.feeRecipient).toBeUndefined();
     expect(record?.feeBps).toBeUndefined();
+  });
+
+  it("indexes the current map layout, including refund_to, release_not_before and payees", async () => {
+    await handleEscrowEvent(
+      snapshotMap(20n, {
+        amount: 5_000n,
+        status: "Funded",
+        payees: [PAYEE, OTHER_PAYEE],
+        refundTo: PAYER,
+        releaseNotBefore: 1_900_000_000n,
+        refundAfter: 1_800_000_000n,
+      }),
+    );
+
+    // The map carries every EscrowData field, but here only the escrow's own
+    // record matters: it should store the post-#291 fields, fee-free when the
+    // payload's fee options are None.
+    expect(store.escrows.get("20")).toMatchObject({
+      payer: PAYER,
+      payee: PAYEE,
+      token: TOKEN,
+      amount: 5_000n,
+      conditionRef: "invoice-1",
+      releasers: [RELEASER],
+      threshold: 1n,
+      refundAfter: 1_800_000_000n,
+      refundTo: PAYER,
+      releaseNotBefore: 1_900_000_000n,
+      payees: [PAYEE, OTHER_PAYEE],
+      status: "Funded",
+      updatedLedger: 100n,
+    });
+    expect(store.escrows.get("20")?.feeRecipient).toBeUndefined();
+    expect(store.escrows.get("20")?.feeBps).toBeUndefined();
+    expect(store.events.at(-1)).toMatchObject({ escrowId: 20n, action: "created" });
+  });
+
+  it("indexes the map layout's nested protocol fee", async () => {
+    await handleEscrowEvent(snapshotMap(21n, {}, 100, true));
+
+    expect(store.escrows.get("21")).toMatchObject({ feeRecipient: OTHER_PAYEE, feeBps: 25n });
+  });
+
+  it("leaves payees unset for a non-split map escrow", async () => {
+    await handleEscrowEvent(snapshotMap(22n));
+
+    expect(store.escrows.get("22")?.payees).toBeUndefined();
+    // The default refund destination is still carried and stored.
+    expect(store.escrows.get("22")).toMatchObject({ refundTo: PAYEE });
+  });
+
+  it("never clears a stored payee list or refund destination on a legacy array", async () => {
+    seedEscrow(23n, { payees: [PAYEE, OTHER_PAYEE], refundTo: PAYER });
+
+    await handleEscrowEvent(event(["ESCROW", "released", 23n], snapshotValue({ status: "Released" }), 300));
+
+    // The legacy array carries neither field, so the snapshot must not wipe the
+    // values it cannot speak to. Only the fields it does carry are updated.
+    const record = store.escrows.get("23");
+    expect(record).toMatchObject({ status: "Released", updatedLedger: 300n });
+    expect(record?.payees).toEqual([PAYEE, OTHER_PAYEE]);
+    expect(record?.refundTo).toBe(PAYER);
   });
 
   it("ignores unknown lifecycle actions and malformed payloads", async () => {

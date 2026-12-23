@@ -364,9 +364,9 @@ reason and exit condition in `docs/supply-chain.md`.
   `get_escrow` is funded-only, and mutating calls on a settled id still return
   `NotFunded`. Measured: the 628-byte record is reclaimed per settled escrow; a 28-byte `Status` entry remains. Pooled
   escrows are not reclaimed (ADR 0011 reads their record after settlement).
-  Known gap: the state event omits `refund_to` and `release_not_before`;
-  widening it breaks the indexer's fixed 12-field decoder, so it is a
-  separate change. SDK minor, `getEscrow()` breaking for settled ids.
+  Closed by issue #291 (ADR 0016): the state event now carries every
+  `EscrowData` field, including `refund_to` and `release_not_before`, as a
+  field-named map the indexer decodes. SDK minor, `getEscrow()` breaking for settled ids.
   **Not yet on testnet** — needs a redeploy.
 - [x] Quorum releaser rotation (issue #294, ADR 0009): `rotate_releaser_with_approvals(escrow_id, approvers, old, new)` replaces one member of an M-of-N set with `threshold` approvals plus the payer's consent; the outgoing member's approval counts. Tests: `contracts/escrow/tests/releaser_rotation.rs`.
 - [x] Read-only token allowlist getter (issue #299): `get_allowed_tokens()`

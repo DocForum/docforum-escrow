@@ -241,6 +241,19 @@ func decodeOptionU64(v xdr.ScVal) (*uint64, error) {
 	return &decoded, nil
 }
 
+// decodeOptionU32 decodes an Optional<u32> field. The contract stores the fee
+// basis points on the snapshot as ScvVoid when absent, ScvU32 otherwise.
+func decodeOptionU32(v xdr.ScVal) (*uint32, error) {
+	if v.Type == xdr.ScValTypeScvVoid {
+		return nil, nil
+	}
+	decoded, err := decodeU32(v)
+	if err != nil {
+		return nil, err
+	}
+	return &decoded, nil
+}
+
 //lint:ignore U1000 string counterpart of decodeOptionU64/decodeOptionAddress, kept so the Option<String> decoders stay complete
 func decodeOptionString(v xdr.ScVal) (*string, error) {
 	if v.Type == xdr.ScValTypeScvVoid {

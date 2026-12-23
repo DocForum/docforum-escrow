@@ -29,16 +29,19 @@ const (
 
 	// MaxBatchSize is the largest number of escrows one `create_escrows`
 	// transaction may create. It mirrors MAX_BATCH_SIZE in
-	// contracts/escrow/src/constants.rs (see docs/adr/0012): 16 items, a
-	// measured limit set by the Mainnet per-transaction events budget.
-	// CreateEscrows chunks larger inputs automatically.
-	MaxBatchSize = 16
+	// contracts/escrow/src/constants.rs (the batch mechanism is docs/adr/0012;
+	// the limit was lowered to 9 when lifecycle snapshots grew to carry every
+	// EscrowData field, issue #291 / docs/adr/0016): a measured limit set by
+	// the Mainnet per-transaction events budget. CreateEscrows chunks larger
+	// inputs automatically.
+	MaxBatchSize = 9
 	// MaxSettleOps is the largest number of operations one `settle_many`
 	// transaction may carry. It mirrors MAX_SETTLE_OPS in
-	// contracts/escrow/src/constants.rs (see docs/adr/0012): 12 ops, a
-	// measured limit set by the same events budget. SettleMany chunks larger
-	// inputs automatically.
-	MaxSettleOps = 12
+	// contracts/escrow/src/constants.rs: 9 ops (lowered from 12 for the same
+	// reason as MaxBatchSize, issue #291 / docs/adr/0016), a measured limit
+	// set by the same events budget. SettleMany chunks larger inputs
+	// automatically.
+	MaxSettleOps = 9
 	// MaxGetEscrows is the largest number of escrow ids one `get_escrows`
 	// simulation may read. It mirrors MAX_GET_ESCROWS in
 	// contracts/escrow/src/constants.rs: 24 ids, measured against the
