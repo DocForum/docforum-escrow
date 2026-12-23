@@ -186,30 +186,27 @@ pub struct RecurringSchedule {
     pub cancelled: bool,
 }
 
-/// Options for `create_escrow_with_options` (issue #292): any valid
-/// combination of the optional creation features in one entry point.
+/// Options for `create_escrow_with_options` (issue #292).
 #[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct EscrowOptions {
-    /// Addresses permitted to settle the escrow; use a single address with
-    /// `threshold = 1` for an ordinary releaser.
+    /// Settlers; `threshold` must authorize.
     pub releasers: Vec<Address>,
-    /// How many distinct `releasers` must authorize a settlement.
+    /// Approvals required from `releasers`.
     pub threshold: u32,
-    /// Optional unix-seconds deadline after which anyone may refund.
+    /// Refund deadline (unix seconds).
     pub refund_after: Option<u64>,
-    /// Optional earliest unix-seconds timestamp at which release is allowed.
+    /// Earliest release (unix seconds).
     pub release_not_before: Option<u64>,
-    /// Opt the payee into the release callback (contract payees only).
+    /// Call the payee release hook.
     pub notify_payee: bool,
-    /// Require the payee's acceptance before release.
+    /// Require payee acceptance.
     pub requires_acceptance: bool,
-    /// Optional refund destination; defaults to the payer.
+    /// Refund destination; defaults to payer.
     pub refund_to: Option<Address>,
-    /// Optional protocol fee recipient; must be paired with `fee_bps`.
+    /// Fee recipient; pair with `fee_bps`.
     pub fee_recipient: Option<Address>,
-    /// Optional protocol fee rate in basis points; must be paired with
-    /// `fee_recipient` and at most `MAX_FEE_BPS`.
+    /// Fee bps (at most `MAX_FEE_BPS`); pair with `fee_recipient`.
     pub fee_bps: Option<u32>,
 }
 

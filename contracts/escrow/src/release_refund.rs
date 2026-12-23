@@ -48,40 +48,14 @@ impl EscrowContract {
         Self::settle_full(&env, escrow_id, &mut data, EscrowStatus::Released)
     }
 
-    /// Settles many escrows in one transaction (issue #29, docs/adr/0012) —
-    /// the fast path for threat model T1's "race the attacker" response and
-    /// for high-volume integrators. Each `(escrow_id, action)` is checked
-    /// exactly like the single-escrow entry point it mirrors:
-    ///
-    /// - `Release`: `caller` must be a releaser of that escrow with
-    ///   threshold 1, the escrow must be `Funded`, a pooled escrow must be
-    ///   fully funded, and `release_not_before`/payee acceptance apply.
-    /// - `Refund`: pooled escrows are rejected; `caller` may be the stored
-    ///   payee for a voluntary refund, or must be a releaser (threshold 1)
-    ///   unless `refund_after` has passed, in which case anyone may refund —
-    ///   always to the stored `refund_to`.
-    ///
-    /// `caller` authorizes the whole batch once. Per-op authority comes
-    /// only from each escrow's own stored releaser set, so a batch can never
-    /// settle an escrow whose releaser is someone else: that op returns
-    /// `Unauthorized` and touches nothing.
-    ///
-    /// **Best-effort with per-op results:** the returned vector has one
-    /// entry per input op, in input order. `Ok(())` means that escrow was
-    /// settled by this call; `Err(e)` means the op was rejected *before*
-    /// any state changed and that escrow is exactly as it was. The same
-    /// escrow twice in one batch: the first op settles it, the second
-    /// returns `NotFunded`. A failure *after* an op's effects began (a
-    /// failing token transfer or an opted-in payee callback) cannot be
-    /// reported per-op without leaving funds moved under an `Err`, so it
-    /// aborts and reverts the whole batch instead.
-    ///
-    /// `ops.len()` must be `<= MAX_SETTLE_OPS` (`BatchTooLarge`). An empty
-    /// batch returns an empty vector.
-    ///
-    /// Deliberately **not** gated by the emergency pause (docs/adr/0011):
-    /// both ops are outbound, exactly like single `release`/`refund`, and a
-    /// pause stops new deposits only — it must never block funds leaving.
+    /// Settles many escrows in one transaction (issue #29, docs/adr/0012).
+    /// Each op is checked like the single-escrow entry point it mirrors.
+    /// `caller` authorizes the batch once; per-op authority comes only from
+    /// each escrow's stored releaser set. Returns one result per input op:
+    /// `Err(e)` means the op was rejected before any state change. A failure
+    /// after effects began (token transfer or payee callback) reverts the
+    /// whole batch. `ops.len() <= MAX_SETTLE_OPS` (`BatchTooLarge`). Not
+    /// gated by the pause: both ops are outbound (docs/adr/0011).
     pub fn settle_many(
         env: Env,
         caller: Address,
@@ -100,31 +74,12 @@ impl EscrowContract {
         Ok(results)
     }
 
-    /// Returns the escrowed `amount` to the escrow's `refund_to` (the
-    /// `payer` unless a different destination was fixed at creation —
-    /// docs/adr/0009). Same state rule as
-    /// `release` (only while `Funded`), but two callers are authorised:
-    ///
-    /// - the escrow's releaser (docs/adr/0002), always; or
-    /// - **anyone**, once `refund_after` has been reached — the timeout
-    ///   refund path for a lost/unsignable releaser key (docs/adr/0004); or
-    /// - the stored payee, at any time while the escrow is `Funded`, as a
-    ///   voluntary refund that emits `PayeeRefunded` (ADR 0010).
-    ///
-    /// The destination never changes: timeout or not, funds only ever go
-    /// to the stored `refund_to`, which no caller can influence. With no
-    /// `refund_after` set, behaviour is identical to before the timeout
-    /// existed — releaser only. On an M-of-N escrow the releaser path needs
-    /// a threshold of 1; otherwise use `refund_with_approvals` (the timeout
-    /// path stays open to anyone).
-    ///
-    /// Deliberately **not** gated by the emergency pause (docs/adr/0011):
-    /// pausing new deposits must never trap funds already escrowed.
-    /// A protocol fee (docs/adr/0010) is never taken on the refund path:
-    /// the stored `refund_to` receives the full stored `amount`.
-    /// path stays open to anyone). The stored payee may also voluntarily
-    /// refund a funded escrow; that path emits `payee_refunded` (ADR 0010).
-    /// A protocol fee is never taken on the refund path.
+    /// Returns the escrowed `amount` to the stored `refund_to` while `Funded`.
+    /// Callers: the escrow's releaser (always), anyone after `refund_after`
+    /// (docs/adr/0004), or the stored payee for a voluntary refund
+    /// (`PayeeRefunded`, ADR 0010). M-of-N release requires threshold 1;
+    /// otherwise use `refund_with_approvals`. Not gated by the pause
+    /// (docs/adr/0011), and no protocol fee is taken (docs/adr/0010).
     pub fn refund(env: Env, escrow_id: u64, caller: Address) -> Result<(), Error> {
         Self::extend_instance_ttl(&env);
         caller.require_auth();
