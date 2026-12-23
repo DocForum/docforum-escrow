@@ -57,8 +57,8 @@ schedule.
 
 The model checked successfully with TLC 2.19 (official release v1.7.4):
 
-- 123 states generated
-- 60 distinct states found
+- 1635 states generated
+- 492 distinct states found
 - 0 states left on queue
 - model checking completed without invariants or properties failing
 
