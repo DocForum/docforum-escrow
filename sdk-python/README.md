@@ -74,10 +74,12 @@ EscrowClient(contract_id, *, rpc_url=TESTNET_RPC_URL,
 client.check_network() -> None
 client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
                      payer=None, refund_after=None, notify_payee=False,
-                     refund_to=None, fee_recipient=None, fee_bps=None)
+                     refund_to=None, fee_recipient=None, fee_bps=None,
+                     unique_ref=False, release_not_before=None)
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
 client.get_status(escrow_id) -> EscrowStatus
 client.get_escrow(escrow_id) -> Escrow
+client.get_unique_escrow(payer, condition_ref) -> int | None
 
 # Integrator checks: simulation-only and signer-free, like get_status.
 client.version() -> str                      # e.g. "3.1.0"; VersionUnavailableError on old deployments
@@ -121,6 +123,52 @@ client.get_vesting(escrow_id)
 client.withdraw(escrow_id, *, payee=None)
     -> WithdrawResult(amount, tx_hash, ledger)
 ```
+
+### Retry-safe and time-locked creation (issue #566)
+
+Use `unique_ref=True` when a backend may retry a create request after a timeout
+or another ambiguous network result. The contract enforces uniqueness for the
+`(payer, condition_ref)` pair. The first call creates and funds the escrow;
+a repeated call raises the typed `DuplicateConditionRefError` instead of
+funding a second escrow. Recover the original id with the read-only
+`get_unique_escrow(payer, condition_ref)` query:
+
+```python
+from docforum_escrow import DuplicateConditionRefError
+
+params = {
+    "payee": payee_address,
+    "token": token_address,
+    "amount": 10_000_000,
+    "condition_ref": "order-42",  # opaque id, <= 64 UTF-8 bytes
+    "unique_ref": True,
+}
+
+try:
+    created = client.create_escrow(**params)
+    escrow_id = created.escrow_id
+except DuplicateConditionRefError:
+    escrow_id = client.get_unique_escrow(client.signer.public_key, "order-42")
+    if escrow_id is None:
+        raise  # the uniqueness index did not return an id; do not guess
+
+status = client.get_status(escrow_id)
+```
+
+For an ambiguous timeout, query `get_unique_escrow` before retrying. If it
+returns an id, use that escrow; if it returns `None`, retry the same request
+with `unique_ref=True`. A concurrent request may win between the read and
+retry, in which case catch `DuplicateConditionRefError` and query again.
+The index is payer-scoped and survives settlement for its storage TTL. Only
+creations made with `unique_ref=True` are indexed.
+
+Use `release_not_before` (Unix seconds) to select
+`create_escrow_release_time`. Release is blocked until that timestamp; the
+contract rejects a time later than `refund_after` with
+`InvalidReleaseNotBeforeError`. The two options `unique_ref` and
+`release_not_before` cannot be combined because no contract entry point
+supports both. The existing default call remains `create_escrow` with its
+original argument list.
 
 Each single-party write is authorized by exactly one party, the signer. The actor
 arguments (`payer=`, `payee=`, `current_payee=`, `caller=`) default to the
