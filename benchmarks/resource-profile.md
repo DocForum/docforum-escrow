@@ -62,6 +62,7 @@ public function arrives with a reviewed cost.
 | `create_escrow` | 605,159 | 207,783 |
 | `create_escrow_release_time` | 605,398 | 208,065 |
 | `create_escrow_with_acceptance` | 605,155 | 207,751 |
+| `create_escrow_with_options` | 604,392 | 207,519 |
 | `create_escrow_with_releasers` | 603,447 | 207,583 |
 | `create_escrow_with_uniqueness` | 683,299 | 242,328 |
 | `create_escrows` | 8,960,447 | 2,116,299 |
@@ -119,6 +120,7 @@ sees the trade instead of a diff that silently absorbs it.
 | `create_escrow` | Auth, token balance reads and transfer, `EscrowData` and status writes |
 | `create_escrow_release_time` | Same as `create_escrow`; validates and stores the release timestamp |
 | `create_escrow_with_acceptance` | Same as `create_escrow`; validates and stores the acceptance flag |
+| `create_escrow_with_options` | Same as `create_escrow`; decodes `EscrowOptions` and runs the shared creation checks |
 | `create_escrow_with_releasers` | Token balance reads and transfer, releaser-set validation, `EscrowData` and status writes |
 | `create_escrow_with_uniqueness` | Fee/callback creation path plus the payer-scoped uniqueness index write |
 | `create_split_escrow` | Eight-payee validation and share storage, maximum fee, token transfer, callback configuration |

@@ -747,6 +747,86 @@ jobs:
 
       - run: npm run test:runtime
 
+  # Issue #92: run the SDK integration suite against a local quickstart so SDK
+  # regressions fail every PR without depending on testnet or Friendbot.
+  sdk-integration-local:
+    name: SDK integration (local quickstart)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+
+      - name: Install Rust toolchain (wasm target)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: wasm32v1-none
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/escrow/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
+
+      # The image is pinned by digest (same image as the Go and Python SDK
+      # integration jobs). Cache it as a tarball so PR runs skip the registry
+      # pull; bump the digest here and in the cache key together.
+      - name: Cache quickstart container image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/stellar-quickstart-image.tar
+          key: stellar-quickstart-sha256-4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+
+      - name: Start local quickstart
+        working-directory: .
+        run: |
+          set -euo pipefail
+          image="stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295"
+          cached="stellar-quickstart:4f8dfd"
+          if [ -f /tmp/stellar-quickstart-image.tar ]; then
+            docker load -i /tmp/stellar-quickstart-image.tar
+          else
+            docker pull "$image"
+            docker tag "$image" "$cached"
+            docker save "$cached" -o /tmp/stellar-quickstart-image.tar
+          fi
+          docker run --rm -d --name stellar -p 8000:8000 \
+            -e NETWORK=local -e ENABLE_SOROBAN_RPC=true "$cached"
+
+      - name: Build escrow contract WASM
+        working-directory: contracts/escrow
+        run: cargo build --target wasm32v1-none --release
+
+      # Waits for the quickstart RPC's getHealth (no fixed sleep), funds the
+      # accounts, deploys the native SAC + escrow and exports the test vars.
+      - name: Deploy to local quickstart
+        working-directory: .
+        run: bash scripts/deploy-local-integration.sh
+
+      - name: Install SDK dependencies
+        run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm run build
+
+      - name: Run SDK integration suite against local quickstart
+        env:
+          SDK_INTEGRATION_NETWORK: local
+        run: npm run test:integration
+
   sdk-docs:
     name: SDK API reference (TypeDoc + missing-doc lint)
     runs-on: ubuntu-latest
@@ -823,8 +903,8 @@ jobs:
         working-directory: sdk
 
       # Deliberately NOT run here: `npm run test:integration` selects the
-      # live project, which depends on testnet/Friendbot funding. Runtime
-      # checks use local fixtures only.
+      # live project. The sdk-integration-local job runs it against a local
+      # quickstart instead (issue #92); this job uses local fixtures only.
 
   escrow-react:
     name: React hooks package

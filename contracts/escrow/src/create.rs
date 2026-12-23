@@ -1,4 +1,8 @@
 //! Escrow creation entry points and payee acceptance.
+//!
+//! `create_escrow_with_options` (issue #292) is the additive entry point for
+//! any valid combination of the opt-in creation features; the legacy
+//! entry points remain unchanged for existing callers.
 
 use crate::internal::Funding;
 use crate::*;
@@ -156,6 +160,46 @@ impl EscrowContract {
             None,
             unique_ref,
             Funding::Transfer,
+        )
+    }
+
+    /// Creates an escrow from an `EscrowOptions` struct (issue #292), so any
+    /// valid combination of releasers/threshold, `refund_after`,
+    /// `release_not_before`, `notify_payee`, `requires_acceptance`,
+    /// `refund_to` and the optional fee pair works in one call.
+    ///
+    /// Routes through the same internal creation path as every other
+    /// creation entry point, so pause, token-allowlist, amount, condition-ref,
+    /// releaser-set, refund/release-time and fee validation run in the same
+    /// order with the same errors. It does not replace the legacy entry
+    /// points; they stay unchanged and keep their narrower option sets.
+    pub fn create_escrow_with_options(
+        env: Env,
+        payer: Address,
+        payee: Address,
+        token: Address,
+        amount: i128,
+        condition_ref: String,
+        opts: EscrowOptions,
+    ) -> Result<u64, Error> {
+        Self::create_escrow_inner(
+            &env,
+            payer,
+            payee,
+            token,
+            amount,
+            condition_ref,
+            opts.releasers,
+            opts.threshold,
+            opts.refund_after,
+            opts.notify_payee,
+            opts.requires_acceptance,
+            opts.refund_to,
+            opts.release_not_before,
+            opts.fee_recipient,
+            opts.fee_bps,
+            None,
+            false,
         )
     }
 
