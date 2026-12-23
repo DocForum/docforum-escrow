@@ -114,6 +114,62 @@ impl EscrowContract {
         )
     }
 
+    /// Creates an escrow funded from `payer`'s tokens via SEP-41
+    /// `transfer_from` under an allowance `payer` previously granted to
+    /// `spender` (issue #116).
+    ///
+    /// Only `spender` authorizes this call (plus `payee` when
+    /// `notify_payee` is true and `payee != spender`); `payer` does not
+    /// sign it. Fails with `Error::AllowanceExhausted` if the remaining
+    /// allowance for `(payer, spender)` is below `amount` or has expired,
+    /// and runs the same balance-delta check as `create_escrow`.
+    ///
+    /// `spender` is recorded in `EscrowData.spender` for transparency only
+    /// and confers **no** rights over the escrow after creation: it is not
+    /// consulted by release or refund logic, cannot release unless
+    /// separately named as `releaser`, and refunds always go to
+    /// `refund_to` (defaulting to `payer`), never to `spender`.
+    pub fn create_escrow_from(
+        env: Env,
+        spender: Address,
+        payer: Address,
+        payee: Address,
+        token: Address,
+        amount: i128,
+        condition_ref: String,
+        releaser: Address,
+        refund_after: Option<u64>,
+        notify_payee: bool,
+        refund_to: Option<Address>,
+        fee_recipient: Option<Address>,
+        fee_bps: Option<u32>,
+    ) -> Result<u64, Error> {
+        let mut releasers = Vec::new(&env);
+        releasers.push_back(releaser);
+        Self::create_escrow_with_payees_inner(
+            &env,
+            payer,
+            payee,
+            token,
+            amount,
+            condition_ref,
+            releasers,
+            1,
+            refund_after,
+            notify_payee,
+            false,
+            refund_to,
+            None,
+            fee_recipient,
+            fee_bps,
+            None,
+            true,
+            None,
+            false,
+            Funding::SpenderAllowance(spender),
+        )
+    }
+
     /// Creates an escrow with optional on-chain idempotency for the
     /// `(payer, condition_ref)` pair. When `unique_ref` is true, a duplicate
     /// returns `DuplicateConditionRef`; call `get_unique_escrow` to recover

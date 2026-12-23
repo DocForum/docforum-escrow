@@ -91,6 +91,39 @@ pub struct EscrowData {
     /// be released by its releaser(s). Set once at creation, never
     /// changed.
     pub attester: Option<BytesN<32>>,
+    /// Optional third-party spender recorded when the escrow was funded via
+    /// `create_escrow_from` (Phase E5, issue #116); `None` for direct
+    /// creation paths. Recorded for transparency only and confers **no**
+    /// rights over the escrow — it is never consulted by release or refund
+    /// logic, and refunds always go to `refund_to` (defaulting to `payer`).
+    pub spender: Option<Address>,
+}
+
+/// Frozen V1 `EscrowData` layout (issue #37): every field set written by
+/// builds before `spender` was added (issue #116). Storage-only (`export =
+/// false`), used solely by [`StoredEscrow::V1`] and the untagged-legacy
+/// decode path to upgrade older entries in memory.
+#[contracttype(export = false)]
+#[derive(Clone)]
+pub struct EscrowDataV1 {
+    pub payer: Address,
+    pub payee: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub condition_ref: String,
+    pub status: EscrowStatus,
+    pub releasers: Vec<Address>,
+    pub threshold: u32,
+    pub refund_after: Option<u64>,
+    pub payees: Vec<PayeeShare>,
+    pub notify_payee: bool,
+    pub requires_acceptance: bool,
+    pub accepted_at: Option<u64>,
+    pub refund_to: Address,
+    pub release_not_before: Option<u64>,
+    pub fee_recipient: Option<Address>,
+    pub fee_bps: Option<u32>,
+    pub attester: Option<BytesN<32>>,
 }
 
 /// Identifies voluntary refunds started by the escrow's stored payee.

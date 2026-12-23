@@ -45,6 +45,7 @@ pub struct EscrowData {
     pub fee_recipient: Option<Address>,
     pub fee_bps: Option<u32>,
     pub attester: Option<BytesN<32>>,
+    pub spender: Option<Address>,
 }
 
 /// Errors returned by the escrow contract.

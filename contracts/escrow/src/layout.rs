@@ -61,7 +61,7 @@ use soroban_sdk::{symbol_short, BytesN, IntoVal, TryFromVal, Val};
 
 /// Layout version every write produces. Bump it together with a new
 /// `StoredEscrow` variant; see the module docs.
-pub const ESCROW_LAYOUT_VERSION: u32 = 1;
+pub const ESCROW_LAYOUT_VERSION: u32 = 2;
 
 /// The value stored under `DataKey::Escrow(id)`. Storage-only: it is not
 /// part of the contract interface (`export = false`), so it does not appear
@@ -71,21 +71,45 @@ pub const ESCROW_LAYOUT_VERSION: u32 = 1;
 pub enum StoredEscrow {
     /// The first tagged layout: the `EscrowData` field set of the last
     /// untagged builds (split payouts, protocol fee, release time,
-    /// `refund_to`, acceptance, attester).
-    V1(EscrowData),
+    /// `refund_to`, acceptance, attester — before `spender`).
+    V1(EscrowDataV1),
+    /// Adds `spender: Option<Address>` for allowance-based funding
+    /// (issue #116).
+    V2(EscrowData),
 }
 
 impl StoredEscrow {
     /// Wraps a record in the latest layout version for writing.
     pub(crate) fn latest(data: EscrowData) -> Self {
-        StoredEscrow::V1(data)
+        StoredEscrow::V2(data)
     }
 
     /// Upgrades any known version to the latest in-memory record. Pure:
     /// no storage access, so it costs only the field moves.
     pub(crate) fn upgrade(self) -> EscrowData {
         match self {
-            StoredEscrow::V1(data) => data,
+            StoredEscrow::V1(v1) => EscrowData {
+                payer: v1.payer,
+                payee: v1.payee,
+                token: v1.token,
+                amount: v1.amount,
+                condition_ref: v1.condition_ref,
+                status: v1.status,
+                releasers: v1.releasers,
+                threshold: v1.threshold,
+                refund_after: v1.refund_after,
+                payees: v1.payees,
+                notify_payee: v1.notify_payee,
+                requires_acceptance: v1.requires_acceptance,
+                accepted_at: v1.accepted_at,
+                refund_to: v1.refund_to,
+                release_not_before: v1.release_not_before,
+                fee_recipient: v1.fee_recipient,
+                fee_bps: v1.fee_bps,
+                attester: v1.attester,
+                spender: None,
+            },
+            StoredEscrow::V2(data) => data,
         }
     }
 }
@@ -114,8 +138,9 @@ impl EscrowContract {
             if !map.contains_key(attester) {
                 map.set(attester, None::<BytesN<32>>.into_val(env));
             }
-            return EscrowData::try_from_val(env, &map.to_val())
+            let v1 = EscrowDataV1::try_from_val(env, &map.to_val())
                 .unwrap_or_else(|_| panic!("unreadable legacy EscrowData entry"));
+            return StoredEscrow::V1(v1).upgrade();
         }
         StoredEscrow::try_from_val(env, &raw)
             .unwrap_or_else(|_| panic!("unknown EscrowData layout version"))

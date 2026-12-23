@@ -50,8 +50,10 @@ impl EscrowContract {
 
     /// Read-only accessor for everything stored about `escrow_id` — payer,
     /// payee, token, amount, `condition_ref`, status, the releaser set with
-    /// its threshold, `refund_after`, `refund_to` and the optional fee
-    /// (`fee_recipient`/`fee_bps`, exactly as declared at creation). Exists
+    /// its threshold, `refund_after`, `refund_to`, the optional fee
+    /// (`fee_recipient`/`fee_bps`, exactly as declared at creation), and
+    /// `spender` (set only for `create_escrow_from`, for transparency only —
+    /// confers no release or refund rights). Exists
     /// so payees and integrators can check who can settle, when, where a
     /// refund goes and the exact fee before relying on a `Funded` escrow
     /// (docs/adr/0004, threat model T8; docs/adr/0010). Errors on an
