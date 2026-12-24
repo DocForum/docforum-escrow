@@ -371,12 +371,14 @@ jobs:
       - name: cargo test
         run: cargo test
 
-      - name: cargo test (proptest state-machine, bounded)
+      # Issue #307: model.rs runs both the single and pooled state machines;
+      # PROPTEST_CASES applies the same bounded budget to each property.
+      - name: cargo test (proptest state machines, bounded)
         env:
           PROPTEST_CASES: '64'
         run: cargo test --test model -- --nocapture
 
-      - name: cargo test (proptest state-machine, nightly)
+      - name: cargo test (proptest state machines, nightly)
         if: github.event_name == 'schedule'
         env:
           PROPTEST_CASES: '4096'
