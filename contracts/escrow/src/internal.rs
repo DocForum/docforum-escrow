@@ -2,17 +2,22 @@
 
 use crate::*;
 
-/// How an escrow's funds arrive (issue #115): a normal creation pulls
-/// them with `transfer` under the payer's signature; a recurring period
-/// pulls them with `transfer_from` under the payer's pre-granted
-/// allowance, so the keeper triggering it needs no signature.
+/// How an escrow's funds arrive: a normal creation pulls them with
+/// `transfer` under the payer's signature; a recurring period (issue #115)
+/// pulls them with `transfer_from` under the payer's allowance to this
+/// contract; `create_escrow_from` (issue #116) pulls them with
+/// `transfer_from` under the payer's allowance to a third-party `spender`.
 pub(crate) enum Funding {
     /// Pull with `token.transfer`, payer authorizes this invocation.
     Transfer,
-    /// Pull with `token.transfer_from` under an existing allowance.
-    /// The payer does not authorize this invocation; the allowance is
-    /// the authorization.
+    /// Pull with `token.transfer_from` under an existing allowance granted
+    /// to this contract (recurring schedules). The payer does not authorize
+    /// this invocation; the allowance is the authorization.
     Allowance,
+    /// Pull with `token.transfer_from` under an existing allowance granted
+    /// to `spender` (`create_escrow_from`). Only `spender` authorizes this
+    /// invocation; the payer does not sign it.
+    SpenderAllowance(Address),
 }
 
 impl EscrowContract {
@@ -191,17 +196,36 @@ impl EscrowContract {
         }
 
         // `require_auth` can only run once per address in a frame, so a batch
-        // authorizes up front instead of once per item.
-        if !payer_already_authorized {
-            payer.require_auth();
-        }
-        if notify_payee && payee != payer {
-            payee.require_auth();
-        }
+        // authorizes up front instead of once per item. For `SpenderAllowance`,
+        // only `spender` authorizes — never `payer`.
+        let spender = match &funding {
+            Funding::Transfer | Funding::Allowance => {
+                if !payer_already_authorized {
+                    payer.require_auth();
+                }
+                if notify_payee && payee != payer {
+                    payee.require_auth();
+                }
+                None
+            }
+            Funding::SpenderAllowance(spender) => {
+                spender.require_auth();
+                if notify_payee && &payee != spender {
+                    payee.require_auth();
+                }
+                Some(spender.clone())
+            }
+        };
 
-        match funding {
+        match &funding {
             Funding::Transfer => Self::transfer_in_exact(env, &token, &payer, amount)?,
-            Funding::Allowance => Self::transfer_from_exact(env, &token, &payer, amount)?,
+            Funding::Allowance => {
+                let contract_address = env.current_contract_address();
+                Self::transfer_from_exact(env, &token, &contract_address, &payer, amount)?;
+            }
+            Funding::SpenderAllowance(spender) => {
+                Self::transfer_from_exact(env, &token, spender, &payer, amount)?;
+            }
         }
 
         let id = Self::next_id(env)?;
@@ -224,6 +248,7 @@ impl EscrowContract {
             fee_recipient,
             fee_bps,
             attester,
+            spender,
         };
         Self::write_escrow(env, id, &data);
         env.storage()

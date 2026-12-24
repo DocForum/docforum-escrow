@@ -6,7 +6,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use proptest::prelude::*;
 use soroban_sdk::{
     auth::ContractContext,
-    testutils::{Address as _, Ledger as _},
+    testutils::{storage::Instance as _, Address as _, Ledger as _},
     vec, IntoVal,
 };
 
@@ -670,4 +670,128 @@ fn settle_many_batch_consumes_n_slots_and_rejects_over_cap() {
         assert_eq!(consume_operation_slots(&env, 5), Err(Error::RateLimited));
     });
     assert_eq!(client.window_usage(&1), 0);
+}
+
+#[test]
+fn successful_release_authorization_extends_instance_ttl_near_expiry() {
+    let env = quiet_env();
+    let escrow = Address::generate(&env);
+    let (key, public) = signer(&env, 51);
+    let account = env.register(
+        ReleaserAccount,
+        (&escrow, &vec![&env, public.clone()], &1u32, &3u32, &10u32),
+    );
+    let initial_ttl = env.as_contract(&account, || env.storage().instance().get_ttl());
+    assert!(initial_ttl > 1);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + initial_ttl - 1);
+    let before = env.as_contract(&account, || env.storage().instance().get_ttl());
+    assert_eq!(before, 1);
+
+    let payload = env
+        .crypto()
+        .sha256(&Bytes::from_slice(&env, b"release ttl"));
+    let signatures = vec![
+        &env,
+        SignerSignature {
+            public_key: public,
+            signature: BytesN::from_array(&env, &key.sign(&payload.to_array()).to_bytes()),
+        },
+    ];
+    let contexts = vec![
+        &env,
+        Context::Contract(ContractContext {
+            contract: escrow,
+            fn_name: Symbol::new(&env, "release"),
+            args: vec![&env, 7u64.into_val(&env), account.clone().into_val(&env)],
+        }),
+    ];
+
+    env.as_contract(&account, || {
+        assert_eq!(
+            ReleaserAccount::__check_auth(env.clone(), payload, signatures, contexts),
+            Ok(())
+        );
+        let target = INSTANCE_EXTEND_TO.min(env.storage().max_ttl());
+        assert_eq!(env.storage().instance().get_ttl(), target);
+    });
+}
+
+#[test]
+fn management_extends_instance_ttl_with_network_maximum_clamp() {
+    let env = quiet_env();
+    env.ledger().set_max_entry_ttl(100);
+    env.ledger().set_min_persistent_entry_ttl(20);
+    env.ledger().set_min_temp_entry_ttl(5);
+    let escrow = Address::generate(&env);
+    let (key, public) = signer(&env, 52);
+    let account = env.register(
+        ReleaserAccount,
+        (&escrow, &vec![&env, public.clone()], &1u32, &3u32, &10u32),
+    );
+    let client = ReleaserAccountClient::new(&env, &account);
+    let initial_ttl = env.as_contract(&account, || env.storage().instance().get_ttl());
+    assert!(initial_ttl > 1);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + initial_ttl - 1);
+
+    let action = ManagementAction::SetThreshold(1);
+    let digest = client.management_payload(&action);
+    let signature = SignerSignature {
+        public_key: public,
+        signature: BytesN::from_array(&env, &key.sign(&digest.to_array()).to_bytes()),
+    };
+    assert_eq!(client.threshold(), 1);
+    assert_eq!(
+        env.as_contract(&account, || env.storage().instance().get_ttl()),
+        1
+    );
+
+    client.manage(&action, &vec![&env, signature]);
+    assert_eq!(client.management_nonce(), 1);
+    env.as_contract(&account, || {
+        let target = env.storage().max_ttl();
+        assert!(target < INSTANCE_EXTEND_TO);
+        assert_eq!(env.storage().instance().get_ttl(), target);
+    });
+}
+
+#[test]
+fn has_signer_reports_registered_unknown_and_removed_keys_without_mutation() {
+    let env = Env::default();
+    let escrow = Address::generate(&env);
+    let (admin, admin_public) = signer(&env, 61);
+    let (_second, second_public) = signer(&env, 62);
+    let (_unknown, unknown_public) = signer(&env, 63);
+    let account_id = env.register(
+        ReleaserAccount,
+        (
+            &escrow,
+            &vec![&env, admin_public.clone(), second_public.clone()],
+            &1u32,
+            &3u32,
+            &10u32,
+        ),
+    );
+    let client = ReleaserAccountClient::new(&env, &account_id);
+
+    assert!(client.has_signer(&admin_public));
+    assert!(client.has_signer(&second_public));
+    assert!(!client.has_signer(&unknown_public));
+    assert_eq!(client.signer_count(), 2);
+    assert_eq!(client.management_nonce(), 0);
+
+    let action = ManagementAction::RemoveSigner(second_public.clone());
+    let digest = client.management_payload(&action);
+    let signature = SignerSignature {
+        public_key: admin_public.clone(),
+        signature: BytesN::from_array(&env, &admin.sign(&digest.to_array()).to_bytes()),
+    };
+    client.manage(&action, &vec![&env, signature]);
+
+    assert!(client.has_signer(&admin_public));
+    assert!(!client.has_signer(&second_public));
+    assert!(!client.has_signer(&unknown_public));
+    assert_eq!(client.signer_count(), 1);
+    assert_eq!(client.management_nonce(), 1);
 }
