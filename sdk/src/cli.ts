@@ -11,6 +11,7 @@ import { rpcTokenInfoSource, type TokenInfoSource } from "./amounts.js";
 import { parseArgs, parseOutputFormat, parseUnitsOption, type Options } from "./cli-args.js";
 import { formatShowText, formatSolvencyText, parseCliAmount } from "./cli-amounts.js";
 import { checkSolvency, formatSolvencyPrometheus } from "./solvency.js";
+import { assertTransactionSucceeded } from "./transaction-lifecycle.js";
 
 const TESTNET_RPC = "https://soroban-testnet.stellar.org";
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
@@ -165,7 +166,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       });
       const simulatedId = tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId: simulatedId };
-      else { const sent = await tx.signAndSend(); result = { escrowId: sent.result.unwrap(), txHash: sent.sendTransactionResponse?.hash }; }
+      else { const sent = assertTransactionSucceeded(await tx.signAndSend()); result = { escrowId: sent.result.unwrap(), txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
     case "top-up": {
@@ -186,7 +187,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       const tx = await contract.top_up({ escrow_id: escrowId, payer: payer.publicKey(), amount });
       tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId, amount };
-      else { const sent = await tx.signAndSend(); result = { escrowId, amount, txHash: sent.sendTransactionResponse?.hash }; }
+      else { const sent = assertTransactionSucceeded(await tx.signAndSend()); result = { escrowId, amount, txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
     case "status": result = (await contract.get_status({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap().tag; break;
@@ -201,7 +202,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       const tx = await contract.accept(args);
       tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
-      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      else { const sent = assertTransactionSucceeded(await tx.signAndSend()); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
     case "cancel": {
@@ -210,7 +211,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       const tx = await contract.cancel(args);
       tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
-      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      else { const sent = assertTransactionSucceeded(await tx.signAndSend()); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
     case "release":
@@ -220,7 +221,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       const tx = options.command === "release" ? await contract.release(args) : await contract.refund(args);
       tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
-      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
+      else { const sent = assertTransactionSucceeded(await tx.signAndSend()); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
     case "list": {
