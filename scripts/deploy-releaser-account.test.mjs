@@ -277,7 +277,7 @@ test("explains that older deployed accounts need the updated WASM", () => {
     const result = run(dir, ["--config", "config.json", "--wasm", "account.wasm", "--dry-run"]);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /older WASM without has_signer/);
-    assert.match(result.stderr, new RegExp(SIGNER_A));
+    assert.match(result.stderr, new RegExp(`configured signer '${SIGNER_B}'`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

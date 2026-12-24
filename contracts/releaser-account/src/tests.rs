@@ -756,7 +756,6 @@ fn management_extends_instance_ttl_with_network_maximum_clamp() {
     });
 }
 
-
 #[test]
 fn has_signer_reports_registered_unknown_and_removed_keys_without_mutation() {
     let env = Env::default();
