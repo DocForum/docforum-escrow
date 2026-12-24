@@ -510,6 +510,9 @@ fn notified_creation_pins_payer_and_payee_authorization_trees() {
             releaser.clone(),
             None::<u64>,
             true,
+            None::<Address>,
+            None::<Address>,
+            None::<u32>,
         )
             .into_val(&env),
         sub_invokes: &[],
@@ -683,11 +686,15 @@ fn unique_creation_requires_exact_payer_tree_with_nested_transfer() {
     let payee = Address::generate(&env);
     let releaser = Address::generate(&env);
     asset.mint(&payer, &1_000);
-    let contract_id = env.register(EscrowContract, (Vec::<Address>::new(&env), Address::generate(&env)));
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
     let client = EscrowContractClient::new(&env, &contract_id);
     let condition_ref = String::from_str(&env, "exact-unique-auth");
     let transfer = MockAuthInvoke {
-        contract: &token_id, fn_name: "transfer",
+        contract: &token_id,
+        fn_name: "transfer",
         args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
         sub_invokes: &[],
     };
