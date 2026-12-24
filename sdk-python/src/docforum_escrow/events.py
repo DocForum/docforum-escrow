@@ -59,14 +59,32 @@ def decode_event(event: Any) -> EscrowEvent:
     encoded_data = _value(event, "value", "value_xdr")
     data = _native_xdr(encoded_data) if encoded_data else None
     name = topics[0] if topics and isinstance(topics[0], str) else None
-    escrow_id = _integer(topics[1]) if len(topics) > 1 else None
+    escrow_id = next((value for value in topics if _integer(value) is not None), None)
     ledger = int(_value(event, "ledger") or 0)
     cursor = str(_value(event, "id") or "")
     tx_hash = str(_value(event, "transaction_hash", "tx_hash") or "")
 
-    if name in {"created", "released", "refunded", "cancelled"} and escrow_id is not None:
+    # The contract publishes lifecycle snapshots as ("ESCROW", action, id).
+    # Recurring-schedule events also use "created"/"funded" in their topics,
+    # so never read those as lifecycle events.
+    lifecycle = (
+        None
+        if name == "schedule"
+        else next(
+            (
+                value
+                for value in topics
+                if isinstance(value, str)
+                and value in {"created", "released", "refunded", "cancelled"}
+            ),
+            None,
+        )
+    )
+    if lifecycle is not None and escrow_id is not None:
         # Lifecycle payloads remain native, matching the TypeScript SDK.
-        return EscrowEvent(name, ledger, cursor, tx_hash, data, escrow_id, {}, topics, name)
+        return EscrowEvent(
+            lifecycle, ledger, cursor, tx_hash, data, escrow_id, {}, topics, lifecycle
+        )
 
     sequence = data if isinstance(data, list) else []
     mapping = data if isinstance(data, dict) else {}

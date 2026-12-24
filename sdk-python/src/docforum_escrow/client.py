@@ -540,8 +540,12 @@ class EscrowClient:
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
 
     def get_events(
-        self, *, start_ledger: int | None = None, cursor: str | None = None,
-        types: Sequence[str] | None = None, escrow_id: int | None = None,
+        self,
+        *,
+        start_ledger: int | None = None,
+        cursor: str | None = None,
+        types: Sequence[str] | None = None,
+        escrow_id: int | None = None,
         limit: int = 100,
     ) -> EventPage:
         """Fetch one page of contract-scoped, decoded Soroban events."""
@@ -558,13 +562,12 @@ class EscrowClient:
         if escrow_id is not None:
             sv.u64("escrow_id", escrow_id)
         if types is not None and (
-            isinstance(types, (str, bytes)) or not isinstance(types, Sequence)
+            isinstance(types, (str, bytes))
+            or not isinstance(types, Sequence)
             or any(not isinstance(item, str) or not item for item in types)
         ):
             raise InvalidArgumentError("types must be a sequence of non-empty event type strings")
-        filters = [
-            EventFilter(event_type=EventFilterType.CONTRACT, contract_ids=[self.contract_id])
-        ]
+        filters = [EventFilter(type=EventFilterType.CONTRACT, contractIds=[self.contract_id])]
         try:
             response = self.server.get_events(
                 start_ledger=start_ledger, cursor=cursor, filters=filters, limit=limit
@@ -603,8 +606,12 @@ class EscrowClient:
         return EventPage(events=decoded, next_cursor=response.cursor)
 
     def iter_events(
-        self, *, start_ledger: int | None = None, cursor: str | None = None,
-        types: Sequence[str] | None = None, escrow_id: int | None = None,
+        self,
+        *,
+        start_ledger: int | None = None,
+        cursor: str | None = None,
+        types: Sequence[str] | None = None,
+        escrow_id: int | None = None,
         limit: int = 100,
     ) -> Iterator[EscrowEvent]:
         """Yield matching events while following RPC cursors until exhausted."""
@@ -626,6 +633,7 @@ class EscrowClient:
                 break
             seen_cursors.add(next_cursor)
             current_cursor, current_ledger = next_cursor, None
+
     def get_vesting(self, escrow_id: int) -> VestingInfo:
         """Current schedule and vested/withdrawn/claimable amounts for a stream.
 

@@ -247,9 +247,7 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
 
 
-def test_event_history_created_and_released(
-    client: EscrowClient, payee: Keypair
-) -> None:
+def test_event_history_created_and_released(client: EscrowClient, payee: Keypair) -> None:
     start_ledger = client.server.get_latest_ledger().sequence
     escrow_id = create(client, payee)
     client.release(escrow_id)
@@ -257,6 +255,8 @@ def test_event_history_created_and_released(
     event_types = [event.type for event in events]
     assert "created" in event_types
     assert "released" in event_types
+
+
 def test_streamed_escrow_withdraw_twice_and_refund(
     client: EscrowClient, payer: Keypair, payee: Keypair
 ) -> None:

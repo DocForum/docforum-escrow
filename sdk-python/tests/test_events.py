@@ -7,6 +7,7 @@ from stellar_sdk import scval
 
 from docforum_escrow import EscrowClient
 from docforum_escrow.events import decode_event
+
 from .conftest import CONTRACT_ID, FakeServer
 
 
@@ -100,6 +101,7 @@ def test_iter_events_follows_cursors() -> None:
     responses = [
         SimpleNamespace(events=[event_for(7, 42)], cursor="cursor-1"),
         SimpleNamespace(events=[event_for(8, 43)], cursor="cursor-2"),
+        SimpleNamespace(events=[], cursor="cursor-2"),
     ]
     server.get_events = lambda **kwargs: responses.pop(0)
     events = list(EscrowClient(CONTRACT_ID, server=server).iter_events(start_ledger=42))
@@ -120,6 +122,38 @@ def test_created_lifecycle_fixture_matches_typescript_sdk() -> None:
     assert decoded.type == "created"
     assert decoded.escrow_id == 7
     assert decoded.data == 250
+
+
+def test_decodes_contract_lifecycle_topic_shape() -> None:
+    raw = rpc_event(
+        "created",
+        [
+            scval.to_symbol("ESCROW"),
+            scval.to_symbol("created"),
+            scval.to_uint64(7),
+        ],
+        scval.to_uint32(250),
+    )
+    decoded = decode_event(raw)
+    assert decoded.type == "created"
+    assert decoded.escrow_id == 7
+    assert decoded.data == 250
+
+
+def test_schedule_created_event_is_not_an_escrow_lifecycle_event() -> None:
+    raw = rpc_event(
+        "schedule_created",
+        [
+            scval.to_symbol("schedule"),
+            scval.to_symbol("created"),
+            scval.to_uint64(4),
+        ],
+        scval.to_vec([scval.to_int128(1)]),
+    )
+    decoded = decode_event(raw)
+    assert decoded.type == "unknown"
+    assert decoded.event_name == "schedule"
+    assert decoded.escrow_id == 4
 
 
 @pytest.mark.parametrize(
