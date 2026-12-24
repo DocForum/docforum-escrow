@@ -371,14 +371,6 @@ jobs:
       - name: cargo test
         run: cargo test
 
-      - name: Export regenerated snapshots for review
-        run: |
-          for file in test_snapshots/*.json; do
-            echo "SNAPSHOT_BASE64:$file"
-            base64 -w0 "$file"
-            echo
-          done
-
       - name: cargo test (proptest state-machine, bounded)
         env:
           PROPTEST_CASES: '64'
