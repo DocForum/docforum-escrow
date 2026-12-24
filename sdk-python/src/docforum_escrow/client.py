@@ -206,6 +206,8 @@ class EscrowClient:
         refund_to: str | None = None,
         fee_recipient: str | None = None,
         fee_bps: int | None = None,
+        unique_ref: bool = False,
+        release_not_before: int | None = None,
     ) -> CreateEscrowResult:
         """Lock ``amount`` of ``token`` from the payer into a new escrow.
 
@@ -214,6 +216,12 @@ class EscrowClient:
         ``amount`` is an ``int`` in the token's smallest unit (an ``i128``
         on-chain). ``condition_ref`` is public on-chain forever: use an opaque
         id. ``fee_recipient`` and ``fee_bps`` are set together or not at all.
+        Set ``unique_ref=True`` to enforce one escrow per (payer, condition_ref)
+        pair; a duplicate raises ``DuplicateConditionRefError``, after which
+        ``get_unique_escrow`` retrieves the original id. Set
+        ``release_not_before`` (unix seconds) to use the time-locked entry point.
+        These two options cannot be combined because the contract has no entry
+        point supporting both.
         """
         signer = self._require_signer()
         payer = signer.public_key if payer is None else payer
@@ -222,6 +230,19 @@ class EscrowClient:
         releaser = signer.public_key if releaser is None else releaser
         if (fee_recipient is None) != (fee_bps is None):
             raise InvalidArgumentError("fee_recipient and fee_bps must be set together")
+        if not isinstance(unique_ref, bool):
+            raise InvalidArgumentError("unique_ref must be a bool")
+        if unique_ref and release_not_before is not None:
+            raise InvalidArgumentError(
+                "unique_ref and release_not_before cannot be combined: "
+                "the contract has no entry point supporting both"
+            )
+        if (
+            release_not_before is not None
+            and refund_after is not None
+            and release_not_before > refund_after
+        ):
+            raise InvalidArgumentError("release_not_before must not be later than refund_after")
         args = [
             sv.address("payer", payer),
             sv.address("payee", payee),
@@ -235,7 +256,22 @@ class EscrowClient:
             sv.option(fee_recipient, lambda v: sv.address("fee_recipient", v)),
             sv.option(fee_bps, lambda v: sv.u32("fee_bps", v)),
         ]
-        response, value = self._invoke("create_escrow", args)
+        if unique_ref:
+            response, value = self._invoke(
+                "create_escrow_with_uniqueness",
+                [*args, sv.boolean("unique_ref", True)],
+            )
+        elif release_not_before is not None:
+            release_args = [
+                *args[:9],
+                sv.option(release_not_before, lambda v: sv.u64("release_not_before", v)),
+                *args[9:],
+            ]
+            response, value = self._invoke("create_escrow_release_time", release_args)
+        else:
+            # Preserve the original entry point and argument list exactly for
+            # callers that do not opt into either new creation variant.
+            response, value = self._invoke("create_escrow", args)
         return CreateEscrowResult(
             escrow_id=sv.decode_u64(value),
             tx_hash=response.transaction_hash or "",
@@ -480,6 +516,19 @@ class EscrowClient:
     def get_status(self, escrow_id: int) -> EscrowStatus:
         """The escrow's status. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_status(self._read("get_status", [sv.u64("escrow_id", escrow_id)]))
+
+    def get_unique_escrow(self, payer: str, condition_ref: str) -> int | None:
+        """Return the id for a uniqueness-enabled (payer, condition_ref) pair.
+
+        The index is scoped to the payer and survives escrow settlement. It
+        returns ``None`` when no unique escrow has been created for the pair.
+        Escrows created with ``unique_ref=False`` are not indexed.
+        """
+        value = self._read(
+            "get_unique_escrow",
+            [sv.address("payer", payer), sv.condition_ref(condition_ref)],
+        )
+        return sv.decode_option_u64(value)
 
     def get_escrow(self, escrow_id: int) -> Escrow:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""

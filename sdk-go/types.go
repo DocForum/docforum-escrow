@@ -91,6 +91,11 @@ type Escrow struct {
 // empty, the configured signer's address is used. The signer must be the payer,
 // or the contract's payer authorization cannot be satisfied by this call.
 type CreateEscrowParams struct {
+	// UniqueRef opts into on-chain idempotency for (Payer, ConditionRef).
+	// When true, duplicate creates return ErrDuplicateConditionRef and callers
+	// can recover the original id with Client.GetUniqueEscrow. The default false
+	// keeps the existing create_escrow entry point and behavior unchanged.
+	UniqueRef    bool
 	Payer        string
 	Payee        string
 	Token        string

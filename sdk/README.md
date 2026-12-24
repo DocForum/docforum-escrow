@@ -194,6 +194,43 @@ formatAmount(12500000n, 2);  // "125000"
 formatAmount(1n, 7);         // "0.0000001"
 ```
 
+## `formatAmountLocale(value, decimals, options)`
+
+Formats a raw `bigint` amount for a locale. The integer part uses the
+locale's grouping (from `Intl.NumberFormat`), and the exact fractional digits
+use the locale's decimal separator. No amount arithmetic goes through
+`Number`, so amounts above `Number.MAX_SAFE_INTEGER` stay exact.
+
+`options.locale` is a BCP 47 tag. `minimumFractionDigits` pads trailing
+zeros; `maximumFractionDigits` defaults to `decimals` and rejects an amount
+whose exact fraction is longer instead of rounding it.
+
+```ts
+formatAmountLocale(12345675000000n, 7, { locale: "en-US" }); // "1,234,567.5"
+formatAmountLocale(12345675000000n, 7, { locale: "de-DE" }); // "1.234.567,5"
+formatAmountLocale(12345675000000n, 7, { locale: "fr-FR" }); // "1\u202f234\u202f567,5"
+formatAmountLocale(12345675000000n, 7, { locale: "hi-IN" }); // "12,34,567.5"
+formatAmountLocale(125000000n, 7, { locale: "de-DE", minimumFractionDigits: 2 }); // "12,50"
+```
+
+## `parseAmountLocale(text, decimals, options)`
+
+Parses a decimal string written with a locale's grouping and decimal
+separators, then delegates the validated digits to `parseAmount`. Grouping is
+optional, but when present it must use the locale's group sizes. Foreign
+separators, a repeated decimal separator, misplaced groups, signs and
+excess precision are rejected with `AmountError`.
+
+```ts
+parseAmountLocale("1,234,567.5", 7, { locale: "en-US" }); // 12345675000000n
+parseAmountLocale("1.234.567,5", 7, { locale: "de-DE" }); // 12345675000000n
+parseAmountLocale("1\u202f234\u202f567,5", 7, { locale: "fr-FR" }); // 12345675000000n
+parseAmountLocale("12,34,567.5", 7, { locale: "hi-IN" }); // 12345675000000n
+parseAmountLocale("1.234,5", 7, { locale: "en-US" }); // throws AmountError
+```
+
+For every locale, `parseAmountLocale(formatAmountLocale(raw, decimals, { locale }), decimals, { locale })` returns `raw` unchanged.
+
 ## Property: `format(parse(x)) == normalise(x)`
 
 `sdk/tests/amounts.test.ts` includes property tests asserting that for any valid input string `x` and decimals `d`, `formatAmount(parseAmount(x, d), d)` equals `normaliseAmount(x, d)` (leading and trailing zeros trimmed), and that any raw `bigint` round-trips through `formatAmount` and `parseAmount` unchanged.

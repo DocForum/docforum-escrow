@@ -28,7 +28,7 @@ jobs:
           }
       - name: SDK constants mirror the contract
         run: node scripts/check-sdk-constants.mjs
-      - name: Contract surface docs cover every public function
+      - name: Contract surface docs cover every public function and published event
         run: |
           node --test scripts/check-surface-docs.test.mjs
           node scripts/check-surface-docs.mjs
@@ -272,6 +272,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Test resource baseline coverage checker
+        run: python3 -m unittest scripts/test_check_resource_baseline.py -v
+
+      - name: Check public function baseline coverage
+        run: python3 scripts/check-resource-baseline.py --coverage-only
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -365,12 +371,14 @@ jobs:
       - name: cargo test
         run: cargo test
 
-      - name: cargo test (proptest state-machine, bounded)
+      # Issue #307: model.rs runs both the single and pooled state machines;
+      # PROPTEST_CASES applies the same bounded budget to each property.
+      - name: cargo test (proptest state machines, bounded)
         env:
           PROPTEST_CASES: '64'
         run: cargo test --test model -- --nocapture
 
-      - name: cargo test (proptest state-machine, nightly)
+      - name: cargo test (proptest state machines, nightly)
         if: github.event_name == 'schedule'
         env:
           PROPTEST_CASES: '4096'
@@ -935,9 +943,10 @@ jobs:
         working-directory: examples/web-demo
         run: npx vite build
 
-  # Issue #347: the indexer has its own pinned dependencies and tests. The job
-  # only does work when indexer/** changed (or on the nightly schedule), so an
-  # unrelated PR does not pay for codegen + build + tests.
+  # Issue #347, #615: the indexer has its own pinned dependencies and tests. The
+  # job only does work when indexer/** or contracts/escrow/test_snapshots/**
+  # changed (or on the nightly schedule), so an unrelated PR does not pay for
+  # codegen + build + tests while contract event-snapshot changes still run it.
   indexer:
     name: Indexer (codegen + build + test)
     runs-on: ubuntu-latest
@@ -949,7 +958,8 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const isIndexerFile = (path) => path.startsWith('indexer/');
+            const isIndexerFile = (path) =>
+              path.startsWith('indexer/') || path.startsWith('contracts/escrow/test_snapshots/');
             let files = [];
             if (context.eventName === 'schedule') {
               core.setOutput('changed', 'true');
