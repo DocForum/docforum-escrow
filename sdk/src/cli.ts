@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { Client } from "./generated/contract-client.js";
-import { parseArgs, parseOutputFormat, type Options } from "./cli-args.js";
+import { rpcTokenInfoSource, type TokenInfoSource } from "./amounts.js";
+import { parseArgs, parseOutputFormat, parseUnitsOption, type Options } from "./cli-args.js";
+import { formatShowText, formatSolvencyText, parseCliAmount } from "./cli-amounts.js";
 import { checkSolvency, formatSolvencyPrometheus } from "./solvency.js";
 
 const TESTNET_RPC = "https://soroban-testnet.stellar.org";
@@ -24,6 +26,8 @@ export interface CliDeps {
   createClient?: (opts: ConstructorParameters<typeof Client>[0]) => Client;
   createRpcServer?: (rpcUrl: string) => rpc.Server;
   checkSolvencyFn?: typeof checkSolvency;
+  tokenInfoSource?: TokenInfoSource;
+  warn?: (message: string) => void;
   setExitCode?: (code: number) => void;
 }
 
@@ -107,7 +111,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
   const format = parseOutputFormat(options);
   const json = format === "json";
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|accept|cancel|top-up|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\nAmount options: --units <base|token> (default: base; applies to create and top-up)\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
     output(help, false, log);
     return;
   }
@@ -123,7 +127,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
     throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
   }
   const dryRun = options.flags.has("dry-run");
-  const mutate = ["create", "release", "refund"].includes(options.command);
+  const mutate = ["create", "accept", "cancel", "top-up", "release", "refund"].includes(options.command);
   if (mutate && !dryRun && !await confirmFn(options, `Submit ${options.command}?`)) {
     output({ cancelled: true }, json, log); return;
   }
@@ -132,14 +136,24 @@ export async function run(deps: CliDeps = {}): Promise<void> {
     contractId, rpcUrl, networkPassphrase,
     ...(localSigner ? { publicKey: localSigner.publicKey(), signTransaction: localSigner } : {}),
   });
+  const tokenInfoSource = deps.tokenInfoSource ?? rpcTokenInfoSource({ rpcUrl, networkPassphrase });
+  const warn = deps.warn ?? ((message: string): void => { console.error(message); });
 
   let result: unknown;
   switch (options.command) {
     case "create": {
       const payer = localSigner!;
+      const token = required(options, "token");
+      const units = parseUnitsOption(options.values.units);
+      const amount = await parseCliAmount(required(options, "amount"), {
+        units,
+        token,
+        tokenInfoSource,
+        warn,
+      });
       const tx = await contract.create_escrow({
-        payer: payer.publicKey(), payee: required(options, "payee"), token: required(options, "token"),
-        amount: BigInt(required(options, "amount")), condition_ref: required(options, "condition-ref"),
+        payer: payer.publicKey(), payee: required(options, "payee"), token,
+        amount, condition_ref: required(options, "condition-ref"),
         releaser: options.values.releaser ?? payer.publicKey(),
         refund_after: options.values["refund-after"] ? BigInt(options.values["refund-after"]) : undefined,
         // The operator CLI only drives plain escrows; the payee-callback and
@@ -154,8 +168,33 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       else { const sent = await tx.signAndSend(); result = { escrowId: sent.result.unwrap(), txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
+    case "top-up": {
+      const payer = localSigner!;
+      const escrowId = BigInt(required(options, "escrow-id"));
+      const units = parseUnitsOption(options.values.units);
+      let token = options.values.token;
+      if (units === "token" && !token) {
+        const escrow = (await contract.get_escrow({ escrow_id: escrowId })).result.unwrap();
+        token = escrow.token;
+      }
+      const amount = await parseCliAmount(required(options, "amount"), {
+        units,
+        token,
+        tokenInfoSource,
+        warn,
+      });
+      const tx = await contract.top_up({ escrow_id: escrowId, payer: payer.publicKey(), amount });
+      tx.result.unwrap();
+      if (dryRun) result = { simulated: true, escrowId, amount };
+      else { const sent = await tx.signAndSend(); result = { escrowId, amount, txHash: sent.sendTransactionResponse?.hash }; }
+      break;
+    }
     case "status": result = (await contract.get_status({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap().tag; break;
-    case "show": result = (await contract.get_escrow({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap(); break;
+    case "show": {
+      const escrow = (await contract.get_escrow({ escrow_id: BigInt(required(options, "escrow-id")) })).result.unwrap();
+      result = json ? escrow : await formatShowText(escrow, { tokenInfoSource, warn });
+      break;
+    }
     case "accept": {
       const payee = localSigner!;
       const args = { escrow_id: BigInt(required(options, "escrow-id")), payee: payee.publicKey() };
@@ -172,19 +211,6 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       tx.result.unwrap();
       if (dryRun) result = { simulated: true, escrowId: args.escrow_id };
       else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, txHash: sent.sendTransactionResponse?.hash }; }
-      break;
-    }
-    case "top-up": {
-      const payer = localSigner!;
-      const args = {
-        escrow_id: BigInt(required(options, "escrow-id")),
-        payer: payer.publicKey(),
-        amount: BigInt(required(options, "amount")),
-      };
-      const tx = await contract.top_up(args);
-      tx.result.unwrap();
-      if (dryRun) result = { simulated: true, escrowId: args.escrow_id, amount: args.amount };
-      else { const sent = await tx.signAndSend(); result = { escrowId: args.escrow_id, amount: args.amount, txHash: sent.sendTransactionResponse?.hash }; }
       break;
     }
     case "release":
@@ -223,24 +249,25 @@ export async function run(deps: CliDeps = {}): Promise<void> {
         allowMainnet: options.flags.has("allow-mainnet"),
         ...(options.values["from-ledger"] ? { fromLedger: Number(options.values["from-ledger"]) } : {}),
       });
-      if (!report.solvent) process.exitCode = 1;
+      if (!report.solvent) setExitCode(1);
       if (format === "prometheus") {
-        stdout.write(formatSolvencyPrometheus(report));
+        outStream.write(formatSolvencyPrometheus(report));
         return;
       }
-      result = {
-        contractId: report.contractId,
-        solvent: report.solvent,
-        tokens: report.tokens.map((entry) => ({
-          token: entry.token,
-          balance: entry.balance,
-          liabilities: entry.liabilities,
-          solvent: entry.solvent,
-          source: entry.source,
-        })),
-        shortfalls: report.shortfalls.map((entry) => ({ token: entry.token, shortfall: entry.shortfall })),
-      };
-      if (!report.solvent) setExitCode(1);
+      result = json
+        ? {
+            contractId: report.contractId,
+            solvent: report.solvent,
+            tokens: report.tokens.map((entry) => ({
+              token: entry.token,
+              balance: entry.balance,
+              liabilities: entry.liabilities,
+              solvent: entry.solvent,
+              source: entry.source,
+            })),
+            shortfalls: report.shortfalls.map((entry) => ({ token: entry.token, shortfall: entry.shortfall })),
+          }
+        : await formatSolvencyText(report, { tokenInfoSource, warn });
       break;
     }
     default: throw new Error(`Unknown command: ${options.command}`);
