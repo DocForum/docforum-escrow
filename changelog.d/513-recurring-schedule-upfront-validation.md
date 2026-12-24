@@ -1,0 +1,1 @@
+Issue #513: recurring schedule creation now validates contract-address parties and timing overflow before writing state, so accepted schedules can reach their last due period. Existing schedules already stored on testnet are not migrated or repaired and may still fail when funded.
