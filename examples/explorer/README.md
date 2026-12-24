@@ -18,4 +18,6 @@ npm run dev
 ```
 
 The explorer imports the SDK source from this repository; the build workflow
-installs the SDK's dependencies before building this app.
+installs the SDK's dependencies before building this app. The explorer also
+loads the Node.js type definitions required by SDK source files that use
+Node-compatible Buffer APIs.
