@@ -426,3 +426,32 @@ Not published. The plan, for review before anything is uploaded:
    one-time human setup by a maintainer, like the npm org for the TS SDK.
 
 Until then, install from a checkout or a Git URL.
+
+
+## Event history (issue #569)
+
+Read contract events directly from Soroban RPC. The reader scopes requests to
+this client's contract, decodes lifecycle event IDs and documented
+non-lifecycle event topics, and retains unrecognised events as
+EscrowEvent(type="unknown", ...), instead of silently dropping them.
+
+    page = client.get_events(start_ledger=1, types=["created", "released"], limit=100)
+    for event in page.events:
+        print(event.type, event.escrow_id, event.fields, event.data)
+
+    # Resume a later page with the opaque RPC cursor.
+    next_page = client.get_events(cursor=page.next_cursor, limit=100)
+
+    # Or stream through all available pages.
+    for event in client.iter_events(start_ledger=1, escrow_id=42):
+        print(event.ledger, event.type, event.transaction_hash)
+
+get_events(*, start_ledger=None, cursor=None, types=None, escrow_id=None,
+limit=100) returns an EventPage with immutable event records and next_cursor.
+Supply exactly one of start_ledger or cursor. iter_events follows successive
+cursors and stops when the RPC has no further page. A cursor/start ledger
+outside the provider retention window raises EventCursorExpiredError; request
+a newer starting ledger to resume. Event payloads are available in native
+form as data; decoded named fields are in fields, and lifecycle snapshots
+are in fields["escrow"]. The SDK cannot recover history older than the
+selected RPC provider retains.
