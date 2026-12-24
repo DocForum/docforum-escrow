@@ -233,8 +233,16 @@ export function App() {
   });
   const timeline = useEscrowTimeline(escrow);
   const actions = useEscrowActions(signer);
-  const releaseCheck = useSettlementCheck(escrowId, { action: "release", caller: viewer, enabled: configured });
-  const refundCheck = useSettlementCheck(escrowId, { action: "refund", caller: viewer, enabled: configured });
+  const releaseCheck = useSettlementCheck(escrowId ?? 0n, {
+    action: "release",
+    caller: viewer,
+    enabled: configured && escrowId !== undefined,
+  });
+  const refundCheck = useSettlementCheck(escrowId ?? 0n, {
+    action: "refund",
+    caller: viewer,
+    enabled: configured && escrowId !== undefined,
+  });
   const releaseCheckResult = releaseCheck.data;
   const refundCheckResult = refundCheck.data;
 
