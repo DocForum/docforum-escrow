@@ -507,24 +507,24 @@ jobs:
       # on every cache hit ("Failed to build detector library", e.g. on
       # escrow #395). Only a fresh `cargo install` has produced a passing,
       # analysed run, so the ~5 minutes are spent on purpose.
+      # Scout 0.3.17's build script runs an unpinned
+      # `cargo install --force dylint-link` on nightly-2025-09-18. When a
+      # transitive crate requires a newer rustc than that nightly (for
+      # example cargo-platform 0.3.5 requires 1.97), the nested install fails
+      # and takes Scout's build script with it. Install the same pinned crate
+      # with one change: pass --locked to the nested install so it uses
+      # dylint-link's own compatible lockfile.
       - name: Install pinned Scout
         run: |
-          set +e
-          cargo install cargo-scout-audit --version 0.3.17 --locked > "$RUNNER_TEMP/scout-install.log" 2>&1
-          status=$?
-          if [ "$status" -ne 0 ]; then
-            {
-              echo "release: $(grep -E '^(PRETTY_NAME)=' /etc/os-release)"
-              echo "openssl: $(openssl version 2>&1)"
-              echo "pkg-config: $(pkg-config --modversion openssl 2>&1)"
-              echo "disk: $(df -h / | tail -1)"
-              echo "--- cargo install output (tail) ---"
-              tail -100 "$RUNNER_TEMP/scout-install.log"
-            } | tr '\n' '|' | sed 's/%/%25/g' | cut -c1-60000 > "$RUNNER_TEMP/scout-failure.txt"
-            echo "::error title=Scout install diagnostic::$(cat "$RUNNER_TEMP/scout-failure.txt")"
-            cat "$RUNNER_TEMP/scout-install.log"
-            exit "$status"
-          fi
+          src="$RUNNER_TEMP/scout-src/cargo-scout-audit-0.3.17"
+          mkdir -p "$RUNNER_TEMP/scout-src"
+          curl -sSfL -o "$RUNNER_TEMP/scout.crate" \
+            https://static.crates.io/crates/cargo-scout-audit/cargo-scout-audit-0.3.17.crate
+          echo "6e3257be6594c92ffc062e6a40c5f836a077b91041e7a2449b1d7d41331d7dd4  $RUNNER_TEMP/scout.crate" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/scout.crate" -C "$RUNNER_TEMP/scout-src"
+          sed -i 's/\.arg("--force")/.arg("--force")\n        .arg("--locked")/' "$src/build.rs"
+          grep -q '.arg("--locked")' "$src/build.rs"
+          cargo install --path "$src" --locked
 
       # Scout 0.3.17 builds its detectors through dylint 4.1.2, which clones
       # rust-lang/rust-clippy and checks out `master`. Clippy renamed that
