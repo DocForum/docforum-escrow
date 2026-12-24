@@ -34,6 +34,7 @@ export const es: Messages = {
 
   escrowHeading: "Depósito en garantía",
   escrowId: "ID del depósito",
+  invalidEscrowId: "Introduzca un ID de depósito válido y no negativo.",
   refresh: "Actualizar",
   loading: "Cargando…",
   statusLine: "Estado: {status}",

@@ -272,7 +272,7 @@ export function App() {
     setLastAction(undefined);
     try {
       if (escrowId === undefined) {
-        setLastAction(() => "Enter a valid, non-negative escrow id first.");
+        setLastAction((tr) => tr("invalidEscrowId"));
         return;
       }
       const result =
@@ -464,7 +464,7 @@ export function App() {
           />
         </label>
         <p id="escrow-id-validation" role={escrowId === undefined ? "alert" : undefined}>
-          {escrowId === undefined ? "Enter a valid non-negative integer escrow id." : ""}
+          {escrowId === undefined ? t("invalidEscrowId") : ""}
         </p>
         <button disabled={escrowId === undefined || !configured} onClick={() => void refetch()}>
           {t("refresh")}
