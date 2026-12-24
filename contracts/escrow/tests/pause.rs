@@ -36,6 +36,7 @@ const DEADLINE: u64 = 1_100;
 const DEPOSIT_ENTRYPOINTS: &[&str] = &[
     "create_split_escrow",
     "create_escrow",
+    "create_escrow_from",
     "create_escrow_release_time",
     "create_escrow_with_acceptance",
     "create_escrow_with_attester",

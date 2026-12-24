@@ -34,62 +34,67 @@ pub struct PayeeShare {
 #[contracttype]
 #[derive(Clone)]
 pub struct EscrowData {
-    /// The funder: authorises and pays for the escrow at creation. Also
-    /// the refund destination unless `refund_to` says otherwise.
+    /// Funder; also the default refund destination unless `refund_to` is set.
     pub payer: Address,
     pub payee: Address,
     pub token: Address,
     pub amount: i128,
-    /// Opaque caller-supplied reference the contract stores but never
-    /// interprets (docs/adr/0001). This field is **public on-chain forever**,
-    /// like the rest of `EscrowData` (docs/threat-model.md T9): never put
-    /// private, personal or sensitive data here. Pass an opaque, meaningless
-    /// id such as a UUID or an internal record id.
+    /// Opaque public caller-supplied reference (never put private data here; T9).
     pub condition_ref: String,
     pub status: EscrowStatus,
-    /// Addresses permitted to settle this escrow — see docs/adr/0002 for the
-    /// per-escrow releaser, and docs/adr/0007 for M-of-N sets. A plain
-    /// single-releaser escrow stores exactly one entry here.
+    /// Addresses permitted to settle this escrow (ADR 0002 / ADR 0007).
     pub releasers: Vec<Address>,
-    /// How many *distinct* addresses from `releasers` must authorize one
-    /// settlement. Always `>= 1` and `<= releasers.len()`; `1` means any
-    /// single releaser can settle (the pre-quorum behaviour).
+    /// Distinct releasers required to authorize settlement (`1..=releasers.len()`).
     pub threshold: u32,
-    /// Optional deadline (unix seconds) after which `refund` opens to
-    /// anyone — still only to `refund_to`. `None` means no timeout,
-    /// behaviour identical to before this field existed — see docs/adr/0004.
+    /// Optional unix timestamp after which anyone may refund to `refund_to` (ADR 0004).
     pub refund_after: Option<u64>,
     /// Direct release recipients; ordinary escrows store one 10,000-bps share.
     pub payees: Vec<PayeeShare>,
-    /// If true, invoke the contract payee's `on_escrow_released` hook after
-    /// the payout transfer. A failed callback reverts the whole release.
+    /// Invoke `on_escrow_released` on a contract payee after release transfer.
     pub notify_payee: bool,
     /// Whether release requires the payee's explicit acceptance.
     pub requires_acceptance: bool,
     /// Ledger timestamp at which the payee accepted, if any.
     pub accepted_at: Option<u64>,
-    /// Where **every** refund path (releaser, timeout) sends the funds.
-    /// Fixed at creation under the funder's auth and never chosen at
-    /// payout, so invariant I1 holds; defaults to `payer` when omitted at
-    /// creation — see docs/adr/0009.
+    /// Immutable refund destination for every refund path; defaults to `payer` (ADR 0009).
     pub refund_to: Address,
     /// Earliest ledger timestamp at which release is allowed.
     pub release_not_before: Option<u64>,
-    /// Optional protocol fee recipient, set once at `create_escrow` time
-    /// and paid at release (never on refund) — see docs/adr/0010. Stored
-    /// as one (recipient, bps) pair in two fields so both are always set
-    /// together or not at all (creation-time rule, `InvalidFee`
-    /// otherwise). `None` (with no bps) means no fee: the payee receives
-    /// the full `amount`, exactly as before this field existed.
+    /// Optional protocol fee recipient paid at release only (ADR 0010).
     pub fee_recipient: Option<Address>,
-    /// Fee rate in basis points of `amount` (capped at [`MAX_FEE_BPS`]
-    /// = 10 %), taken once at release, rounded **down** with the
-    /// remainder to the payee — see docs/adr/0010.
+    /// Optional release fee in basis points (`<= MAX_FEE_BPS`), floor-rounded (ADR 0010).
     pub fee_bps: Option<u32>,
-    /// Optional attester key (ed25519 public key) for attestation-based
-    /// release (Phase E5, issue #42). `None` means the escrow can only
-    /// be released by its releaser(s). Set once at creation, never
-    /// changed.
+    /// Optional ed25519 attester key for attestation-based release (issue #42).
+    pub attester: Option<BytesN<32>>,
+    /// Third-party spender for `create_escrow_from` (issue #116); `None`
+    /// otherwise. Transparency only — confers no release or refund rights.
+    pub spender: Option<Address>,
+}
+
+/// Frozen V1 `EscrowData` layout (issue #37): every field set written by
+/// builds before `spender` was added (issue #116). Storage-only (`export =
+/// false`), used solely by [`StoredEscrow::V1`] and the untagged-legacy
+/// decode path to upgrade older entries in memory.
+#[contracttype(export = false)]
+#[derive(Clone)]
+pub struct EscrowDataV1 {
+    pub payer: Address,
+    pub payee: Address,
+    pub token: Address,
+    pub amount: i128,
+    pub condition_ref: String,
+    pub status: EscrowStatus,
+    pub releasers: Vec<Address>,
+    pub threshold: u32,
+    pub refund_after: Option<u64>,
+    pub payees: Vec<PayeeShare>,
+    pub notify_payee: bool,
+    pub requires_acceptance: bool,
+    pub accepted_at: Option<u64>,
+    pub refund_to: Address,
+    pub release_not_before: Option<u64>,
+    pub fee_recipient: Option<Address>,
+    pub fee_bps: Option<u32>,
     pub attester: Option<BytesN<32>>,
 }
 

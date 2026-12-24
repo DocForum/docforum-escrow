@@ -45,6 +45,7 @@ pub struct EscrowData {
     pub fee_recipient: Option<Address>,
     pub fee_bps: Option<u32>,
     pub attester: Option<BytesN<32>>,
+    pub spender: Option<Address>,
 }
 
 /// Errors returned by the escrow contract.
@@ -194,6 +195,10 @@ pub enum Error {
     AllowanceExhausted = 58,
     /// A schedule with a zero period or zero total periods (issue #115).
     InvalidSchedule = 59,
+    /// A uniqueness-enabled creation reused a (payer, condition_ref) pair.
+    DuplicateConditionRef = 60,
+    /// The release deadline is not strictly after the funding deadline.
+    InvalidReleaseDeadline = 61,
 }
 
 /// The stable cross-contract surface for the escrow's core lifecycle.
