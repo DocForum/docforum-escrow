@@ -245,7 +245,7 @@ import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthor
 import { type PrepareRotateReleaserParams, type PrepareRotateReleaserWithApprovalsParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
 import { type ApproveScheduleAllowanceParams, type CancelScheduleParams, type CreateScheduleParams, type FundNextOptions, type RecurringSchedule, ScheduleParamsError } from "./recurring.js";
 import { RpcProviderPool } from "./rpc-providers.js";
-import { resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
+import { assertTransactionSucceeded, resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
 
 /** Contract `Error::NotPooled` code (`contracts/escrow/src/errors.rs`). */
 const NOT_POOLED_CODE = 26;
@@ -581,7 +581,7 @@ export class EscrowClient {
 
     if (!isInstrumentationEnabled(this.instrumentation)) {
       try {
-        return await tx.send();
+        return assertTransactionSucceeded(await tx.send());
       } catch (error) {
         throw toEscrowError(error, "submission");
       }
@@ -615,6 +615,7 @@ export class EscrowClient {
       }
       const attempts = sent.getTransactionResponseAll?.length ?? 0;
       if (attempts > 0) confirmSpan.attributes["retry.count"] = Math.max(0, attempts - 1);
+      assertTransactionSucceeded(sent);
       confirmSpan.end();
       return sent;
     } catch (error) {
@@ -1605,7 +1606,7 @@ export class EscrowClient {
     if (missing.length > 0) {
       throw new Error(`Still waiting for authorization from: ${missing.join(", ")}.`);
     }
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -2417,7 +2418,7 @@ export class EscrowClient {
           });
           try {
             const tx = await client.create_escrows({ payer: payerAddr, items: chunkItems });
-            const sent = await tx.signAndSend();
+            const sent = assertTransactionSucceeded(await tx.signAndSend());
             const ids = tx.result.unwrap();
             const txHash = sent.sendTransactionResponse?.hash ?? "";
             for (let i = 0; i < chunkIndices.length; i++) {
@@ -2540,7 +2541,7 @@ export class EscrowClient {
           });
           try {
             const tx = await client.settle_many({ caller: callerAddr, ops: chunkOps });
-            const sent = await tx.signAndSend();
+            const sent = assertTransactionSucceeded(await tx.signAndSend());
             const outcomes = tx.result.unwrap();
             const txHash = sent.sendTransactionResponse?.hash ?? "";
             for (let i = 0; i < chunkIndices.length; i++) {
@@ -2959,7 +2960,7 @@ export class EscrowClient {
     await this.ensureNetworkVerified();
     const client = this.contractClient(relayer);
     const tx = client.txFromJSON<Result<void>>(authorization.transaction);
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -3163,7 +3164,7 @@ export class EscrowClient {
     if (missing.length > 0) {
       throw new RotationAuthorizationError(`The rotation still needs auth from: ${missing.join(", ")}.`);
     }
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
