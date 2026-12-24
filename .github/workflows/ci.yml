@@ -558,6 +558,7 @@ jobs:
       - name: Run Scout
         run: |
           mkdir -p scout-report
+          set +e
           cargo scout-audit \
             --output-format md \
             --output-path scout-report/report.md \
@@ -565,6 +566,7 @@ jobs:
             --exclude soroban-version,assert-violation,set-contract-storage,dos-unexpected-revert-with-storage \
             > scout-report/run.log 2>&1
           rc=$?
+          set -e
           cat scout-report/run.log
           if [ "$rc" -ne 0 ]; then
             python3 - <<'PY'
@@ -594,7 +596,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scout-report
-          path: contracts/escrow/scout-report/report.md
+          path: contracts/escrow/scout-report/
           if-no-files-found: ignore
 
   deny:
