@@ -210,6 +210,7 @@ export * from "./client-config.js";
 export * from "./contract-version.js";
 export * from "./escrow-types.js";
 export * from "./events.js";
+export * from "./event-snapshot.js";
 export * from "./fees.js";
 export * from "./ledger-time.js";
 export * from "./lifecycle.js";
@@ -245,6 +246,7 @@ import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthor
 import { type PrepareRotateReleaserParams, type PrepareRotateReleaserWithApprovalsParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
 import { type ApproveScheduleAllowanceParams, type CancelScheduleParams, type CreateScheduleParams, type FundNextOptions, type RecurringSchedule, ScheduleParamsError } from "./recurring.js";
 import { RpcProviderPool } from "./rpc-providers.js";
+import { decodeEscrowSnapshot } from "./event-snapshot.js";
 import { assertTransactionSucceeded, resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
 
 /** Contract `Error::NotPooled` code (`contracts/escrow/src/errors.rs`). */
@@ -3425,7 +3427,12 @@ export class EscrowClient {
       const rawId = nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
       const escrowId = rawId === undefined ? undefined : BigInt(rawId);
       if (params.escrowId !== undefined && escrowId !== params.escrowId) continue;
-      if (type && escrowId !== undefined) events.push({ ...base, type, escrowId });
+      if (type && escrowId !== undefined) {
+        // Schema 1 or 2 (issue #291, docs/adr/0016); omitted when the payload
+        // matches neither, e.g. a newer schema than this SDK knows.
+        const snapshot = decodeEscrowSnapshot(data);
+        events.push({ ...base, type, escrowId, ...(snapshot ? { snapshot } : {}) });
+      }
       else events.push({ ...base, type: "unknown", ...(unknownName ? { eventName: unknownName } : {}), ...(escrowId !== undefined ? { escrowId } : {}), topics: nativeTopics });
     }
     return { events, nextCursor: response.cursor };

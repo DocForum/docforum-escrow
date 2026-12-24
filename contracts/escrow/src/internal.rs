@@ -552,8 +552,17 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Emits a complete state snapshot for indexers, with releaser sets
-    /// preserved for M-of-N escrows.
+    /// Emits a complete state snapshot for indexers: every `EscrowData`
+    /// field, in the versioned grouped layout of docs/adr/0016.
+    ///
+    /// Soroban event tuples hold at most 13 values, and the schema-1 flat
+    /// tuple had filled all 13 without `refund_to`, `release_not_before`,
+    /// `payees` or `attester`. Schema 2 leads with
+    /// [`EVENT_SCHEMA_VERSION`] and nests the fields in small groups, so
+    /// five top-level slots stay free and a group can take a trailing value
+    /// without moving any existing one. A schema-1 consumer reads the `u32`
+    /// in slot 0 where it expects the payer's address and fails loudly
+    /// rather than mis-parsing.
     pub(crate) fn publish_state(
         env: &Env,
         action: soroban_sdk::Symbol,
@@ -566,26 +575,47 @@ impl EscrowContract {
             EscrowStatus::Refunded => symbol_short!("Refunded"),
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
         };
+        // Split payouts as `(payee, basis_points)` pairs rather than
+        // `PayeeShare` structs (a struct encodes as a map with symbol keys).
+        // The ordinary case, one 10,000-bps share to `payee`, is published
+        // as an empty list: it is fully implied by `payee`, and leaving it
+        // out keeps the event inside the measured batch budgets
+        // (MAX_BATCH_SIZE, MAX_SETTLE_OPS). Decoders expand an empty list
+        // back to `[(payee, 10_000)]` (docs/adr/0016).
+        let mut payees: soroban_sdk::Vec<(Address, u32)> = soroban_sdk::Vec::new(env);
+        let single_default = data.payees.len() == 1
+            && data
+                .payees
+                .first()
+                .is_some_and(|share| share.payee == data.payee && share.basis_points == 10_000);
+        if !single_default {
+            for share in data.payees.iter() {
+                payees.push_back((share.payee, share.basis_points));
+            }
+        }
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
             (
-                data.payer.clone(),
-                data.payee.clone(),
-                data.token.clone(),
-                data.amount,
-                data.condition_ref.clone(),
-                data.releasers.clone(),
-                data.threshold,
-                data.refund_after,
-                data.notify_payee,
-                data.requires_acceptance,
-                data.accepted_at,
-                status,
-                // The fee is one nested (recipient, bps) pair: soroban-sdk's
-                // event payloads support tuples of at most 13 values, and
-                // keeping the pair atomic matches how it is stored
-                // (docs/adr/0010).
+                EVENT_SCHEMA_VERSION,
+                (
+                    data.payer.clone(),
+                    data.payee.clone(),
+                    data.token.clone(),
+                    data.amount,
+                    data.condition_ref.clone(),
+                    status,
+                ),
+                (data.releasers.clone(), data.threshold),
+                (data.refund_after, data.refund_to.clone()),
+                (
+                    data.release_not_before,
+                    data.requires_acceptance,
+                    data.accepted_at,
+                    data.notify_payee,
+                ),
+                payees,
                 (data.fee_recipient.clone(), data.fee_bps),
+                data.attester.clone(),
             ),
         );
     }
