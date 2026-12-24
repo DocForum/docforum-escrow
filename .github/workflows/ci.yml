@@ -548,6 +548,10 @@ jobs:
       # allowed on those functions only, so the detectors stay on everywhere
       # else.
       - name: Run Scout
+        env:
+          # dylint builds its driver in a temporary project with no lockfile,
+          # on the same nightly. Pick versions that support that rustc.
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
         run: |
           mkdir -p scout-report
           cargo scout-audit \

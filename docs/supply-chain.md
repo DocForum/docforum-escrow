@@ -25,6 +25,8 @@ installed from their release tarballs with a checked-in SHA-256, not
 Scout's build script installs `dylint-link` unpinned, so
 `scripts/pin-scout-dylint-link.sh` makes that nested install use 6.7.0 with
 `--locked`. Recheck both that version and the nightly when upgrading Scout.
+Dylint then builds its driver without a lockfile, so the Scout step also sets
+`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`.
 
 ### Clippy policy
 
