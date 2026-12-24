@@ -92,6 +92,11 @@ or require authorization. Accounts deployed before this query was added do not
 expose it: the script reports that the deployed WASM is older and must be
 updated rather than silently falling back to count-only verification.
 
+The script also reads `version()` and fails unless it returns a semantic
+version, then records it as `contractVersion`. That is the only way to tell
+which interface a deployed account exposes: accounts built before that entry
+point existed report nothing, and their WASM hash alone says little.
+
 It also fetches the deployed WASM and compares its SHA-256 with the uploaded
 hash. No record is written unless every check passes.
 
@@ -122,6 +127,7 @@ newest last, atomically:
   "escrow": "C...",
   "accountId": "C...",
   "wasmHash": "<sha256 of the deployed WASM>",
+  "contractVersion": "<version() read back from the deployed account>",
   "configHash": "<sha256 of the canonical config>",
   "config": { "escrow": "C...", "signers": ["<hex>"], "threshold": 2,
               "max_operations_per_window": 100, "window_ledgers": 17280 },
