@@ -2,7 +2,10 @@ use docforum_releaser_account::{
     ManagementAction, ReleaserAccount, ReleaserAccountClient, SignerSignature,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use soroban_sdk::{testutils::{Address as _, Events}, vec, BytesN, Env};
+use soroban_sdk::{
+    testutils::{Address as _, Events},
+    vec, BytesN, Env,
+};
 
 fn key(env: &Env, seed: u8) -> (SigningKey, BytesN<32>) {
     let signing = SigningKey::from_bytes(&[seed; 32]);
@@ -42,18 +45,18 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         ),
     );
     let client = ReleaserAccountClient::new(&env, &account);
-    let mut event_count = env.events().all().len();
+    let mut event_count = env.events().all().events().len();
 
     let add = ManagementAction::AddSigner(three_public.clone());
     let bad_signature = signed(&client, &env, &three, &three_public, &add);
     assert!(client.try_manage(&add, &vec![&env, bad_signature]).is_err());
-    assert_eq!(env.events().all().len(), event_count);
+    assert_eq!(env.events().all().events().len(), event_count);
 
     client.manage(
         &add,
         &vec![&env, signed(&client, &env, &one, &one_public, &add)],
     );
-    assert_eq!(env.events().all().len(), event_count + 1);
+    assert_eq!(env.events().all().events().len(), event_count + 1);
     event_count += 1;
 
     let remove = ManagementAction::RemoveSigner(three_public);
@@ -61,7 +64,7 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         &remove,
         &vec![&env, signed(&client, &env, &one, &one_public, &remove)],
     );
-    assert_eq!(env.events().all().len(), event_count + 1);
+    assert_eq!(env.events().all().events().len(), event_count + 1);
     event_count += 1;
 
     let threshold = ManagementAction::SetThreshold(2);
@@ -71,7 +74,7 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         signed(&client, &env, &two, &two_public, &threshold),
     ];
     client.manage(&threshold, &threshold_signatures);
-    assert_eq!(env.events().all().len(), event_count + 1);
+    assert_eq!(env.events().all().events().len(), event_count + 1);
     event_count += 1;
 
     let policy = ManagementAction::SetPolicy(4, 12);
@@ -81,7 +84,7 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         signed(&client, &env, &two, &two_public, &policy),
     ];
     client.manage(&policy, &policy_signatures);
-    assert_eq!(env.events().all().len(), event_count + 1);
+    assert_eq!(env.events().all().events().len(), event_count + 1);
     event_count += 1;
 
     let invalid = ManagementAction::RemoveSigner(one_public.clone());
@@ -89,5 +92,5 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
     assert!(client
         .try_manage(&invalid, &vec![&env, invalid_signature])
         .is_err());
-    assert_eq!(env.events().all().len(), event_count);
+    assert_eq!(env.events().all().events().len(), event_count);
 }
