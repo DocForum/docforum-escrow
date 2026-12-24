@@ -6,13 +6,20 @@ use soroban_sdk::{
     crypto::Hash,
     symbol_short,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, Symbol, TryFromVal, Val, Vec,
+    Address, Bytes, BytesN, Env, String, Symbol, TryFromVal, Val, Vec,
 };
 
 const MAX_SIGNERS: u32 = 20;
 // Match the escrow contract's instance TTL policy (~7 / ~30 days at 5 s/ledger).
 const INSTANCE_TTL_THRESHOLD: u32 = 120_960;
 const INSTANCE_EXTEND_TO: u32 = 518_400;
+
+/// Semantic version of this account's interface and behavior, taken from the
+/// crate version in `Cargo.toml`. Build provenance (source revision and locked
+/// Soroban SDK version) is separate: it lives in the WASM contract metadata.
+pub const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+include!(concat!(env!("OUT_DIR"), "/contract_metadata.rs"));
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,6 +157,13 @@ impl ReleaserAccount {
     /// This is a read-only query and does not require authorization.
     pub fn has_signer(env: Env, key: BytesN<32>) -> bool {
         is_signer(&env, &key)
+    }
+
+    /// Semantic version of this account (issue #519), so deploy tooling and the
+    /// SDK can tell which interface a deployed account exposes instead of
+    /// comparing WASM hashes alone.
+    pub fn version(env: Env) -> String {
+        String::from_str(&env, CONTRACT_VERSION)
     }
 
     pub fn management_nonce(env: Env) -> u64 {
