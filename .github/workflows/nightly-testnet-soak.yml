@@ -19,6 +19,9 @@ concurrency:
 
 jobs:
   soak:
+    # Every run shares one testnet contract, so a fork's scheduled copy running
+    # at the same time makes both runs fail.
+    if: github.repository == 'DocForum/docforum-escrow'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Only the failure-reporting step needs to create or update an issue.
