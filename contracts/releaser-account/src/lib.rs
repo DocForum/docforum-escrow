@@ -135,6 +135,12 @@ impl ReleaserAccount {
         get(&env, &DataKey::SignerCount)
     }
 
+    /// Returns whether the exact Ed25519 public key is currently a signer.
+    /// This is a read-only query and does not require authorization.
+    pub fn has_signer(env: Env, key: BytesN<32>) -> bool {
+        is_signer(&env, &key)
+    }
+
     pub fn management_nonce(env: Env) -> u64 {
         get(&env, &DataKey::ManagementNonce)
     }

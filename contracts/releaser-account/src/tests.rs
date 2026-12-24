@@ -755,3 +755,44 @@ fn management_extends_instance_ttl_with_network_maximum_clamp() {
         assert_eq!(env.storage().instance().get_ttl(), target);
     });
 }
+
+
+#[test]
+fn has_signer_reports_registered_unknown_and_removed_keys_without_mutation() {
+    let env = Env::default();
+    let escrow = Address::generate(&env);
+    let (admin, admin_public) = signer(&env, 61);
+    let (_second, second_public) = signer(&env, 62);
+    let (_unknown, unknown_public) = signer(&env, 63);
+    let account_id = env.register(
+        ReleaserAccount,
+        (
+            &escrow,
+            &vec![&env, admin_public.clone(), second_public.clone()],
+            &1u32,
+            &3u32,
+            &10u32,
+        ),
+    );
+    let client = ReleaserAccountClient::new(&env, &account_id);
+
+    assert!(client.has_signer(&admin_public));
+    assert!(client.has_signer(&second_public));
+    assert!(!client.has_signer(&unknown_public));
+    assert_eq!(client.signer_count(), 2);
+    assert_eq!(client.management_nonce(), 0);
+
+    let action = ManagementAction::RemoveSigner(second_public.clone());
+    let digest = client.management_payload(&action);
+    let signature = SignerSignature {
+        public_key: admin_public.clone(),
+        signature: BytesN::from_array(&env, &admin.sign(&digest.to_array()).to_bytes()),
+    };
+    client.manage(&action, &vec![&env, signature]);
+
+    assert!(client.has_signer(&admin_public));
+    assert!(!client.has_signer(&second_public));
+    assert!(!client.has_signer(&unknown_public));
+    assert_eq!(client.signer_count(), 1);
+    assert_eq!(client.management_nonce(), 1);
+}
