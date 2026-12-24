@@ -709,6 +709,8 @@ func TestDuplicateConditionRefIsTyped(t *testing.T) {
 	if !errors.As(err, &contractErr) || contractErr.Code != 60 || contractErr.Name != "DuplicateConditionRef" {
 		t.Fatalf("contract error = %#v, want code 60 DuplicateConditionRef", contractErr)
 	}
+}
+
 func TestVestingScheduleValidate(t *testing.T) {
 	u := func(v uint64) *uint64 { return &v }
 	valid := []VestingSchedule{
