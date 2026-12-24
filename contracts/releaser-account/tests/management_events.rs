@@ -1,4 +1,6 @@
-use docforum_releaser_account::{ManagementAction, ReleaserAccount, ReleaserAccountClient, SignerSignature};
+use docforum_releaser_account::{
+    ManagementAction, ReleaserAccount, ReleaserAccountClient, SignerSignature,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{testutils::Address as _, vec, BytesN, Env};
 
@@ -8,7 +10,13 @@ fn key(env: &Env, seed: u8) -> (SigningKey, BytesN<32>) {
     (signing, public)
 }
 
-fn signed(client: &ReleaserAccountClient, env: &Env, key: &SigningKey, public: &BytesN<32>, action: &ManagementAction) -> SignerSignature {
+fn signed(
+    client: &ReleaserAccountClient,
+    env: &Env,
+    key: &SigningKey,
+    public: &BytesN<32>,
+    action: &ManagementAction,
+) -> SignerSignature {
     let digest = client.management_payload(action);
     SignerSignature {
         public_key: public.clone(),
@@ -25,7 +33,13 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
     let (three, three_public) = key(&env, 63);
     let account = env.register(
         ReleaserAccount,
-        (&escrow, &vec![&env, one_public.clone(), two_public.clone()], &1u32, &5u32, &10u32),
+        (
+            &escrow,
+            &vec![&env, one_public.clone(), two_public.clone()],
+            &1u32,
+            &5u32,
+            &10u32,
+        ),
     );
     let client = ReleaserAccountClient::new(&env, &account);
     let mut event_count = env.events().all().len();
@@ -35,12 +49,18 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
     assert!(client.try_manage(&add, &vec![&env, bad_signature]).is_err());
     assert_eq!(env.events().all().len(), event_count);
 
-    client.manage(&add, &vec![&env, signed(&client, &env, &one, &one_public, &add)]);
+    client.manage(
+        &add,
+        &vec![&env, signed(&client, &env, &one, &one_public, &add)],
+    );
     assert_eq!(env.events().all().len(), event_count + 1);
     event_count += 1;
 
     let remove = ManagementAction::RemoveSigner(three_public);
-    client.manage(&remove, &vec![&env, signed(&client, &env, &one, &one_public, &remove)]);
+    client.manage(
+        &remove,
+        &vec![&env, signed(&client, &env, &one, &one_public, &remove)],
+    );
     assert_eq!(env.events().all().len(), event_count + 1);
     event_count += 1;
 
@@ -66,6 +86,8 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
 
     let invalid = ManagementAction::RemoveSigner(one_public.clone());
     let invalid_signature = signed(&client, &env, &one, &one_public, &invalid);
-    assert!(client.try_manage(&invalid, &vec![&env, invalid_signature]).is_err());
+    assert!(client
+        .try_manage(&invalid, &vec![&env, invalid_signature])
+        .is_err());
     assert_eq!(env.events().all().len(), event_count);
 }
