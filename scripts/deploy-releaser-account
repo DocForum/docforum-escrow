@@ -41,9 +41,9 @@
 #                            http://localhost:8000/rpc).
 #
 # Read-back verification covers every constructor argument: `escrow()`,
-# `threshold()`, `signer_count()` and `policy()` (max operations per window and
-# window ledgers), plus the fetched on-chain WASM hash. Any mismatch fails the
-# run before a record is written.
+# `threshold()`, `signer_count()`, `policy()`, and each configured key via
+# `has_signer(key)`, plus the fetched on-chain WASM hash. Any mismatch fails
+# the run before a record is written.
 #
 # Requires the pinned Stellar CLI (scripts/stellar-cli-version), node, git and,
 # unless --wasm is given, the pinned Rust toolchain with the wasm32v1-none
@@ -259,6 +259,23 @@ assert_eq() { # label expected actual
 assert_eq "escrow" "$escrow" "$(normalise_addr "$(read_call escrow)")"
 assert_eq "threshold" "$threshold" "$(read_numbers threshold)"
 assert_eq "signer_count" "$signer_total" "$(read_numbers signer_count)"
+
+# Verify each configured key, not merely the aggregate signer count.
+while IFS= read -r signer; do
+  [[ -n "$signer" ]] || continue
+  signer_output=""
+  if ! signer_output="$(stellar contract invoke --id "$account_id" --source deployer "${net_args[@]}" \
+    --send=no -- has_signer --key "$signer" 2>"$work_dir/signer-read-err")"; then
+    signer_error="$(tr '\n' ' ' <"$work_dir/signer-read-err")"
+    die "cannot verify configured signer '$signer': has_signer(key) is unavailable or failed. This account may use older WASM without has_signer; redeploy it with the updated releaser-account WASM. CLI error: $signer_error"
+  fi
+  signer_present="$(printf '%s' "$signer_output" | tail -n 1 | tr -d '"[:space:]')"
+  [[ "$signer_present" == "true" || "$signer_present" == "false" ]] ||
+    die "invalid has_signer(key) response for configured signer '$signer': '$signer_present'."
+  [[ "$signer_present" == "true" ]] ||
+    die "configured signer '$signer' is not registered on the deployed account (has_signer returned false)."
+  log "verify: signer $signer = true"
+done < <(node -e 'for (const key of JSON.parse(process.argv[1])) console.log(key)' "$signers_json")
 
 policy="$(read_numbers policy)"
 read -r got_max_ops got_window_ledgers <<<"$policy"
