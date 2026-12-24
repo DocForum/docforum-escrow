@@ -42,6 +42,7 @@ function fixture({
   signerAResult = "true",
   signerBResult = "true",
   missingHasSigner = false,
+  version = "0.2.0",
   configValue = config(),
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-releaser-account-test-"));
@@ -106,6 +107,7 @@ case "\${1:-}" in
             esac
             ;;
           policy) echo "${policy}" ;;
+          version) echo '"${version}"' ;;
           *) echo "unexpected read: $fn" >&2; exit 1 ;;
         esac
         exit 0
@@ -177,6 +179,7 @@ test("dry run deploys, verifies every constructor argument and prints the record
     assert.match(result.stderr, new RegExp(`verify: signer ${SIGNER_B} = true`));
     assert.match(result.stderr, /verify: policy\.max_operations_per_window = 100/);
     assert.match(result.stderr, /verify: policy\.window_ledgers = 17280/);
+    assert.match(result.stderr, /verify: version = 0\.2\.0/);
     assert.match(result.stderr, /verify: wasm_hash = [0-9a-f]{64}/);
 
     const lines = result.stdout.trim().split("\n");
@@ -189,6 +192,7 @@ test("dry run deploys, verifies every constructor argument and prints the record
     assert.equal(record.configHash, configHash(parseConfig(config())));
     assert.deepEqual(record.policy, { maxOperationsPerWindow: 100, windowLedgers: 17280 });
     assert.equal(record.signerCount, 2);
+    assert.equal(record.contractVersion, "0.2.0");
     // A dry run never touches tracked files.
     assert.throws(() => readFileSync(join(dir, "releaser-account-deployments.json")));
   } finally {
@@ -259,7 +263,6 @@ test("refuses mainnet and invalid configs before any network call", () => {
   }
 });
 
-
 test("fails and names the configured signer missing from the deployed account", () => {
   const dir = fixture({ signerBResult: "false" });
   try {
@@ -280,5 +283,24 @@ test("explains that older deployed accounts need the updated WASM", () => {
     assert.match(result.stderr, new RegExp(`configured signer '${SIGNER_B}'`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fails when version() is missing or not a semantic version", () => {
+  for (const version of ["", "dev"]) {
+    const dir = fixture({ version });
+    try {
+      const result = run(dir, [
+        "--config",
+        "config.json",
+        "--wasm",
+        "account.wasm",
+        "--dry-run",
+      ]);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /version\(\) returned '[^']*', which is not a semantic version/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
