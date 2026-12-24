@@ -10,6 +10,9 @@ use soroban_sdk::{
 };
 
 const MAX_SIGNERS: u32 = 20;
+// Match the escrow contract's instance TTL policy (~7 / ~30 days at 5 s/ledger).
+const INSTANCE_TTL_THRESHOLD: u32 = 120_960;
+const INSTANCE_EXTEND_TO: u32 = 518_400;
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,6 +243,7 @@ impl ReleaserAccount {
         env.storage()
             .persistent()
             .set(&DataKey::ManagementNonce, &(nonce + 1));
+        extend_instance_ttl(&env);
         Ok(())
     }
 }
@@ -265,8 +269,17 @@ impl CustomAccountInterface for ReleaserAccount {
             get(&env, &DataKey::Threshold),
             get(&env, &DataKey::SignerCount),
         )?;
-        consume_operation_slots(&env, op_count)
+        consume_operation_slots(&env, op_count)?;
+        extend_instance_ttl(&env);
+        Ok(())
     }
+}
+
+fn extend_instance_ttl(env: &Env) {
+    let extend_to = INSTANCE_EXTEND_TO.min(env.storage().max_ttl());
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_TTL_THRESHOLD.min(extend_to), extend_to);
 }
 
 fn authorize_context(env: &Env, escrow: &Address, contexts: &Vec<Context>) -> Result<u32, Error> {
