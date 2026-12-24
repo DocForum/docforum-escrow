@@ -453,5 +453,5 @@ cursors and stops when the RPC has no further page. A cursor/start ledger
 outside the provider retention window raises EventCursorExpiredError; request
 a newer starting ledger to resume. Event payloads are available in native
 form as data; decoded named fields are in fields, and lifecycle snapshots
-are in fields["escrow"]. The SDK cannot recover history older than the
+are in data. The SDK cannot recover history older than the
 selected RPC provider retains.
