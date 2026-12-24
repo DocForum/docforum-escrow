@@ -562,7 +562,19 @@ jobs:
             --output-format md \
             --output-path scout-report/report.md \
             --cicd scout-report \
-            --exclude soroban-version,assert-violation,set-contract-storage,dos-unexpected-revert-with-storage
+            --exclude soroban-version,assert-violation,set-contract-storage,dos-unexpected-revert-with-storage \
+            > scout-report/run.log 2>&1
+          rc=$?
+          cat scout-report/run.log
+          if [ "$rc" -ne 0 ]; then
+            python3 - <<'PY'
+          data = open('scout-report/run.log', errors='replace').read()
+          out = data[:1500] + '\n...\n' + data[-5500:]
+          out = out.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print('::error title=Scout failed rc::' + out)
+          PY
+            exit "$rc"
+          fi
           cat scout-report/report.md >> "$GITHUB_STEP_SUMMARY"
           # Blocking. `--cicd` deletes scout-report/FAIL whenever there are no
           # findings, including when the crate failed to compile and nothing
