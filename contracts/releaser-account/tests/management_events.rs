@@ -2,7 +2,7 @@ use docforum_releaser_account::{
     ManagementAction, ReleaserAccount, ReleaserAccountClient, SignerSignature,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use soroban_sdk::{testutils::Address as _, vec, BytesN, Env};
+use soroban_sdk::{testutils::{Address as _, Events}, vec, BytesN, Env};
 
 fn key(env: &Env, seed: u8) -> (SigningKey, BytesN<32>) {
     let signing = SigningKey::from_bytes(&[seed; 32]);
