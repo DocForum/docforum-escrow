@@ -62,8 +62,8 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         &remove,
         &vec![&env, signed(&client, &env, &one, &one_public, &remove)],
     );
-    assert_eq!(env.events().all().events().len(), event_count + 1);
-    event_count += 1;
+    assert_eq!(env.events().all().events().len(), 1);
+
 
     let threshold = ManagementAction::SetThreshold(2);
     let threshold_signatures = vec![
@@ -72,8 +72,8 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         signed(&client, &env, &two, &two_public, &threshold),
     ];
     client.manage(&threshold, &threshold_signatures);
-    assert_eq!(env.events().all().events().len(), event_count + 1);
-    event_count += 1;
+    assert_eq!(env.events().all().events().len(), 1);
+
 
     let policy = ManagementAction::SetPolicy(4, 12);
     let policy_signatures = vec![
@@ -82,13 +82,13 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         signed(&client, &env, &two, &two_public, &policy),
     ];
     client.manage(&policy, &policy_signatures);
-    assert_eq!(env.events().all().events().len(), event_count + 1);
-    event_count += 1;
+    assert_eq!(env.events().all().events().len(), 1);
+
 
     let invalid = ManagementAction::RemoveSigner(one_public.clone());
     let invalid_signature = signed(&client, &env, &one, &one_public, &invalid);
     assert!(client
         .try_manage(&invalid, &vec![&env, invalid_signature])
         .is_err());
-    assert_eq!(env.events().all().events().len(), event_count);
+    assert_eq!(env.events().all().events().len(), 0);
 }
