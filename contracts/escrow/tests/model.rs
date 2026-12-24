@@ -663,3 +663,498 @@ proptest! {
         prop_assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Funded);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Pooled escrow reference model
+// ---------------------------------------------------------------------------
+
+/// A separate generated model for pooled funding. Every generated case runs
+/// one successful and one failed round so both settlement paths are always
+/// covered, including claims attempted against a successful round.
+mod pooled_model {
+    use super::{quiet_env, CREATED_AT};
+    use docforum_escrow::{Error, EscrowContract, EscrowContractClient, EscrowStatus};
+    use proptest::{prelude::*, test_runner::TestCaseError};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger as _},
+        token::{StellarAssetClient, TokenClient},
+        Address, Env, String, Vec,
+    };
+    use std::vec::Vec as StdVec;
+
+    const INITIAL_BALANCE: i128 = 1_000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Funded,
+        Released,
+        Refunded,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Failure {
+        FundingDeadlinePassed,
+        FundingTargetReached,
+        RefundNotOpen,
+        FundingIncomplete,
+        NoContribution,
+        AlreadyRefunded,
+        NotFunded,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Op {
+        Contribute { payer: usize, amount: i128 },
+        ClaimRefund { contributor: usize },
+        Release,
+        AdvanceTo { timestamp: u64 },
+    }
+
+    #[derive(Debug, Clone)]
+    struct Model {
+        phase: Phase,
+        target: i128,
+        deadline: u64,
+        now: u64,
+        amount: i128,
+        records: StdVec<i128>,
+        refunded: StdVec<bool>,
+        paid_in: StdVec<i128>,
+    }
+
+    impl Model {
+        fn new(target: i128, deadline: u64, contributors: usize) -> Self {
+            Self {
+                phase: Phase::Funded,
+                target,
+                deadline,
+                now: CREATED_AT,
+                amount: 0,
+                records: vec![0; contributors],
+                refunded: vec![false; contributors],
+                paid_in: vec![0; contributors],
+            }
+        }
+
+        fn apply(&mut self, op: Op) -> Result<(), Failure> {
+            match op {
+                Op::AdvanceTo { timestamp } => {
+                    self.now = timestamp;
+                    Ok(())
+                }
+                Op::Contribute { payer, amount } => {
+                    if self.phase != Phase::Funded {
+                        return Err(Failure::NotFunded);
+                    }
+                    if self.now >= self.deadline {
+                        return Err(Failure::FundingDeadlinePassed);
+                    }
+                    if amount > self.target - self.amount {
+                        return Err(Failure::FundingTargetReached);
+                    }
+                    self.amount += amount;
+                    self.records[payer] += amount;
+                    self.paid_in[payer] += amount;
+                    Ok(())
+                }
+                Op::ClaimRefund { contributor } => {
+                    if self.phase == Phase::Released {
+                        return Err(Failure::NotFunded);
+                    }
+                    if self.phase == Phase::Refunded {
+                        return if self.refunded[contributor] {
+                            Err(Failure::AlreadyRefunded)
+                        } else {
+                            Err(Failure::NoContribution)
+                        };
+                    }
+                    if self.now < self.deadline {
+                        return Err(Failure::RefundNotOpen);
+                    }
+                    if self.amount >= self.target {
+                        return Err(Failure::FundingTargetReached);
+                    }
+                    if self.records[contributor] == 0 {
+                        return Err(Failure::NoContribution);
+                    }
+                    if self.refunded[contributor] {
+                        return Err(Failure::AlreadyRefunded);
+                    }
+                    self.refunded[contributor] = true;
+                    self.amount -= self.records[contributor];
+                    if self.amount == 0 {
+                        self.phase = Phase::Refunded;
+                    }
+                    Ok(())
+                }
+                Op::Release => {
+                    if self.phase != Phase::Funded {
+                        return Err(Failure::NotFunded);
+                    }
+                    if self.amount < self.target {
+                        return Err(Failure::FundingIncomplete);
+                    }
+                    self.phase = Phase::Released;
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    struct Fixture<'a> {
+        client: EscrowContractClient<'a>,
+        contract_id: Address,
+        token: TokenClient<'a>,
+        payee: Address,
+        releaser: Address,
+        contributors: StdVec<Address>,
+        id: u64,
+    }
+
+    fn setup(env: &Env, target: i128, deadline: u64, count: usize) -> Fixture<'_> {
+        env.mock_all_auths();
+        env.ledger().set_timestamp(CREATED_AT);
+        let token_id = env
+            .register_stellar_asset_contract_v2(Address::generate(env))
+            .address();
+        let token = TokenClient::new(env, &token_id);
+        let asset = StellarAssetClient::new(env, &token_id);
+        let creator = Address::generate(env);
+        let payee = Address::generate(env);
+        let releaser = Address::generate(env);
+        let contributors: StdVec<Address> = (0..count)
+            .map(|_| {
+                let address = Address::generate(env);
+                asset.mint(&address, &INITIAL_BALANCE);
+                address
+            })
+            .collect();
+        let contract_id = env.register(
+            EscrowContract,
+            (Vec::<Address>::new(env), Address::generate(env)),
+        );
+        let client = EscrowContractClient::new(env, &contract_id);
+        let id = client.create_pooled_escrow(
+            &creator,
+            &payee,
+            &token_id,
+            &target,
+            &String::from_str(env, "pooled-model"),
+            &releaser,
+            &deadline,
+        );
+        Fixture {
+            client,
+            contract_id,
+            token,
+            payee,
+            releaser,
+            contributors,
+            id,
+        }
+    }
+
+    fn call(env: &Env, fixture: &Fixture, op: Op) -> Result<(), Failure> {
+        match op {
+            Op::AdvanceTo { timestamp } => {
+                env.ledger().set_timestamp(timestamp);
+                Ok(())
+            }
+            Op::Contribute { payer, amount } => {
+                match fixture.client.try_contribute(
+                    &fixture.id,
+                    &fixture.contributors[payer],
+                    &amount,
+                ) {
+                    Ok(Ok(())) => Ok(()),
+                    Err(Ok(Error::FundingDeadlinePassed)) => Err(Failure::FundingDeadlinePassed),
+                    Err(Ok(Error::FundingTargetReached)) => Err(Failure::FundingTargetReached),
+                    Err(Ok(Error::NotFunded)) => Err(Failure::NotFunded),
+                    other => panic!("contribute: unexpected result {other:?}"),
+                }
+            }
+            Op::ClaimRefund { contributor } => {
+                match fixture
+                    .client
+                    .try_claim_refund(&fixture.id, &fixture.contributors[contributor])
+                {
+                    Ok(Ok(())) => Ok(()),
+                    Err(Ok(Error::FundingTargetReached)) => Err(Failure::FundingTargetReached),
+                    Err(Ok(Error::RefundNotOpen)) => Err(Failure::RefundNotOpen),
+                    Err(Ok(Error::NoContribution)) => Err(Failure::NoContribution),
+                    Err(Ok(Error::AlreadyRefunded)) => Err(Failure::AlreadyRefunded),
+                    Err(Ok(Error::NotFunded)) => Err(Failure::NotFunded),
+                    other => panic!("claim_refund: unexpected result {other:?}"),
+                }
+            }
+            Op::Release => match fixture.client.try_release(&fixture.id, &fixture.releaser) {
+                Ok(Ok(())) => Ok(()),
+                Err(Ok(Error::FundingIncomplete)) => Err(Failure::FundingIncomplete),
+                Err(Ok(Error::NotFunded)) => Err(Failure::NotFunded),
+                other => panic!("release: unexpected result {other:?}"),
+            },
+        }
+    }
+
+    /// Compare the full observable accounting state after every generated
+    /// transition. I4 is checked as stored pooled amount == unclaimed records.
+    fn assert_state(fixture: &Fixture, model: &Model, step: Op) -> Result<(), TestCaseError> {
+        let expected_status = match model.phase {
+            Phase::Funded => EscrowStatus::Funded,
+            Phase::Released => EscrowStatus::Released,
+            Phase::Refunded => EscrowStatus::Refunded,
+        };
+        prop_assert_eq!(
+            fixture.client.get_status(&fixture.id),
+            expected_status,
+            "status after {:?}",
+            step
+        );
+
+        if model.phase == Phase::Refunded {
+            prop_assert!(
+                matches!(
+                    fixture.client.try_get_escrow(&fixture.id),
+                    Err(Ok(Error::NotFound))
+                ),
+                "settled record remains after {:?}",
+                step
+            );
+        } else {
+            prop_assert_eq!(
+                fixture.client.get_escrow(&fixture.id).amount,
+                model.amount,
+                "aggregate after {:?}",
+                step
+            );
+        }
+
+        let unclaimed = model
+            .records
+            .iter()
+            .zip(&model.refunded)
+            .filter_map(|(amount, refunded)| (!refunded).then_some(*amount))
+            .sum::<i128>();
+        prop_assert_eq!(model.amount, unclaimed, "I4 after {:?}", step);
+
+        for (index, address) in fixture.contributors.iter().enumerate() {
+            let record = fixture.client.get_contribution(&fixture.id, address);
+            if model.records[index] == 0 {
+                prop_assert!(
+                    record.is_none(),
+                    "unexpected record for contributor {} after {:?}",
+                    index,
+                    step
+                );
+            } else {
+                let record = record.expect("modelled contributor record");
+                prop_assert_eq!(
+                    record.amount,
+                    model.records[index],
+                    "contributor {} amount after {:?}",
+                    index,
+                    step
+                );
+                prop_assert_eq!(
+                    record.refunded,
+                    model.refunded[index],
+                    "contributor {} refunded after {:?}",
+                    index,
+                    step
+                );
+            }
+            let expected_balance = INITIAL_BALANCE - model.paid_in[index]
+                + if model.refunded[index] {
+                    model.records[index]
+                } else {
+                    0
+                };
+            prop_assert_eq!(
+                fixture.token.balance(address),
+                expected_balance,
+                "contributor {} balance after {:?}",
+                index,
+                step
+            );
+        }
+
+        let expected_balance = if model.phase == Phase::Funded {
+            model.amount
+        } else {
+            0
+        };
+        let actual_balance = fixture.token.balance(&fixture.contract_id);
+        prop_assert_eq!(
+            actual_balance,
+            expected_balance,
+            "token balance after {:?}",
+            step
+        );
+        let expected_liabilities = expected_balance;
+        let (solvency_balance, liabilities) = fixture.client.solvency(&fixture.token.address);
+        prop_assert_eq!(
+            solvency_balance,
+            actual_balance,
+            "solvency balance after {:?}",
+            step
+        );
+        prop_assert_eq!(
+            liabilities,
+            expected_liabilities,
+            "solvency liabilities after {:?}",
+            step
+        );
+        prop_assert!(
+            solvency_balance >= liabilities,
+            "insolvent after {:?}",
+            step
+        );
+        let expected_payee_balance = if model.phase == Phase::Released {
+            model.target
+        } else {
+            0
+        };
+        prop_assert_eq!(
+            fixture.token.balance(&fixture.payee),
+            expected_payee_balance,
+            "payee balance after {:?}",
+            step
+        );
+        Ok(())
+    }
+
+    fn step(env: &Env, fixture: &Fixture, model: &mut Model, op: Op) -> Result<(), TestCaseError> {
+        let expected = model.apply(op);
+        let actual = call(env, fixture, op);
+        prop_assert_eq!(actual, expected, "operation {:?} diverged from model", op);
+        assert_state(fixture, model, op)
+    }
+
+    fn run_round(
+        base_amounts: &[i128],
+        extras: &[i128],
+        deadline: u64,
+        success: bool,
+    ) -> Result<(), TestCaseError> {
+        let contributions = base_amounts.iter().chain(extras.iter()).sum::<i128>();
+        let target = if success {
+            contributions
+        } else {
+            contributions + 1
+        };
+        let env = quiet_env();
+        let fixture = setup(&env, target, deadline, base_amounts.len());
+        let mut model = Model::new(target, deadline, base_amounts.len());
+
+        // Before funding, claims are closed and release cannot settle a
+        // partial pool. Then every generated payer contributes, with optional
+        // repeated contributions, before the deadline.
+        step(
+            &env,
+            &fixture,
+            &mut model,
+            Op::ClaimRefund { contributor: 0 },
+        )?;
+        step(&env, &fixture, &mut model, Op::Release)?;
+        for (payer, amount) in base_amounts.iter().copied().enumerate() {
+            step(&env, &fixture, &mut model, Op::Contribute { payer, amount })?;
+        }
+        for (payer, amount) in extras.iter().copied().enumerate() {
+            if amount > 0 {
+                step(&env, &fixture, &mut model, Op::Contribute { payer, amount })?;
+            }
+        }
+
+        // Overfunding is rejected without changing I4, in either outcome.
+        step(
+            &env,
+            &fixture,
+            &mut model,
+            Op::Contribute {
+                payer: 0,
+                amount: if success { 1 } else { 2 },
+            },
+        )?;
+        step(
+            &env,
+            &fixture,
+            &mut model,
+            Op::AdvanceTo {
+                timestamp: deadline,
+            },
+        )?;
+        // Exact-deadline contributions fail; at that same boundary a failed
+        // round permits claims while a successful one is release-only.
+        step(
+            &env,
+            &fixture,
+            &mut model,
+            Op::Contribute {
+                payer: 0,
+                amount: 1,
+            },
+        )?;
+        step(
+            &env,
+            &fixture,
+            &mut model,
+            Op::ClaimRefund { contributor: 0 },
+        )?;
+
+        if success {
+            step(&env, &fixture, &mut model, Op::Release)?;
+            // Release and refund are mutually exclusive: even a recorded
+            // contributor cannot claim after successful settlement.
+            step(
+                &env,
+                &fixture,
+                &mut model,
+                Op::ClaimRefund { contributor: 0 },
+            )?;
+        } else {
+            step(&env, &fixture, &mut model, Op::Release)?;
+            for contributor in 0..base_amounts.len() {
+                step(&env, &fixture, &mut model, Op::ClaimRefund { contributor })?;
+            }
+            step(
+                &env,
+                &fixture,
+                &mut model,
+                Op::ClaimRefund { contributor: 0 },
+            )?;
+            step(&env, &fixture, &mut model, Op::Release)?;
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: std::env::var("PROPTEST_CASES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(64),
+            max_shrink_iters: 2048,
+            .. ProptestConfig::default()
+        })]
+
+        /// Both outcomes are guaranteed in every generated case; the output
+        /// confirms successful-release and failed-refund coverage in CI.
+        #[test]
+        fn pooled_contract_matches_reference_model(
+            scenario in (2usize..=6).prop_flat_map(|count| (
+                prop::collection::vec(1i128..=50i128, count),
+                prop::collection::vec(0i128..=20i128, count),
+                1u64..=500u64,
+            ))
+        ) {
+            let (base_amounts, extras, deadline_offset) = scenario;
+            let deadline = CREATED_AT + deadline_offset;
+            run_round(&base_amounts, &extras, deadline, true)?;
+            run_round(&base_amounts, &extras, deadline, false)?;
+            eprintln!(
+                "pooled model coverage: successful release + failed refunds ({} contributors, deadline {})",
+                base_amounts.len(), deadline
+            );
+        }
+    }
+}
