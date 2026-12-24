@@ -45,19 +45,17 @@ fn successful_management_actions_each_emit_one_event_and_failures_emit_none() {
         ),
     );
     let client = ReleaserAccountClient::new(&env, &account);
-    let mut event_count = env.events().all().events().len();
 
     let add = ManagementAction::AddSigner(three_public.clone());
     let bad_signature = signed(&client, &env, &three, &three_public, &add);
     assert!(client.try_manage(&add, &vec![&env, bad_signature]).is_err());
-    assert_eq!(env.events().all().events().len(), event_count);
+    assert_eq!(env.events().all().events().len(), 0);
 
     client.manage(
         &add,
         &vec![&env, signed(&client, &env, &one, &one_public, &add)],
     );
-    assert_eq!(env.events().all().events().len(), event_count + 1);
-    event_count += 1;
+    assert_eq!(env.events().all().events().len(), 1);
 
     let remove = ManagementAction::RemoveSigner(three_public);
     client.manage(
