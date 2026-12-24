@@ -226,4 +226,54 @@ pub trait Escrow {
     fn release(env: Env, escrow_id: u64, caller: Address) -> Result<(), Error>;
 
     fn refund(env: Env, escrow_id: u64, caller: Address) -> Result<(), Error>;
+
+    /// Read-only: returns the immutable token allowlist fixed at deployment
+    /// (issue #299). An **empty** list means any token is accepted — the
+    /// legacy behavior.
+    fn get_allowed_tokens(env: Env) -> Result<Vec<Address>, Error>;
+
+    /// Semantic version of this contract interface and behavior.
+    fn version(env: Env) -> Result<String, Error>;
+
+    /// Read-only: is the emergency pause currently blocking new deposits?
+    fn is_paused(env: Env) -> Result<bool, Error>;
+
+    /// Solvency check: returns (free, total) token balances for the given token.
+    fn solvency(env: Env, token: Address) -> Result<(i128, i128), Error>;
+
+    /// Read-only: returns the next escrow ID that will be assigned.
+    fn next_escrow_id(env: Env) -> Result<u64, Error>;
+
+    /// Read-only: returns the escrow data for the given IDs.
+    fn get_escrows(env: Env, ids: Vec<u64>) -> Result<Vec<Option<EscrowData>>, Error>;
+
+    /// Read-only: given a payer and condition_ref, returns the unique escrow ID
+    /// if one was created with uniqueness enforcement, otherwise None.
+    fn get_unique_escrow(env: Env, payer: Address, condition_ref: String) -> Result<Option<u64>, Error>;
+
+    /// Quorum release: releases an escrow that was created with multiple releasers,
+    /// requiring approvals from `approvers`.
+    fn release_with_approvals(
+        env: Env,
+        escrow_id: u64,
+        approvers: Vec<Address>,
+    ) -> Result<(), Error>;
+
+    /// Quorum refund: refunds an escrow that was created with multiple releasers,
+    /// requiring approvals from `approvers`.
+    fn refund_with_approvals(
+        env: Env,
+        escrow_id: u64,
+        approvers: Vec<Address>,
+    ) -> Result<(), Error>;
+
+    /// Top up: add additional funds to an existing escrow.
+    fn top_up(env: Env, escrow_id: u64, payer: Address, amount: i128) -> Result<(), Error>;
+
+    /// Accept: accept the payee role on an escrow created with requires_acceptance.
+    fn accept(env: Env, escrow_id: u64, payee: Address) -> Result<(), Error>;
+
+    /// Cancel: cancel an escrow created with requires_acceptance, returning
+    /// funds to the payer.
+    fn cancel(env: Env, escrow_id: u64, payer: Address) -> Result<(), Error>;
 }
