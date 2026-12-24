@@ -272,7 +272,7 @@ export function App() {
     setLastAction(undefined);
     try {
       if (escrowId === undefined) {
-        setLastAction("Enter a valid, non-negative escrow id first.");
+        setLastAction(() => "Enter a valid, non-negative escrow id first.");
         return;
       }
       const result =
