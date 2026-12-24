@@ -941,9 +941,10 @@ jobs:
         working-directory: examples/web-demo
         run: npx vite build
 
-  # Issue #347: the indexer has its own pinned dependencies and tests. The job
-  # only does work when indexer/** changed (or on the nightly schedule), so an
-  # unrelated PR does not pay for codegen + build + tests.
+  # Issue #347, #615: the indexer has its own pinned dependencies and tests. The
+  # job only does work when indexer/** or contracts/escrow/test_snapshots/**
+  # changed (or on the nightly schedule), so an unrelated PR does not pay for
+  # codegen + build + tests while contract event-snapshot changes still run it.
   indexer:
     name: Indexer (codegen + build + test)
     runs-on: ubuntu-latest
@@ -955,7 +956,8 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const isIndexerFile = (path) => path.startsWith('indexer/');
+            const isIndexerFile = (path) =>
+              path.startsWith('indexer/') || path.startsWith('contracts/escrow/test_snapshots/');
             let files = [];
             if (context.eventName === 'schedule') {
               core.setOutput('changed', 'true');
