@@ -39,6 +39,10 @@ function fixture({
   threshold = 2,
   policy = "[100, 17280]",
   signerCount = 2,
+  signerAResult = "true",
+  signerBResult = "true",
+  missingHasSigner = false,
+  version = "0.2.0",
   configValue = config(),
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "deploy-releaser-account-test-"));
@@ -87,7 +91,23 @@ case "\${1:-}" in
           escrow) echo "\\"${ESCROW}\\"" ;;
           threshold) echo "${threshold}" ;;
           signer_count) echo "${signerCount}" ;;
+          has_signer)
+            if [[ "${missingHasSigner}" == "true" ]]; then
+              echo "unknown function has_signer" >&2
+              exit 1
+            fi
+            key=""
+            while [[ $# -gt 0 ]]; do
+              case "$1" in --key) key="$2"; shift 2 ;; *) shift ;; esac
+            done
+            case "$key" in
+              "${SIGNER_A}") echo "${signerAResult}" ;;
+              "${SIGNER_B}") echo "${signerBResult}" ;;
+              *) echo "false" ;;
+            esac
+            ;;
           policy) echo "${policy}" ;;
+          version) echo '"${version}"' ;;
           *) echo "unexpected read: $fn" >&2; exit 1 ;;
         esac
         exit 0
@@ -155,8 +175,11 @@ test("dry run deploys, verifies every constructor argument and prints the record
     assert.match(result.stderr, /verify: escrow = C/);
     assert.match(result.stderr, /verify: threshold = 2/);
     assert.match(result.stderr, /verify: signer_count = 2/);
+    assert.match(result.stderr, new RegExp(`verify: signer ${SIGNER_A} = true`));
+    assert.match(result.stderr, new RegExp(`verify: signer ${SIGNER_B} = true`));
     assert.match(result.stderr, /verify: policy\.max_operations_per_window = 100/);
     assert.match(result.stderr, /verify: policy\.window_ledgers = 17280/);
+    assert.match(result.stderr, /verify: version = 0\.2\.0/);
     assert.match(result.stderr, /verify: wasm_hash = [0-9a-f]{64}/);
 
     const lines = result.stdout.trim().split("\n");
@@ -169,6 +192,7 @@ test("dry run deploys, verifies every constructor argument and prints the record
     assert.equal(record.configHash, configHash(parseConfig(config())));
     assert.deepEqual(record.policy, { maxOperationsPerWindow: 100, windowLedgers: 17280 });
     assert.equal(record.signerCount, 2);
+    assert.equal(record.contractVersion, "0.2.0");
     // A dry run never touches tracked files.
     assert.throws(() => readFileSync(join(dir, "releaser-account-deployments.json")));
   } finally {
@@ -236,5 +260,47 @@ test("refuses mainnet and invalid configs before any network call", () => {
     assert.doesNotMatch(calls, /contract upload|contract deploy/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fails and names the configured signer missing from the deployed account", () => {
+  const dir = fixture({ signerBResult: "false" });
+  try {
+    const result = run(dir, ["--config", "config.json", "--wasm", "account.wasm", "--dry-run"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp(`configured signer '${SIGNER_B}' is not registered`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("explains that older deployed accounts need the updated WASM", () => {
+  const dir = fixture({ missingHasSigner: true });
+  try {
+    const result = run(dir, ["--config", "config.json", "--wasm", "account.wasm", "--dry-run"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /older WASM without has_signer/);
+    assert.match(result.stderr, new RegExp(`configured signer '${SIGNER_B}'`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fails when version() is missing or not a semantic version", () => {
+  for (const version of ["", "dev"]) {
+    const dir = fixture({ version });
+    try {
+      const result = run(dir, [
+        "--config",
+        "config.json",
+        "--wasm",
+        "account.wasm",
+        "--dry-run",
+      ]);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /version\(\) returned '[^']*', which is not a semantic version/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
