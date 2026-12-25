@@ -206,6 +206,16 @@ impl EscrowContract {
         );
     }
 
+    // Scout's `dynamic-storage` fires on storing a `Vec<MilestoneTranche>`.
+    // Creation caps the schedule at `MAX_MILESTONES` (16) and no path ever
+    // grows it afterwards (docs/supply-chain.md, Scout findings triage).
+    #[allow(unknown_lints, dynamic_storage)]
+    pub(crate) fn write_milestones(env: &Env, escrow_id: u64, tranches: &Vec<MilestoneTranche>) {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Milestones(escrow_id), tranches);
+    }
+
     pub(crate) fn extend_unique_ref_ttl(env: &Env, key: &DataKey, refund_after: Option<u64>) {
         let deadline_target = refund_after.and_then(|deadline| {
             deadline

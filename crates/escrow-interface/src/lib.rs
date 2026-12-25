@@ -200,6 +200,16 @@ pub enum Error {
     DuplicateConditionRef = 60,
     /// The release deadline is not strictly after the funding deadline.
     InvalidReleaseDeadline = 61,
+    /// `release_milestone` or `get_milestones` on an escrow without milestones.
+    NotMilestone = 2100,
+    /// Milestone schedule is empty, exceeds `MAX_MILESTONES`, has a non-positive tranche, overflows, or does not sum to `amount`.
+    InvalidMilestoneSchedule = 2101,
+    /// Milestone tranche index is out of bounds.
+    InvalidMilestoneIndex = 2102,
+    /// The requested milestone tranche was already released.
+    MilestoneAlreadyReleased = 2103,
+    /// Milestone escrows have a fixed schedule total; `top_up` is rejected.
+    MilestoneTopUpUnsupported = 2104,
 }
 
 /// The stable cross-contract surface for the escrow's core lifecycle.

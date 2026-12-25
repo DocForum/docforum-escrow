@@ -451,23 +451,19 @@ impl EscrowContract {
                 .persistent()
                 .remove(&DataKey::Escrow(escrow_id));
         }
-        if let Some(mut tranches) = env
+        if let Some(tranches) = env
             .storage()
             .persistent()
             .get::<_, Vec<MilestoneTranche>>(&DataKey::Milestones(escrow_id))
         {
             if settled == EscrowStatus::Released {
-                for idx in 0..tranches.len() {
-                    if let Some(mut tranche) = tranches.get(idx) {
-                        if !tranche.released {
-                            tranche.released = true;
-                            tranches.set(idx, tranche);
-                        }
-                    }
+                // Bounded at creation to `MAX_MILESTONES` (16) and never grown.
+                let mut updated: Vec<MilestoneTranche> = Vec::new(env);
+                for mut tranche in tranches.iter() {
+                    tranche.released = true;
+                    updated.push_back(tranche);
                 }
-                env.storage()
-                    .persistent()
-                    .set(&DataKey::Milestones(escrow_id), &tranches);
+                Self::write_milestones(env, escrow_id, &updated);
             }
             env.storage().persistent().extend_ttl(
                 &DataKey::Milestones(escrow_id),
