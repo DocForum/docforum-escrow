@@ -515,21 +515,6 @@ jobs:
       # on every cache hit ("Failed to build detector library", e.g. on
       # escrow #395). Only a fresh `cargo install` has produced a passing,
       # analysed run, so the ~5 minutes are spent on purpose.
-      # Scout 0.3.17's build script, and the scout-audit sources it clones at
-      # run time, both run an unpinned `cargo install --force dylint-link` on
-      # nightly-2025-09-18 (rustc 1.92). When a transitive crate requires a
-      # newer rustc (for example cargo-platform 0.3.5 requires 1.97), those
-      # nested installs fail and take the build script with them. Tell Cargo
-      # (user-level, so it also applies to build scripts started outside the
-      # checkout) to prefer versions compatible with the active rustc.
-      - name: Use Rust-compatible versions for Scout's nested Cargo installs
-        run: |
-          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
-          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'EOF'
-          [resolver]
-          incompatible-rust-versions = "fallback"
-          EOF
-
       - name: Install pinned Scout
         run: cargo install cargo-scout-audit --version 0.3.17 --locked
 
