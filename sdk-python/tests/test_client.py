@@ -25,6 +25,7 @@ RUST_TO_SCV = {
     "bool": xdr.SCValType.SCV_BOOL,
     "String": xdr.SCValType.SCV_STRING,
     "Vec<Address>": xdr.SCValType.SCV_VEC,
+    "VestingSchedule": xdr.SCValType.SCV_MAP,
 }
 
 
@@ -129,6 +130,117 @@ def test_create_escrow_sends_the_spec_arguments_and_returns_the_id(keypair: Keyp
     assert kinds == ["load_account", "prepare", "send", "poll"]
     sent = next(tx for kind, tx in server.calls if kind == "send")
     assert len(sent.signatures) == 1
+
+
+def test_create_escrow_unique_ref_routes_to_uniqueness_entry_point(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(43))
+    client(server, keypair).create_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=10,
+        condition_ref="retry-42",
+        unique_ref=True,
+    )
+    function, args = invoked(server)
+    assert function == "create_escrow_with_uniqueness"
+    assert_matches_spec(function, args)
+    assert scval.from_bool(args[-1]) is True
+
+
+def test_create_escrow_release_not_before_routes_to_time_locked_entry_point(
+    keypair: Keypair,
+) -> None:
+    server = FakeServer(return_value=scval.to_uint64(44))
+    deadline = 1_900_000_000
+    client(server, keypair).create_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=10,
+        condition_ref="scheduled-42",
+        release_not_before=deadline,
+    )
+    function, args = invoked(server)
+    assert function == "create_escrow_release_time"
+    assert_matches_spec(function, args)
+    assert scval.from_uint64(args[9]) == deadline
+
+
+def test_create_escrow_keeps_default_entry_point_and_argument_list(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(45))
+    client(server, keypair).create_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=10,
+        condition_ref="legacy-default",
+    )
+    function, args = invoked(server)
+    assert function == "create_escrow"
+    assert_matches_spec(function, args)
+    assert len(args) == len(spec_args("create_escrow"))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"unique_ref": True, "release_not_before": 1_900_000_000},
+        {"unique_ref": "yes"},
+        {"release_not_before": True},
+        {"release_not_before": -1},
+        {"release_not_before": 1_900_000_002, "refund_after": 1_900_000_001},
+    ],
+)
+def test_create_escrow_rejects_unsupported_options_before_request(
+    keypair: Keypair, overrides: dict[str, Any]
+) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(server, keypair).create_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=10,
+            condition_ref="invalid-options",
+            **overrides,
+        )
+    assert server.calls == []
+
+
+def test_get_unique_escrow_decodes_id_and_uses_supplied_pair(keypair: Keypair) -> None:
+    server = FakeServer(read_result=scval.to_uint64(42))
+    reader = client(server)
+    assert reader.get_unique_escrow(keypair.public_key, "retry-42") == 42
+    tx = next(tx for kind, tx in server.calls if kind == "simulate")
+    invoke = tx.transaction.operations[0].host_function.invoke_contract
+    assert invoke.function_name.sc_symbol.decode() == "get_unique_escrow"
+    assert Address.from_xdr_sc_address(invoke.args[0].address).address == keypair.public_key
+    assert scval.to_native(invoke.args[1]) == "retry-42"
+
+
+def test_get_unique_escrow_returns_none_when_not_indexed(keypair: Keypair) -> None:
+    server = FakeServer(read_result=scval.to_void())
+    assert client(server).get_unique_escrow(keypair.public_key, "not-created") is None
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (22, escrow.InvalidReleaseNotBeforeError),
+        (60, escrow.DuplicateConditionRefError),
+    ],
+)
+def test_new_creation_contract_errors_are_typed(
+    keypair: Keypair, code: int, expected: type[Exception]
+) -> None:
+    server = FakeServer(prepare_error=f"HostError: Error(Contract, #{code})")
+    options = {"unique_ref": True} if code == 60 else {"release_not_before": 1_900_000_000}
+    with pytest.raises(expected) as info:
+        client(server, keypair).create_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=10,
+            condition_ref="typed-contract-error",
+            **options,
+        )
+    assert info.value.code == code
 
 
 def test_create_escrow_optional_arguments_are_void(keypair: Keypair) -> None:
@@ -798,3 +910,162 @@ def test_timeout_refund_on_a_quorum_escrow_needs_no_approvers(keypair: Keypair) 
     assert name == "refund"
     assert_matches_spec("refund", args)
     assert [kind for kind, _ in server.calls] == ["load_account", "prepare", "send", "poll"]
+
+
+# ── streamed vesting escrows (issue #564) ──
+
+
+def test_create_streamed_escrow_sends_spec_arguments(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(88))
+    payee = Keypair.random().public_key
+    schedule = escrow.VestingSchedule(start=1_700_000_000, end=1_700_003_600, cliff=1_700_000_600)
+    result = client(server, keypair).create_streamed_escrow(
+        payee=payee,
+        token=TOKEN_ID,
+        amount=2**70,
+        condition_ref="stream-88",
+        schedule=schedule,
+        refund_after=1_700_010_000,
+    )
+    assert result == escrow.CreateEscrowResult(escrow_id=88, tx_hash="ab" * 32, ledger=123)
+
+    name, args = invoked(server)
+    assert name == "create_streamed_escrow"
+    assert_matches_spec("create_streamed_escrow", args)
+    assert scval.from_address(args[0]).address == keypair.public_key  # payer
+    assert scval.from_address(args[1]).address == payee
+    assert scval.from_address(args[2]).address == TOKEN_ID
+    assert scval.from_int128(args[3]) == 2**70
+    assert scval.from_string(args[4]) == b"stream-88"
+    assert scval.from_address(args[5]).address == keypair.public_key  # releaser default
+    assert scval.from_uint64(args[6]) == 1_700_010_000
+    assert scval.to_native(args[7]) == {
+        "cliff": 1_700_000_600,
+        "end": 1_700_003_600,
+        "start": 1_700_000_000,
+    }
+
+
+def test_create_streamed_escrow_optional_arguments_are_void(keypair: Keypair) -> None:
+    server = FakeServer(return_value=scval.to_uint64(89))
+    releaser = Keypair.random().public_key
+    client(server, keypair).create_streamed_escrow(
+        payee=Keypair.random().public_key,
+        token=TOKEN_ID,
+        amount=100,
+        condition_ref="stream-89",
+        releaser=releaser,
+        schedule=escrow.VestingSchedule(start=100, end=200),
+    )
+    _, args = invoked(server)
+    assert_matches_spec("create_streamed_escrow", args)
+    assert scval.from_address(args[5]).address == releaser
+    assert args[6].type == xdr.SCValType.SCV_VOID
+    assert scval.to_native(args[7]) == {"cliff": None, "end": 200, "start": 100}
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        escrow.VestingSchedule(start=500, end=500),
+        escrow.VestingSchedule(start=600, end=500),
+        escrow.VestingSchedule(start=500, end=600, cliff=499),
+        escrow.VestingSchedule(start=500, end=600, cliff=601),
+    ],
+)
+def test_create_streamed_escrow_rejects_invalid_schedule_before_request(
+    keypair: Keypair, schedule: escrow.VestingSchedule
+) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidVestingScheduleError) as info:
+        client(server, keypair).create_streamed_escrow(
+            payee=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=100,
+            condition_ref="bad-stream",
+            schedule=schedule,
+        )
+    assert info.value.code == 49
+    assert server.calls == []
+
+
+def test_create_streamed_escrow_rejects_mismatched_payer_before_request(keypair: Keypair) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError, match="payer"):
+        client(server, keypair).create_streamed_escrow(
+            payee=Keypair.random().public_key,
+            payer=Keypair.random().public_key,
+            token=TOKEN_ID,
+            amount=100,
+            condition_ref="stream",
+            schedule=escrow.VestingSchedule(start=100, end=200),
+        )
+    assert server.calls == []
+
+
+def test_get_vesting_without_a_signer() -> None:
+    record = scval.to_map(
+        {
+            scval.to_symbol("claimable_amount"): scval.to_int128(400),
+            scval.to_symbol("schedule"): scval.to_map(
+                {
+                    scval.to_symbol("cliff"): scval.to_void(),
+                    scval.to_symbol("end"): scval.to_uint64(2_000),
+                    scval.to_symbol("start"): scval.to_uint64(1_000),
+                }
+            ),
+            scval.to_symbol("total_amount"): scval.to_int128(1_000),
+            scval.to_symbol("vested_amount"): scval.to_int128(600),
+            scval.to_symbol("withdrawn_amount"): scval.to_int128(200),
+        }
+    )
+    server = FakeServer(read_result=record)
+    got = client(server).get_vesting(12)
+    assert got == escrow.VestingInfo(
+        schedule=escrow.VestingSchedule(start=1_000, end=2_000, cliff=None),
+        total_amount=1_000,
+        vested_amount=600,
+        withdrawn_amount=200,
+        claimable_amount=400,
+    )
+    name, args = invoked(server, "simulate")
+    assert name == "get_vesting"
+    assert_matches_spec("get_vesting", args)
+    assert scval.from_uint64(args[0]) == 12
+
+
+def test_get_vesting_non_streamed_maps_to_not_streamed_error() -> None:
+    server = FakeServer(read_error="HostError: Error(Contract, #48)")
+    with pytest.raises(escrow.NotStreamedError) as info:
+        client(server).get_vesting(12)
+    assert info.value.code == 48
+
+
+def test_withdraw_returns_contract_paid_amount(keypair: Keypair) -> None:
+    paid = 2**70 + 17
+    server = FakeServer(return_value=scval.to_int128(paid))
+    result = client(server, keypair).withdraw(12)
+    assert result == escrow.WithdrawResult(amount=paid, tx_hash="ab" * 32, ledger=123)
+
+    name, args = invoked(server)
+    assert name == "withdraw"
+    assert_matches_spec("withdraw", args)
+    assert scval.from_uint64(args[0]) == 12
+    assert scval.from_address(args[1]).address == keypair.public_key
+
+
+def test_withdraw_payee_must_be_signer_and_requires_signer(keypair: Keypair) -> None:
+    with pytest.raises(escrow.SignerRequiredError):
+        client(FakeServer()).withdraw(12)
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError, match="payee"):
+        client(server, keypair).withdraw(12, payee=Keypair.random().public_key)
+    assert server.calls == []
+
+
+def test_withdraw_nothing_to_withdraw_maps_to_typed_error(keypair: Keypair) -> None:
+    server = FakeServer(prepare_error="HostError: Error(Contract, #50)")
+    with pytest.raises(escrow.NothingToWithdrawError) as info:
+        client(server, keypair).withdraw(12)
+    assert info.value.code == 50
+    assert "send" not in [kind for kind, _ in server.calls]

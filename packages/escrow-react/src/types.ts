@@ -13,11 +13,10 @@ import type {
   EscrowSigner,
   EscrowStatus,
   PooledEscrow,
+  PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
-  VestingInfo,
-  VestingSchedule,
-  WithdrawParams,
+  SettlementCheck,
 } from "@docforum/escrow-sdk";
 
 export type { Escrow, EscrowSigner, EscrowStatus };
@@ -29,11 +28,10 @@ export type {
   EscrowEventType,
   EscrowPreconditionCode,
   PooledEscrow,
+  PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
-  VestingInfo,
-  VestingSchedule,
-  WithdrawParams,
+  SettlementCheck,
 };
 
 /**
@@ -46,6 +44,7 @@ export type {
 export type EscrowClientLike = Pick<
   EscrowClient,
   | "getEscrow"
+  | "getEscrows"
   | "getStatus"
   | "createEscrow"
   | "createQuorumEscrow"
@@ -58,10 +57,15 @@ export type EscrowClientLike = Pick<
   | "topUp"
   | "contribute"
   | "claimRefund"
+  | "transferPayee"
+  | "extendRefundAfter"
+  | "prepareLifecycleCall"
+  | "signLifecycleCall"
+  | "submitLifecycleCall"
   | "getPooled"
   | "getContribution"
-  | "getVesting"
-  | "withdraw"
+  | "canRelease"
+  | "canRefund"
 > & {
   subscribe?: EscrowClient["subscribe"];
 };
@@ -90,8 +94,8 @@ export interface CreateResult {
  */
 export interface EscrowPreconditionErrorInfo {
   readonly name: "EscrowPreconditionError";
-  /** Which rule refused the call, e.g. `AlreadyAccepted`, `NotFunded` or `NothingToWithdraw`. */
-  readonly code: EscrowPreconditionCode | "NothingToWithdraw";
+  /** Which rule refused the call, e.g. `AlreadyAccepted`, `InvalidNewPayee` or `InvalidRefundExtension`. */
+  readonly code: EscrowPreconditionCode;
   /** The contract function the call would have invoked. */
   readonly method: string;
   readonly message: string;

@@ -6,8 +6,9 @@
 // clock or allocating an attribute object beyond the caller's own object),
 // and an integrator who already runs OTel passes their tracer in.
 //
-// `otelTracer()` is the one place that resolves the peer dependency, and it
-// does so lazily so that bundlers can drop it when it is unused.
+// `otelTracer()` and `otelMeter()` are the places that resolve the peer
+// dependency, and they do so lazily so that bundlers can drop them when
+// they are unused.
 //
 // Privacy (threat model T9): spans identify the contract, the function, the
 // numeric escrow id and a transaction hash. Account addresses are **not**
@@ -54,6 +55,42 @@ export interface EscrowTracer {
   startSpan(name: string, options?: { attributes?: Record<string, string | number | boolean> }): EscrowSpan;
 }
 
+/**
+ * Attributes on the phase metrics. Deliberately low cardinality: the phase,
+ * the contract method and the error class (`"none"` when the phase passed).
+ * Never addresses, escrow ids, transaction hashes or `condition_ref`
+ * (threat model T9).
+ */
+export interface EscrowMetricAttributes {
+  /** Which phase finished. */
+  "escrow.phase": EscrowSpanName;
+  /** The contract entry point, e.g. `"release"`. */
+  "contract.function": string;
+  /** Error class name when the phase failed, otherwise `"none"`. */
+  "error.type": string;
+  [key: string]: string | number | boolean | undefined;
+}
+
+/** The subset of an OTel `Histogram` this package uses. */
+export interface EscrowHistogram {
+  /** Record one value, in the unit the histogram was created with. */
+  record(value: number, attributes?: EscrowMetricAttributes): void;
+}
+
+/** The subset of an OTel `Counter` this package uses. */
+export interface EscrowCounter {
+  /** Add to the counter. */
+  add(value: number, attributes?: EscrowMetricAttributes): void;
+}
+
+/** The subset of an OTel `Meter` this package uses. */
+export interface EscrowMeter {
+  /** Create (or return the existing) histogram with this name. */
+  createHistogram(name: string, options?: { unit?: string; description?: string }): EscrowHistogram;
+  /** Create (or return the existing) counter with this name. */
+  createCounter(name: string, options?: { unit?: string; description?: string }): EscrowCounter;
+}
+
 /** A completed instrumentation event, for integrators who don't use OTel. */
 export interface EscrowInstrumentationEvent {
   /** Which phase finished. */
@@ -71,13 +108,20 @@ export interface EscrowInstrumentationEvent {
   error?: unknown;
 }
 
-/** Optional instrumentation for an {@link EscrowClient}: an OTel tracer and/or a per-phase event hook. */
+/** Optional instrumentation for an {@link EscrowClient}: an OTel tracer, an OTel meter and/or a per-phase event hook. */
 export interface InstrumentationOptions {
   /**
    * An OTel-compatible tracer. Passing one enables spans; leaving it out
-   * keeps the instrumentation a no-op unless `onEvent` is set.
+   * keeps the instrumentation a no-op unless `meter` or `onEvent` is set.
    */
   tracer?: EscrowTracer;
+  /**
+   * An OTel-compatible meter. Passing one records an
+   * `escrow.phase.duration` histogram (milliseconds) for every phase and an
+   * `escrow.phase.errors` counter for every failed phase, both tagged with
+   * the phase, the contract method and the error class only.
+   */
+  meter?: EscrowMeter;
   /**
    * Hook for integrators who want timing without pulling in OTel. Called once
    * per completed (or failed) phase.
@@ -100,7 +144,66 @@ export function spanName(name: EscrowSpanName): string {
 
 /** True when the options actually do something; used to skip all work. */
 export function isInstrumentationEnabled(options: InstrumentationOptions | undefined): options is InstrumentationOptions {
-  return Boolean(options && (options.tracer || options.onEvent));
+  return Boolean(options && (options.tracer || options.meter || options.onEvent));
+}
+
+/** Histogram recording each phase's duration in milliseconds. */
+export const PHASE_DURATION_METRIC = "escrow.phase.duration";
+/** Counter recording each failed phase. */
+export const PHASE_ERRORS_METRIC = "escrow.phase.errors";
+
+interface PhaseInstruments {
+  duration: EscrowHistogram;
+  errors: EscrowCounter;
+}
+
+// One pair of instruments per meter, created on first use. OTel meters
+// already dedupe by name, but caching keeps a fake or hand-rolled meter
+// from seeing a fresh instrument on every phase.
+const instrumentsByMeter = new WeakMap<EscrowMeter, PhaseInstruments>();
+
+function errorClass(error: unknown): string {
+  if (error === undefined) return "none";
+  const name = error instanceof Error ? error.constructor?.name || error.name : "";
+  // Class names only. Anything that does not look like one (a minified or
+  // hand-set name carrying an address, say) collapses to a fixed bucket so
+  // the attribute stays low cardinality.
+  return /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) ? name : "Error";
+}
+
+function recordPhaseMetric(
+  options: InstrumentationOptions,
+  name: EscrowSpanName,
+  attributes: EscrowSpanAttributes,
+  durationMs: number,
+  error: unknown,
+): void {
+  if (!options.meter) return;
+  try {
+    let instruments = instrumentsByMeter.get(options.meter);
+    if (!instruments) {
+      instruments = {
+        duration: options.meter.createHistogram(PHASE_DURATION_METRIC, {
+          unit: "ms",
+          description: "Duration of one escrow transaction phase",
+        }),
+        errors: options.meter.createCounter(PHASE_ERRORS_METRIC, {
+          unit: "{error}",
+          description: "Failed escrow transaction phases",
+        }),
+      };
+      instrumentsByMeter.set(options.meter, instruments);
+    }
+    const metricAttributes: EscrowMetricAttributes = {
+      "escrow.phase": name,
+      "contract.function": attributes["contract.function"],
+      "error.type": errorClass(error),
+    };
+    instruments.duration.record(durationMs, metricAttributes);
+    if (error !== undefined) instruments.errors.add(1, metricAttributes);
+  } catch {
+    // An observability hook must never break a payment.
+  }
 }
 
 function toOtelAttributes(attributes: EscrowSpanAttributes): Record<string, string | number | boolean> {
@@ -138,12 +241,14 @@ export async function tracePhase<T>(
     throw error;
   } finally {
     span?.end();
+    const durationMs = Date.now() - startedAt;
+    recordPhaseMetric(options, name, attributes, durationMs, failure);
     if (options.onEvent) {
       try {
         options.onEvent({
           name,
           spanName: spanName(name),
-          durationMs: Date.now() - startedAt,
+          durationMs,
           attributes: { ...attributes },
           ...(failure !== undefined ? { error: failure } : {}),
         });
@@ -207,12 +312,14 @@ export function beginPhase(
         span?.setStatus({ code: 1 });
       }
       span?.end();
+      const durationMs = Date.now() - startedAt;
+      recordPhaseMetric(options, name, attributes, durationMs, error);
       if (options.onEvent) {
         try {
           options.onEvent({
             name,
             spanName: spanName(name),
-            durationMs: Date.now() - startedAt,
+            durationMs,
             attributes: { ...attributes },
             ...(error !== undefined ? { error } : {}),
           });
@@ -242,6 +349,27 @@ export async function otelTracer(options: { tracerName?: string; version?: strin
       trace?: { getTracer(name: string, version?: string): EscrowTracer };
     };
     return api.trace?.getTracer(options.tracerName ?? "@docforum/escrow-sdk", options.version);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the OpenTelemetry API at call time. Returns `undefined` when the
+ * optional peer dependency isn't installed, so callers can pass the result
+ * straight into `InstrumentationOptions.meter` without a guard.
+ *
+ * ```ts
+ * const instrumentation = { tracer: await otelTracer(), meter: await otelMeter() };
+ * ```
+ */
+export async function otelMeter(options: { meterName?: string; version?: string } = {}): Promise<EscrowMeter | undefined> {
+  try {
+    const specifier = "@opentelemetry/api";
+    const api = (await import(/* @vite-ignore */ specifier)) as {
+      metrics?: { getMeter(name: string, version?: string): EscrowMeter };
+    };
+    return api.metrics?.getMeter(options.meterName ?? "@docforum/escrow-sdk", options.version);
   } catch {
     return undefined;
   }

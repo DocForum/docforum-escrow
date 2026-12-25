@@ -1,6 +1,6 @@
 /**
  * React Testing Library tests for the escrow hooks (issues #126, #336, #337,
- * #338 and #339). A fake client means no RPC, no browser and no wallet.
+ * #338, #339 and #560). A fake client means no RPC, no browser and no wallet.
  */
 import { StrictMode, type ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -9,16 +9,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_POLL_INTERVAL_MS,
   EscrowProvider,
+  MAX_ESCROWS_BATCH_SIZE,
   escrowKeys,
+  isNotFoundError,
   isTerminalStatus,
   pooledEscrowPhase,
   useContribution,
   useEscrow,
   useEscrowActions,
   useEscrowEvents,
+  useEscrows,
   useEscrowTimeline,
   usePooledEscrow,
-  useVesting,
+  useSettlementCheck,
   type ContributionRecord,
   type Escrow,
   type EscrowClientLike,
@@ -56,20 +59,24 @@ function contribution(amount = 400_000n, refunded = false): ContributionRecord {
   return { amount, refunded };
 }
 
-function vesting(overrides: Partial<VestingInfo> = {}): VestingInfo {
+function preparedExtend(pendingSigners = ["GPAYER", "GRELEASER"]) {
   return {
-    schedule: { start: 1_000n, end: 2_000n },
-    totalAmount: 1_000_000n,
-    vestedAmount: 250_000n,
-    withdrawnAmount: 0n,
-    claimableAmount: 250_000n,
-    ...overrides,
+    method: "extend_refund_after" as const,
+    transaction: JSON.stringify({ method: "extend_refund_after" }),
+    source: "GPAYER",
+    pendingSigners,
+    expiresAtLedger: 1_000,
   };
 }
 
 function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> = {}) {
   return {
     getEscrow: vi.fn(async () => escrow()),
+    getEscrows: vi.fn(async (ids: readonly bigint[]) => {
+      const map = new Map<bigint, Escrow | undefined>();
+      for (const id of ids) map.set(id, escrow());
+      return map;
+    }),
     getStatus: vi.fn(async () => "Funded" as EscrowStatus),
     createEscrow: vi.fn(async () => ({ escrowId: 2n, txHash: "create-hash" })),
     createQuorumEscrow: vi.fn(async () => ({ escrowId: 3n, txHash: "quorum-hash" })),
@@ -82,10 +89,15 @@ function fakeClient(overrides: Partial<Record<keyof EscrowClientLike, unknown>> 
     topUp: vi.fn(async () => ({ txHash: "top-up-hash" })),
     contribute: vi.fn(async () => ({ txHash: "contribute-hash" })),
     claimRefund: vi.fn(async () => ({ txHash: "claim-hash" })),
+    transferPayee: vi.fn(async () => ({ txHash: "transfer-hash" })),
+    extendRefundAfter: vi.fn(async () => ({ txHash: "extend-hash" })),
+    prepareLifecycleCall: vi.fn(async () => preparedExtend()),
+    signLifecycleCall: vi.fn(async () => preparedExtend(["GRELEASER"])),
+    submitLifecycleCall: vi.fn(async () => ({ txHash: "submit-hash" })),
     getPooled: vi.fn(async () => pooledConfig()),
     getContribution: vi.fn(async () => contribution()),
-    getVesting: vi.fn(async () => vesting()),
-    withdraw: vi.fn(async () => ({ amount: 250_000n, txHash: "withdraw-hash" })),
+    canRelease: vi.fn(async () => ({ ok: true, reasons: [] })),
+    canRefund: vi.fn(async () => ({ ok: true, reasons: [] })),
     subscribe: vi.fn(() => () => {}),
     ...overrides,
   } as unknown as EscrowClientLike & Record<string, ReturnType<typeof vi.fn>>;
@@ -387,6 +399,150 @@ describe("useEscrowActions", () => {
     expect(actions.result.current.error).toBeNull();
   });
 
+  it("transfers the payee as the current payee and invalidates the escrow detail query", async () => {
+    const signer = { address: "GPAYEE", signTransaction: vi.fn() } as never;
+    const client = fakeClient();
+    const wrapper = wrapperFor(client);
+    const state = renderHook(() => useEscrow(36n), { wrapper });
+    await waitFor(() => expect(state.result.current.isSuccess).toBe(true));
+
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper });
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.transferPayee>>;
+    await act(async () => { outcome = await actions.result.current.transferPayee(36n, "GNEWPAYEE"); });
+
+    expect(outcome).toEqual({ status: "success", data: { txHash: "transfer-hash" } });
+    expect(client.transferPayee).toHaveBeenCalledWith({
+      escrowId: 36n,
+      currentPayee: signer,
+      newPayee: "GNEWPAYEE",
+    });
+    await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
+  });
+
+  it("maps InvalidNewPayee to a precondition result", async () => {
+    const signer = { address: "GPAYEE", signTransaction: vi.fn() } as never;
+    const failure = Object.assign(new Error("transfer_payee: newPayee must not be the payer or the contract id."), {
+      name: "EscrowPreconditionError",
+      code: "InvalidNewPayee",
+      method: "transfer_payee",
+    });
+    const client = fakeClient({ transferPayee: vi.fn(async () => { throw failure; }) });
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper: wrapperFor(client) });
+
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.transferPayee>>;
+    await act(async () => { outcome = await actions.result.current.transferPayee(37n, "GPAYER"); });
+
+    expect(outcome).toEqual({
+      status: "precondition",
+      error: {
+        name: "EscrowPreconditionError",
+        code: "InvalidNewPayee",
+        method: "transfer_payee",
+        message: "transfer_payee: newPayee must not be the payer or the contract id.",
+      },
+    });
+    expect(actions.result.current.error).toBeNull();
+  });
+
+  it("extends the refund deadline with one signer holding both roles and invalidates the detail query", async () => {
+    const signer = { address: "GPAYER", signTransaction: vi.fn() } as never;
+    const client = fakeClient();
+    const wrapper = wrapperFor(client);
+    const state = renderHook(() => useEscrow(38n), { wrapper });
+    await waitFor(() => expect(state.result.current.isSuccess).toBe(true));
+
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper });
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.extendRefundAfter>>;
+    await act(async () => { outcome = await actions.result.current.extendRefundAfter(38n, 9_000n); });
+
+    expect(outcome).toEqual({ status: "success", data: { txHash: "extend-hash" } });
+    expect(client.extendRefundAfter).toHaveBeenCalledWith({
+      escrowId: 38n,
+      newDeadline: 9_000n,
+      payer: signer,
+      releaser: signer,
+    });
+    await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
+  });
+
+  it("maps InvalidRefundExtension to a precondition result", async () => {
+    const signer = { address: "GPAYER", signTransaction: vi.fn() } as never;
+    const failure = Object.assign(new Error("extend_refund_after: refundAfter has already passed."), {
+      name: "EscrowPreconditionError",
+      code: "InvalidRefundExtension",
+      method: "extend_refund_after",
+    });
+    const client = fakeClient({ extendRefundAfter: vi.fn(async () => { throw failure; }) });
+    const actions = renderHook(() => useEscrowActions(signer), { wrapper: wrapperFor(client) });
+
+    let outcome!: Awaited<ReturnType<typeof actions.result.current.extendRefundAfter>>;
+    await act(async () => { outcome = await actions.result.current.extendRefundAfter(39n, 9_000n); });
+
+    expect(outcome).toEqual({
+      status: "precondition",
+      error: {
+        name: "EscrowPreconditionError",
+        code: "InvalidRefundExtension",
+        method: "extend_refund_after",
+        message: "extend_refund_after: refundAfter has already passed.",
+      },
+    });
+    expect(actions.result.current.error).toBeNull();
+  });
+
+  it("prepares, hands off for the second signature, and submits an extendRefundAfter call", async () => {
+    const payerSigner = { address: "GPAYER", signTransaction: vi.fn() } as never;
+    const releaserSigner = { address: "GRELEASER", signTransaction: vi.fn() } as never;
+    const client = fakeClient();
+    const wrapper = wrapperFor(client);
+    const state = renderHook(() => useEscrow(40n), { wrapper });
+    await waitFor(() => expect(state.result.current.isSuccess).toBe(true));
+
+    const payerActions = renderHook(() => useEscrowActions(payerSigner), { wrapper });
+    let prepared!: Awaited<ReturnType<typeof payerActions.result.current.prepareExtendRefundAfter>>;
+    await act(async () => {
+      prepared = await payerActions.result.current.prepareExtendRefundAfter(40n, 9_000n, {
+        releaser: "GRELEASER",
+      });
+    });
+    expect(prepared.status).toBe("success");
+    expect(client.prepareLifecycleCall).toHaveBeenCalledWith({
+      call: {
+        method: "extend_refund_after",
+        escrowId: 40n,
+        payer: "GPAYER",
+        releaser: "GRELEASER",
+        newDeadline: 9_000n,
+      },
+    });
+    expect(client.getEscrow).toHaveBeenCalledTimes(1);
+
+    const releaserActions = renderHook(() => useEscrowActions(releaserSigner), { wrapper });
+    let signed!: Awaited<ReturnType<typeof releaserActions.result.current.signExtendRefundAfter>>;
+    await act(async () => {
+      signed = await releaserActions.result.current.signExtendRefundAfter(
+        (prepared as { status: "success"; data: ReturnType<typeof preparedExtend> }).data,
+      );
+    });
+    expect(signed.status).toBe("success");
+    expect(client.signLifecycleCall).toHaveBeenCalledWith(expect.objectContaining({ method: "extend_refund_after" }), releaserSigner);
+
+    let submitted!: Awaited<ReturnType<typeof payerActions.result.current.submitExtendRefundAfter>>;
+    await act(async () => {
+      submitted = await payerActions.result.current.submitExtendRefundAfter(
+        (signed as { status: "success"; data: ReturnType<typeof preparedExtend> }).data,
+        40n,
+      );
+    });
+    expect(submitted).toEqual({ status: "success", data: { txHash: "submit-hash" } });
+    expect(client.submitLifecycleCall).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "extend_refund_after", pendingSigners: ["GRELEASER"] }),
+      payerSigner,
+      "extend_refund_after",
+    );
+    await waitFor(() => expect(client.getEscrow).toHaveBeenCalledTimes(2));
+  });
+
   it("still resolves a wallet rejection for accept", async () => {
     const signer = { address: "GPAYEE", signTransaction: vi.fn() } as never;
     const client = fakeClient({
@@ -628,6 +784,60 @@ describe("useEscrowEvents (issue #339)", () => {
   });
 });
 
+describe("useSettlementCheck (issue #561)", () => {
+  it("refetches when acceptance lands and exposes the new reason", async () => {
+    const unaccepted = { ...escrow("Funded"), requiresAcceptance: true };
+    const accepted = { ...unaccepted, acceptedAt: 1_700_000_000n };
+    const client = fakeClient({
+      getEscrow: vi.fn().mockResolvedValueOnce(unaccepted).mockResolvedValue(accepted),
+      canRelease: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, reasons: ["AcceptanceRequired"], reason: "AcceptanceRequired" })
+        .mockResolvedValue({ ok: true, reasons: [] }),
+    });
+    const queryClient = makeQueryClient();
+    const { result } = renderHook(
+      () => useSettlementCheck(60n, { action: "release", caller: "GRELEASER" }),
+      { wrapper: wrapperFor(client, queryClient) },
+    );
+
+    await waitFor(() => expect(result.current.data?.reason).toBe("AcceptanceRequired"));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: escrowKeys.detail("default", 60n), exact: true });
+    });
+    await waitFor(() => expect(result.current.data?.ok).toBe(true));
+    expect(client.canRelease).toHaveBeenLastCalledWith({ escrowId: 60n, caller: "GRELEASER" });
+    expect(client.canRelease).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops polling once the escrow is terminal", async () => {
+    const client = fakeClient({
+      getEscrow: vi.fn(async () => escrow("Released")),
+      canRefund: vi.fn(async () => ({ ok: false, reasons: ["NotFunded"], reason: "NotFunded" })),
+    });
+    const { result } = renderHook(
+      () => useSettlementCheck(61n, { action: "refund", caller: "GRELEASER", pollIntervalMs: 20 }),
+      { wrapper: wrapperFor(client) },
+    );
+
+    await waitFor(() => expect(result.current.data?.reason).toBe("NotFunded"));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(client.getEscrow).toHaveBeenCalledTimes(1);
+    expect(client.canRefund).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs no query without a caller", () => {
+    const client = fakeClient();
+    const { result } = renderHook(() => useSettlementCheck(62n, { action: "release" }), {
+      wrapper: wrapperFor(client),
+    });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(client.getEscrow).not.toHaveBeenCalled();
+    expect(client.canRelease).not.toHaveBeenCalled();
+  });
+});
+
 describe("useEscrowTimeline", () => {
   it("counts down in ledger time and stops at the deadline", () => {
     vi.useFakeTimers();
@@ -697,141 +907,488 @@ describe("cache keys", () => {
       "9",
       "contribution",
     ]);
-    expect(escrowKeys.vesting("contract", 9n)).toEqual([
+    expect(escrowKeys.batches("contract")).toEqual(["docforum-escrow", "escrow", "contract", "batch"]);
+    expect(escrowKeys.batch("contract", [10n, 2n, 9n, 2n])).toEqual([
       "docforum-escrow",
       "escrow",
       "contract",
-      "9",
-      "vesting",
+      "batch",
+      "2,9,10",
+    ]);
+    expect(escrowKeys.batch("contract", [9n, 10n, 2n])).toEqual(
+      escrowKeys.batch("contract", [2n, 9n, 10n]),
+    );
+    expect(escrowKeys.batch("contract", [])).toEqual([
+      "docforum-escrow",
+      "escrow",
+      "contract",
+      "batch",
+      "",
     ]);
   });
 });
 
-describe("useVesting and withdraw", () => {
-  it("polls while Funded and claimable is below remaining total, then stops once fully vested", async () => {
-    const snapshots: VestingInfo[] = [
-      vesting({ vestedAmount: 250_000n, withdrawnAmount: 0n, claimableAmount: 250_000n }),
-      vesting({ vestedAmount: 600_000n, withdrawnAmount: 0n, claimableAmount: 600_000n }),
-      vesting({ vestedAmount: 1_000_000n, withdrawnAmount: 0n, claimableAmount: 1_000_000n }),
-    ];
-    const observed: bigint[] = [];
-    let reads = 0;
+describe("useEscrows (issue #560)", () => {
+  it("loads a batch of escrows in input order via getEscrows", async () => {
+    const e1 = escrow("Funded", undefined, 100n);
+    const e2 = escrow("Released", undefined, 200n);
+    const e3 = escrow("Funded", undefined, 300n);
+    const records = new Map<bigint, Escrow | undefined>([
+      [1n, e1],
+      [2n, e2],
+      [3n, e3],
+    ]);
     const client = fakeClient({
-      getEscrow: vi.fn(async () => escrow("Funded")),
-      getVesting: vi.fn(async () => {
-        const next = snapshots[Math.min(reads++, snapshots.length - 1)];
-        observed.push(next.claimableAmount);
-        return next;
+      getEscrows: vi.fn(async (ids: readonly bigint[]) => {
+        const out = new Map<bigint, Escrow | undefined>();
+        for (const id of ids) out.set(id, records.get(id));
+        return out;
       }),
     });
 
-    const { result } = renderHook(() => useVesting(7n, { pollIntervalMs: 25 }), {
-      wrapper: wrapperFor(client),
+    const { result } = renderHook(() => useEscrows([3n, 1n, 2n]), {
+      wrapper: wrapperFor(client, makeQueryClient(), 0),
     });
 
-    await waitFor(() => expect(result.current.data?.claimableAmount).toBe(1_000_000n));
-    expect(observed).toEqual([250_000n, 600_000n, 1_000_000n]);
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    const callsAfterFullyVested = client.getVesting.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 90));
-    expect(client.getVesting.mock.calls.length).toBe(callsAfterFullyVested);
+    expect(client.getEscrows).toHaveBeenCalledTimes(1);
+    expect(client.getEscrows).toHaveBeenCalledWith([3n, 1n, 2n]);
+    expect(Array.from(result.current.data!.keys())).toEqual([3n, 1n, 2n]);
+    expect(result.current.data?.get(3n)?.amount).toBe(300n);
+    expect(result.current.data?.get(1n)?.amount).toBe(100n);
+    expect(result.current.data?.get(2n)?.status).toBe("Released");
+    expect(Array.from(result.current.statuses!.entries())).toEqual([
+      [3n, "Funded"],
+      [1n, "Funded"],
+      [2n, "Released"],
+    ]);
+    expect(client.getStatus).not.toHaveBeenCalled();
   });
 
-  it("stops polling when the stream settles", async () => {
+  it("uses an order-independent cache key while preserving each caller's input order", async () => {
+    const e1 = escrow("Funded", undefined, 111n);
+    const e2 = escrow("Funded", undefined, 222n);
     const client = fakeClient({
-      getEscrow: vi.fn(async () => escrow("Refunded")),
-      getVesting: vi.fn(async () =>
-        vesting({ vestedAmount: 250_000n, withdrawnAmount: 0n, claimableAmount: 250_000n }),
-      ),
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[1n, e1], [2n, e2]])),
     });
-
-    const { result } = renderHook(() => useVesting(8n, { pollIntervalMs: 25 }), {
-      wrapper: wrapperFor(client),
-    });
-
-    await waitFor(() => expect(result.current.data?.claimableAmount).toBe(250_000n));
-    const callsAfterSettle = client.getVesting.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 90));
-    expect(client.getVesting.mock.calls.length).toBe(callsAfterSettle);
-  });
-
-  it("withdraw invalidates both the vesting and escrow queries on success", async () => {
     const queryClient = makeQueryClient();
-    let withdrawn = 0n;
-    const client = fakeClient({
-      getEscrow: vi.fn(async () => escrow("Funded")),
-      getVesting: vi.fn(async () =>
-        vesting({
-          vestedAmount: 500_000n,
-          withdrawnAmount: withdrawn,
-          claimableAmount: 500_000n - withdrawn,
-        }),
-      ),
-      withdraw: vi.fn(async () => {
-        withdrawn = 500_000n;
-        return { amount: 500_000n, txHash: "withdraw-tx" };
-      }),
-    });
     const wrapper = wrapperFor(client, queryClient, 0);
-    const signer = { publicKey: () => payee } as unknown as Parameters<typeof useEscrowActions>[0];
 
-    const escrowHook = renderHook(() => useEscrow(11n, { pollIntervalMs: 0 }), { wrapper });
-    const vestingHook = renderHook(() => useVesting(11n, { pollIntervalMs: 0 }), { wrapper });
-    const actionsHook = renderHook(() => useEscrowActions(signer), { wrapper });
+    const first = renderHook(() => useEscrows([2n, 1n, 2n], { staleTimeMs: 60_000 }), { wrapper });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(Array.from(first.result.current.data!.keys())).toEqual([2n, 1n]);
 
-    await waitFor(() => expect(escrowHook.result.current.data?.status).toBe("Funded"));
-    await waitFor(() => expect(vestingHook.result.current.data?.claimableAmount).toBe(500_000n));
+    // Different input order for the same id set hits the same cache key.
+    const second = renderHook(() => useEscrows([1n, 2n], { staleTimeMs: 60_000 }), { wrapper });
+    await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
+    expect(Array.from(second.result.current.data!.keys())).toEqual([1n, 2n]);
+    expect(client.getEscrows).toHaveBeenCalledTimes(1);
 
-    const escrowCallsBefore = client.getEscrow.mock.calls.length;
-    const vestingCallsBefore = client.getVesting.mock.calls.length;
-
-    let outcome: Awaited<ReturnType<typeof actionsHook.result.current.withdraw>> | undefined;
-    await act(async () => {
-      outcome = await actionsHook.result.current.withdraw(11n);
-    });
-
-    expect(outcome).toEqual({
-      status: "success",
-      data: { amount: 500_000n, txHash: "withdraw-tx" },
-    });
-    expect(client.withdraw).toHaveBeenCalledWith({ escrowId: 11n, payee: signer });
-
-    await waitFor(() => expect(vestingHook.result.current.data?.claimableAmount).toBe(0n));
-    expect(vestingHook.result.current.data?.withdrawnAmount).toBe(500_000n);
-    expect(client.getEscrow.mock.calls.length).toBeGreaterThan(escrowCallsBefore);
-    expect(client.getVesting.mock.calls.length).toBeGreaterThan(vestingCallsBefore);
+    // Reordering ids in place updates result order without refetching.
+    const { result: reordered, rerender } = renderHook(
+      ({ ids }) => useEscrows(ids, { staleTimeMs: 60_000 }),
+      { wrapper, initialProps: { ids: [1n, 2n] as readonly bigint[] } },
+    );
+    await waitFor(() => expect(reordered.current.isSuccess).toBe(true));
+    expect(Array.from(reordered.current.data!.keys())).toEqual([1n, 2n]);
+    rerender({ ids: [2n, 1n] });
+    expect(Array.from(reordered.current.data!.keys())).toEqual([2n, 1n]);
+    expect(client.getEscrows).toHaveBeenCalledTimes(1);
   });
 
-  it("reports NothingToWithdraw as a precondition result", async () => {
-    const nothingToWithdraw = Object.assign(new Error("Escrow contract rejected the call: NothingToWithdraw"), {
-      name: "ContractError",
-      code: 50,
-      contractError: "NothingToWithdraw",
-    });
+  it("seeds escrowKeys.detail entries so a subsequent useEscrow does not refetch", async () => {
+    const e1 = escrow("Funded", undefined, 500n);
+    const e2 = escrow("Funded", undefined, 750n);
     const client = fakeClient({
-      withdraw: vi.fn(async () => {
-        throw nothingToWithdraw;
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[1n, e1], [2n, e2]])),
+    });
+    const queryClient = makeQueryClient();
+    const wrapper = wrapperFor(client, queryClient, 5_000);
+
+    const batch = renderHook(() => useEscrows([1n, 2n]), { wrapper });
+    await waitFor(() => expect(batch.result.current.isSuccess).toBe(true));
+
+    expect(queryClient.getQueryData(escrowKeys.detail("default", 1n))).toEqual(e1);
+    expect(queryClient.getQueryData(escrowKeys.detail("default", 2n))).toEqual(e2);
+
+    // Mount useEscrow elsewhere on the page (no explicit staleTimeMs).
+    const detail = renderHook(() => useEscrow(1n), { wrapper });
+    expect(detail.result.current.data).toEqual(e1);
+    expect(detail.result.current.isSuccess).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(client.getEscrow).not.toHaveBeenCalled();
+
+    // Even after the batch unmounts, a freshly mounted detail hook within the
+    // poll window still reuses the seeded cache entry without refetching.
+    batch.unmount();
+    const detailAfterUnmount = renderHook(() => useEscrow(2n), { wrapper });
+    expect(detailAfterUnmount.result.current.data).toEqual(e2);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(client.getEscrow).not.toHaveBeenCalled();
+  });
+
+  it("makes one RPC call per interval when useEscrows and useEscrow are mounted together", async () => {
+    let tick = 0;
+    const client = fakeClient({
+      getEscrows: vi.fn(async (ids: readonly bigint[]) => {
+        tick += 1;
+        const map = new Map<bigint, Escrow | undefined>();
+        for (const id of ids) {
+          map.set(id, escrow("Funded", undefined, BigInt(tick) * 100n + id));
+        }
+        return map;
       }),
     });
-    const signer = { publicKey: () => payee } as unknown as Parameters<typeof useEscrowActions>[0];
+    const queryClient = makeQueryClient();
+    const wrapper = wrapperFor(client, queryClient, 30);
 
-    const { result } = renderHook(() => useEscrowActions(signer), {
-      wrapper: wrapperFor(client),
+    // Mount useEscrow BEFORE useEscrows in the same component to exercise the
+    // harder render/subscribe ordering as well.
+    const { result } = renderHook(
+      () => ({
+        detail: useEscrow(1n),
+        batch: useEscrows([1n, 2n]),
+      }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(client.getEscrows.mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(client.getEscrow).not.toHaveBeenCalled();
+    expect(result.current.detail.data?.amount).toBe(result.current.batch.data?.get(1n)?.amount);
+    expect(result.current.detail.data?.amount).toBeGreaterThanOrEqual(301n);
+  });
+
+  it("resumes useEscrow polling if the covering useEscrows hook unmounts", async () => {
+    const client = fakeClient({
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[1n, escrow("Funded")]])),
+      getEscrow: vi.fn(async () => escrow("Funded")),
+    });
+    const queryClient = makeQueryClient();
+    const wrapper = wrapperFor(client, queryClient, 25);
+
+    const batch = renderHook(() => useEscrows([1n]), { wrapper });
+    const detail = renderHook(() => useEscrow(1n), { wrapper });
+
+    await waitFor(() => expect(client.getEscrows.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(client.getEscrow).not.toHaveBeenCalled();
+
+    batch.unmount();
+
+    await waitFor(() => expect(client.getEscrow.mock.calls.length).toBeGreaterThanOrEqual(1));
+    expect(detail.result.current.data?.status).toBe("Funded");
+  });
+
+  it("stops polling once every returned escrow becomes terminal", async () => {
+    const client = fakeClient({
+      getEscrows: vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Map<bigint, Escrow | undefined>([
+            [1n, escrow("Funded")],
+            [2n, escrow("Released")],
+          ]),
+        )
+        .mockResolvedValueOnce(
+          new Map<bigint, Escrow | undefined>([
+            [1n, escrow("Cancelled")],
+            [2n, escrow("Released")],
+          ]),
+        )
+        .mockResolvedValue(
+          new Map<bigint, Escrow | undefined>([
+            [1n, escrow("Cancelled")],
+            [2n, escrow("Released")],
+          ]),
+        ),
     });
 
-    let outcome: Awaited<ReturnType<typeof result.current.withdraw>> | undefined;
-    await act(async () => {
-      outcome = await result.current.withdraw(12n);
+    const { result } = renderHook(() => useEscrows([1n, 2n]), {
+      wrapper: wrapperFor(client, makeQueryClient(), 20),
     });
 
-    expect(outcome).toEqual({
-      status: "precondition",
-      error: {
-        name: "EscrowPreconditionError",
-        code: "NothingToWithdraw",
-        method: "withdraw",
-        message: "Escrow contract rejected the call: NothingToWithdraw",
-      },
+    await waitFor(() => expect(result.current.data?.get(1n)?.status).toBe("Cancelled"));
+    expect(client.getEscrows).toHaveBeenCalledTimes(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(client.getEscrows).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not poll when all returned escrows are already terminal", async () => {
+    const client = fakeClient({
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([
+        [1n, escrow("Released")],
+        [2n, escrow("Refunded")],
+      ])),
     });
+
+    const { result } = renderHook(() => useEscrows([1n, 2n]), {
+      wrapper: wrapperFor(client, makeQueryClient(), 20),
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(client.getEscrows).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves undefined reclaimed ids via getStatus, updates detail cache, and stops polling", async () => {
+    const funded1 = escrow("Funded", undefined, 100n);
+    const client = fakeClient({
+      getEscrows: vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Map<bigint, Escrow | undefined>([
+            [1n, funded1],
+            [2n, undefined], // already reclaimed after settlement
+          ]),
+        )
+        .mockResolvedValueOnce(
+          new Map<bigint, Escrow | undefined>([
+            [1n, undefined], // settled & reclaimed between polls
+            [2n, undefined],
+          ]),
+        ),
+      getStatus: vi.fn(async (id: bigint): Promise<EscrowStatus> =>
+        id === 1n ? "Released" : "Refunded",
+      ),
+    });
+    const queryClient = makeQueryClient();
+    const wrapper = wrapperFor(client, queryClient, 25);
+
+    const { result } = renderHook(
+      () => ({
+        batch: useEscrows([1n, 2n]),
+        detail: useEscrow(1n),
+      }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.batch.statuses?.get(1n)).toBe("Released"));
+    expect(result.current.batch.data?.get(1n)).toBeUndefined();
+    expect(result.current.batch.data?.get(2n)).toBeUndefined();
+    expect(result.current.batch.statuses?.get(2n)).toBe("Refunded");
+    // Co-mounted useEscrow(1n) transitioned from Funded -> Released without calling getEscrow.
+    expect(result.current.detail.data?.status).toBe("Released");
+    expect(client.getEscrow).not.toHaveBeenCalled();
+
+    // Terminal status for 2n was resolved once on poll 1 and cached; poll 2 only queried 1n.
+    expect(client.getStatus).toHaveBeenCalledTimes(2);
+    expect(client.getStatus).toHaveBeenCalledWith(2n);
+    expect(client.getStatus).toHaveBeenCalledWith(1n);
+
+    // Polling stopped once both reclaimed ids were terminal.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(client.getEscrows).toHaveBeenCalledTimes(2);
+    expect(client.getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps polling when getStatus reports Funded for an undefined entry, and stops on NotFound", async () => {
+    const notFound = Object.assign(new Error("NotFound"), { name: "NotFoundError", code: 1 });
+    expect(isNotFoundError(notFound)).toBe(true);
+    expect(isNotFoundError(new Error("RPC offline"))).toBe(false);
+
+    // Case 1: getStatus returns Funded on poll 1, then Released on poll 2.
+    const laggingClient = fakeClient({
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[1n, undefined]])),
+      getStatus: vi
+        .fn()
+        .mockResolvedValueOnce("Funded" as EscrowStatus)
+        .mockResolvedValueOnce("Released" as EscrowStatus),
+    });
+
+    const lagging = renderHook(() => useEscrows([1n]), {
+      wrapper: wrapperFor(laggingClient, makeQueryClient(), 20),
+    });
+    await waitFor(() => expect(lagging.result.current.statuses?.get(1n)).toBe("Released"));
+    expect(laggingClient.getEscrows).toHaveBeenCalledTimes(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(laggingClient.getEscrows).toHaveBeenCalledTimes(2);
+
+    // Case 2: unknown id throws NotFoundError -> undefined status, no error, stops polling.
+    const unknownClient = fakeClient({
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[999n, undefined]])),
+      getStatus: vi.fn(async () => {
+        throw notFound;
+      }),
+    });
+
+    const unknown = renderHook(() => useEscrows([999n]), {
+      wrapper: wrapperFor(unknownClient, makeQueryClient(), 20),
+    });
+    await waitFor(() => expect(unknown.result.current.isSuccess).toBe(true));
+    expect(unknown.result.current.data?.get(999n)).toBeUndefined();
+    expect(unknown.result.current.statuses?.get(999n)).toBeUndefined();
+    expect(unknown.result.current.error).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(unknownClient.getEscrows).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles an empty id list without calling getEscrows or polling", async () => {
+    const client = fakeClient();
+    const { result } = renderHook(() => useEscrows([]), {
+      wrapper: wrapperFor(client, makeQueryClient(), 20),
+    });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(result.current.isSuccess).toBe(true);
+    expect(result.current.data).toBeInstanceOf(Map);
+    expect(result.current.data?.size).toBe(0);
+    expect(result.current.statuses?.size).toBe(0);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(client.getEscrows).not.toHaveBeenCalled();
+    expect(client.getStatus).not.toHaveBeenCalled();
+  });
+
+  it("can be held with enabled: false", async () => {
+    const client = fakeClient();
+    const { result } = renderHook(() => useEscrows([1n, 2n], { enabled: false }), {
+      wrapper: wrapperFor(client, makeQueryClient(), 20),
+    });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(result.current.data).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(client.getEscrows).not.toHaveBeenCalled();
+  });
+
+  it("chunks id lists longer than MAX_ESCROWS_BATCH_SIZE and preserves order", async () => {
+    const total = MAX_ESCROWS_BATCH_SIZE + 50;
+    const ids = Array.from({ length: total }, (_, index) => BigInt(total - index));
+    const chunkSizes: number[] = [];
+    const client = fakeClient({
+      getEscrows: vi.fn(async (chunk: readonly bigint[]) => {
+        chunkSizes.push(chunk.length);
+        const map = new Map<bigint, Escrow | undefined>();
+        for (const id of chunk) map.set(id, escrow("Released", undefined, id));
+        return map;
+      }),
+    });
+    const queryClient = makeQueryClient();
+
+    const { result } = renderHook(() => useEscrows(ids), {
+      wrapper: wrapperFor(client, queryClient, 0),
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(chunkSizes).toEqual([MAX_ESCROWS_BATCH_SIZE, 50]);
+    expect(result.current.data?.size).toBe(total);
+    expect(Array.from(result.current.data!.keys())).toEqual(ids);
+    // Detail cache seeded across both chunks.
+    expect(queryClient.getQueryData<Escrow>(escrowKeys.detail("default", ids[0]))?.amount).toBe(ids[0]);
+    expect(queryClient.getQueryData<Escrow>(escrowKeys.detail("default", ids[total - 1]))?.amount).toBe(
+      ids[total - 1],
+    );
+  });
+
+  it("isolates batch coordination across different clientKeys", async () => {
+    const clientA = fakeClient({
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[1n, escrow("Funded", undefined, 10n)]])),
+    });
+    const clientB = fakeClient({
+      getEscrow: vi.fn(async () => escrow("Funded", undefined, 20n)),
+    });
+    const queryClient = makeQueryClient();
+
+    const batchA = renderHook(() => useEscrows([1n]), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <EscrowProvider client={clientA} clientKey="contract-a" pollIntervalMs={0}>
+            {children}
+          </EscrowProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(batchA.result.current.isSuccess).toBe(true));
+
+    const detailB = renderHook(() => useEscrow(1n), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <EscrowProvider client={clientB} clientKey="contract-b" pollIntervalMs={0}>
+            {children}
+          </EscrowProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(detailB.result.current.isSuccess).toBe(true));
+
+    expect(clientB.getEscrow).toHaveBeenCalledWith(1n);
+    expect(detailB.result.current.data?.amount).toBe(20n);
+  });
+
+  it("keeps one RPC call per interval under StrictMode when useEscrows and useEscrow coexist", async () => {
+    const client = fakeClient({
+      getEscrows: vi.fn(async (ids: readonly bigint[]) => {
+        const map = new Map<bigint, Escrow | undefined>();
+        for (const id of ids) map.set(id, escrow("Funded", undefined, 400n + id));
+        return map;
+      }),
+    });
+    const queryClient = makeQueryClient();
+    const StrictWrapper = ({ children }: { children: ReactNode }) => (
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <EscrowProvider client={client} pollIntervalMs={30}>
+            {children}
+          </EscrowProvider>
+        </QueryClientProvider>
+      </StrictMode>
+    );
+
+    const { result } = renderHook(
+      () => ({
+        batch: useEscrows([1n, 2n]),
+        detail: useEscrow(1n),
+      }),
+      { wrapper: StrictWrapper },
+    );
+
+    await waitFor(() => expect(client.getEscrows.mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(client.getEscrow).not.toHaveBeenCalled();
+    expect(result.current.detail.data?.amount).toBe(401n);
+  });
+
+  it("surfaces transient RPC errors and keeps polling until recovery", async () => {
+    const client = fakeClient({
+      getEscrows: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("RPC temporarily unreachable"))
+        .mockResolvedValueOnce(new Map<bigint, Escrow | undefined>([[1n, escrow("Released", undefined, 900n)]])),
+    });
+
+    const { result } = renderHook(() => useEscrows([1n]), {
+      // Interval longer than waitFor's 50ms poll so the transient error state
+      // is observed before the retry refetch resets status to pending.
+      wrapper: wrapperFor(client, makeQueryClient(), 80),
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error?.message).toBe("RPC temporarily unreachable");
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.get(1n)?.amount).toBe(900n);
+    expect(client.getEscrows).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets useEscrow keep polling when a co-mounted useEscrows disables polling", async () => {
+    const client = fakeClient({
+      getEscrows: vi.fn(async () => new Map<bigint, Escrow | undefined>([[1n, escrow("Funded")]])),
+      getEscrow: vi.fn(async () => escrow("Funded")),
+    });
+    const queryClient = makeQueryClient();
+    const wrapper = wrapperFor(client, queryClient, 5_000);
+
+    const { result } = renderHook(
+      () => ({
+        batch: useEscrows([1n], { pollIntervalMs: 0 }),
+        detail: useEscrow(1n, { pollIntervalMs: 25 }),
+      }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.batch.isSuccess).toBe(true));
+    await waitFor(() => expect(client.getEscrow.mock.calls.length).toBeGreaterThanOrEqual(1));
+    expect(client.getEscrows).toHaveBeenCalledTimes(1);
   });
 });

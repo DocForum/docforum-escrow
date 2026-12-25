@@ -27,9 +27,7 @@ impl EscrowContract {
         if caller != previous_releaser {
             return Err(Error::Unauthorized);
         }
-        if data.status != EscrowStatus::Funded {
-            return Err(Error::NotFunded);
-        }
+        Self::check_active(&data)?;
         if new_releaser == previous_releaser
             || new_releaser == env.current_contract_address()
             || new_releaser == data.payee
@@ -77,7 +75,7 @@ impl EscrowContract {
         Self::extend_instance_ttl(&env);
         let mut data = Self::load(&env, escrow_id)?;
         Self::check_approvals(&env, &data, &approvers)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         if !Self::contains(&data.releasers, &old_releaser) {
             return Err(Error::InvalidReleaser);
         }

@@ -55,6 +55,28 @@ export async function withStageTimeout<T>(promise: Promise<T>, ms: number, stage
   return result;
 }
 
+/** The parts of a sent contract transaction that {@link assertTransactionSucceeded} reads. */
+interface SentLike {
+  sendTransactionResponse?: { hash?: string };
+  getTransactionResponse?: { status?: string };
+}
+
+/**
+ * Returns `sent`, or throws `TransactionFailedError` if the network applied
+ * the transaction and it failed. The Stellar SDK resolves normally in that
+ * case: reading `result` then crashes on the missing return value, and a
+ * simulated result would look like a success.
+ */
+export function assertTransactionSucceeded<S extends SentLike>(sent: S): S {
+  if (sent.getTransactionResponse?.status !== Api.GetTransactionStatus.FAILED) return sent;
+  const hash = sent.sendTransactionResponse?.hash ?? "";
+  throw new TransactionFailedError(
+    hash,
+    `Transaction ${hash} failed on-chain and its changes were rolled back. ` +
+      "If another transaction changed the same state first, for example two escrows created in the same ledger, trying again can succeed.",
+  );
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** What {@link sendAndConfirm} reports for a confirmed transaction. */

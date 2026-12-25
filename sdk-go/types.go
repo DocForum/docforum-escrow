@@ -36,6 +36,14 @@ func (s EscrowStatus) IsValid() bool {
 	return s <= EscrowStatusCancelled
 }
 
+// PayeeShare is one direct recipient and its share of a split release, in
+// basis points (out of 10,000). Mirrors the contract's PayeeShare struct
+// (ADR 0014).
+type PayeeShare struct {
+	Payee       string
+	BasisPoints uint32
+}
+
 // Escrow is everything the contract stores about one escrow, as returned by
 // GetEscrow. Amount is a *big.Int because the contract stores an i128; never
 // convert it to int64.
@@ -68,12 +76,26 @@ type Escrow struct {
 	// record; older deployments simply leave them zero/nil.
 	RequiresAcceptance bool
 	AcceptedAt         *uint64
+	// Payees lists the direct release recipients and their basis-point shares
+	// (ADR 0014). Only decoded by GetEscrow; event snapshots do not carry this
+	// field (#291). Older deployments that predate split payouts leave it nil.
+	Payees []PayeeShare
+	// Attester is the optional 32-byte ed25519 public key authorised to sign
+	// attestation-based releases (#42). nil means no attester is configured
+	// (or an older deployment that lacks the field). Only decoded by GetEscrow;
+	// event snapshots do not carry this field (#291).
+	Attester []byte
 }
 
 // CreateEscrowParams are the arguments for CreateEscrow. Payer is optional: when
 // empty, the configured signer's address is used. The signer must be the payer,
 // or the contract's payer authorization cannot be satisfied by this call.
 type CreateEscrowParams struct {
+	// UniqueRef opts into on-chain idempotency for (Payer, ConditionRef).
+	// When true, duplicate creates return ErrDuplicateConditionRef and callers
+	// can recover the original id with Client.GetUniqueEscrow. The default false
+	// keeps the existing create_escrow entry point and behavior unchanged.
+	UniqueRef    bool
 	Payer        string
 	Payee        string
 	Token        string
@@ -91,8 +113,8 @@ type CreateEscrowParams struct {
 }
 
 // CreateEscrowResult is returned by CreateEscrow, CreateEscrowWithReleasers,
-// CreateEscrowWithReleaseTime, CreateEscrowWithAcceptance and
-// CreatePooledEscrow.
+// CreateEscrowWithReleaseTime, CreateEscrowWithAcceptance,
+// CreatePooledEscrow and CreatePooledQuorumEscrow.
 type CreateEscrowResult struct {
 	EscrowID uint64
 	TxHash   string
@@ -157,9 +179,11 @@ type CreateEscrowWithAcceptanceParams struct {
 
 // CreatePooledEscrowParams are the arguments for a pooled escrow: one
 // agreement funded by many contributors (create_pooled_escrow, issue #113 and
-// docs/adr/0011). FundingTarget is in raw token units and must be positive;
-// FundingDeadline is unix seconds and must be in the future. The creator funds
-// nothing at creation.
+// docs/adr/0011; or create_pooled_release_deadline when ReleaseDeadline is set,
+// issue #288). FundingTarget is in raw token units and must be positive;
+// FundingDeadline is unix seconds and must be in the future. If ReleaseDeadline
+// is set, it must be strictly after FundingDeadline. The creator funds nothing
+// at creation.
 type CreatePooledEscrowParams struct {
 	// Creator is optional; it defaults to the configured signer's address.
 	Creator         string
@@ -168,6 +192,29 @@ type CreatePooledEscrowParams struct {
 	FundingTarget   *big.Int
 	ConditionRef    string
 	Releaser        string
+	FundingDeadline uint64
+	// ReleaseDeadline is an optional unix-seconds deadline strictly after
+	// FundingDeadline. When set, CreatePooledEscrow routes to
+	// create_pooled_release_deadline so contributors can claim_refund if a
+	// fully funded pool is not released in time; when nil, it calls
+	// create_pooled_escrow for backward compatibility with older deployments.
+	ReleaseDeadline *uint64
+}
+
+// CreatePooledQuorumEscrowParams are the arguments for a pooled escrow settled
+// by an M-of-N releaser set (create_pooled_quorum_escrow, issue #290). It takes
+// the same funding rules as CreatePooledEscrow, with 1..10 distinct releasers
+// and 1 <= Threshold <= len(Releasers); a fully funded round requires Threshold
+// approvals through ReleaseWithApprovals.
+type CreatePooledQuorumEscrowParams struct {
+	// Creator is optional; it defaults to the configured signer's address.
+	Creator         string
+	Payee           string
+	Token           string
+	FundingTarget   *big.Int
+	ConditionRef    string
+	Releasers       []string
+	Threshold       uint32
 	FundingDeadline uint64
 }
 
@@ -279,4 +326,70 @@ func (r SettleOpResult) OK() bool {
 type SettleManyResult struct {
 	Results  []SettleOpResult
 	TxHashes []string
+}
+
+// VestingSchedule is a linear vesting schedule, as stored by the contract's
+// create_streamed_escrow (ADR 0012). Start and End are ledger timestamps in
+// unix seconds: nothing vests before Start, the full amount is vested at End,
+// and it vests linearly in between. Cliff, when set, is a timestamp inside
+// [Start, End] before which nothing is claimable; at the cliff the amount
+// accrued since Start becomes claimable at once.
+type VestingSchedule struct {
+	Start uint64
+	End   uint64
+	Cliff *uint64
+}
+
+// Validate applies the same rule as the contract's InvalidVestingSchedule
+// check: Start must be before End, and any Cliff must lie within [Start, End].
+// The error is errors.Is-able to both ErrInvalidVestingSchedule and
+// ErrInvalidArgument, so callers can handle a client-side rejection the same
+// way as the contract's.
+func (s VestingSchedule) Validate() error {
+	if s.Start >= s.End {
+		return fmt.Errorf("%w: %w: Start (%d) must be before End (%d)", ErrInvalidArgument, ErrInvalidVestingSchedule, s.Start, s.End)
+	}
+	if s.Cliff != nil && (*s.Cliff < s.Start || *s.Cliff > s.End) {
+		return fmt.Errorf("%w: %w: Cliff (%d) must be within [Start (%d), End (%d)]", ErrInvalidArgument, ErrInvalidVestingSchedule, *s.Cliff, s.Start, s.End)
+	}
+	return nil
+}
+
+// CreateStreamedEscrowParams are the arguments for CreateStreamedEscrow. Payer
+// is optional: when empty, the configured signer's address is used, and it
+// must match the signer. Amount is the fixed total that vests along Schedule.
+type CreateStreamedEscrowParams struct {
+	Payer        string
+	Payee        string
+	Token        string
+	Amount       *big.Int
+	ConditionRef string
+	// Releaser is the address authorized to settle (release or refund) what
+	// has not been withdrawn.
+	Releaser string
+	// RefundAfter is an optional unix-seconds deadline after which anyone may
+	// refund. nil means no timeout.
+	RefundAfter *uint64
+	Schedule    VestingSchedule
+}
+
+// VestingInfo is a stream's vesting state, as returned by GetVesting. The
+// amounts are *big.Int because the contract stores i128 values; never convert
+// them to int64. VestedAmount is computed at the ledger time of the read.
+// ClaimableAmount is VestedAmount minus WithdrawnAmount while the stream is
+// Funded, and zero once it has settled.
+type VestingInfo struct {
+	Schedule        VestingSchedule
+	TotalAmount     *big.Int
+	VestedAmount    *big.Int
+	WithdrawnAmount *big.Int
+	ClaimableAmount *big.Int
+}
+
+// WithdrawResult is returned by Withdraw: the amount the contract paid to the
+// payee and the transaction that did it.
+type WithdrawResult struct {
+	Amount *big.Int
+	TxHash string
+	Ledger uint32
 }

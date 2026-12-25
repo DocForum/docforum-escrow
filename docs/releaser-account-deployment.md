@@ -79,16 +79,39 @@ mismatch with the config:
 | Constructor argument | Read back with | Compared with |
 |---|---|---|
 | `escrow` | `escrow()` | config `escrow` |
-| `signers` | `signer_count()` | `signers.length` |
+| `signers` | `signer_count()` and `has_signer(key)` for every configured key | Count and exact public-key membership |
 | `threshold` | `threshold()` | config `threshold` |
 | `max_operations_per_window` | `policy()` | config `max_operations_per_window` |
 | `window_ledgers` | `policy()` | config `window_ledgers` |
 
+For each configured public key, the script calls the read-only
+`has_signer(key)` query and fails with that key if the contract returns
+`false`. This catches a wrong signer even when the aggregate count matches.
+The query reads the existing persistent signer entry; it does not write state
+or require authorization. Accounts deployed before this query was added do not
+expose it: the script reports that the deployed WASM is older and must be
+updated rather than silently falling back to count-only verification.
+
+The script also reads `version()` and fails unless it returns a semantic
+version, then records it as `contractVersion`. That is the only way to tell
+which interface a deployed account exposes: accounts built before that entry
+point existed report nothing, and their WASM hash alone says little.
+
 It also fetches the deployed WASM and compares its SHA-256 with the uploaded
-hash. No record is written unless every check passes. `signer_count()` is the
-only signer-side read the contract exposes; each individual key is verified by
-the deployment's constructor validation (duplicates and bad keys are rejected
-on-chain) and by the recorded config hash.
+hash. No record is written unless every check passes.
+
+## Instance TTL and archival
+
+Successful release/refund (including batch settlement and other authorized
+escrow operations) and signed `manage` calls renew the account's instance and
+contract-code TTL when the remaining TTL is below the threshold of 120,960
+ledgers (~7 days at five seconds per ledger). The target is 518,400 ledgers
+(~30 days); both values are capped at the network's maximum TTL. Read-only
+getters do not renew it. The temporary rate-limit counter TTL is unchanged.
+
+This is an instance/code keepalive, not a migration of the account's separate
+persistent signer, policy or nonce entries. Operators of infrequently used
+accounts should still monitor archival and restore expired entries as needed.
 
 ## Record format
 
@@ -104,6 +127,7 @@ newest last, atomically:
   "escrow": "C...",
   "accountId": "C...",
   "wasmHash": "<sha256 of the deployed WASM>",
+  "contractVersion": "<version() read back from the deployed account>",
   "configHash": "<sha256 of the canonical config>",
   "config": { "escrow": "C...", "signers": ["<hex>"], "threshold": 2,
               "max_operations_per_window": 100, "window_ledgers": 17280 },
@@ -123,3 +147,14 @@ newest last, atomically:
 can recompute `configHash` from the record and compare it with the reviewed
 file. Local (dry-run) deployments are never recorded. Re-recording the same
 `accountId` on the same network is refused.
+
+## Management events
+
+Every successful `manage(action, signatures)` call publishes one `ManagementEvent`
+after the signer, threshold or policy storage updates and the management nonce
+has advanced. The event topic identifies the operation (`add_signer`,
+`remove_signer`, `set_threshold` or `set_policy`); its payload contains the
+corresponding `ManagementAction` and the **new** management nonce. Consumers
+can use the nonce to order changes and detect missed events. Failed management
+calls publish no event. Only public signer keys and policy values are included;
+submitted Ed25519 signatures are never emitted.
