@@ -2,9 +2,12 @@ use docforum_escrow::{
     EscrowContract, EscrowContractClient, EscrowStatus, PayeeRefunded, SettleAction,
 };
 use soroban_sdk::{
-    testutils::{Address as _, Events as _},
-    Address, Env, Event, String, Vec,
+    testutils::{Address as _, Events as _, MockAuth, MockAuthInvoke},
+    Address, Env, Event, IntoVal, String, Vec,
 };
+
+#[path = "common/auth.rs"]
+mod auth;
 
 #[test]
 fn settle_many_accepts_payee_voluntary_refund_and_emits_payee_event() {
@@ -38,8 +41,19 @@ fn settle_many_accepts_payee_voluntary_refund_and_emits_payee_event() {
     let mut ops = Vec::new(&env);
     ops.push_back((escrow_id, SettleAction::Refund));
 
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "settle_many",
+        args: (payee.clone(), ops.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payee,
+        invoke: &invoke,
+    }]);
     let results = client.settle_many(&payee, &ops);
 
+    auth::assert_auth_tree(&env, &payee, &invoke);
     assert_eq!(results.len(), 1);
     assert!(results.get(0).unwrap().is_ok());
     let expected = PayeeRefunded {

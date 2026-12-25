@@ -358,6 +358,9 @@ fn status_of(client: &EscrowContractClient, escrow_id: u64) -> Phase {
         EscrowStatus::Released => Phase::Released,
         EscrowStatus::Refunded => Phase::Refunded,
         EscrowStatus::Cancelled => Phase::Cancelled,
+        EscrowStatus::PartiallyReleased => {
+            panic!("single-tranche model escrow should never be PartiallyReleased")
+        }
     }
 }
 
