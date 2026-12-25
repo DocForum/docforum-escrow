@@ -152,6 +152,9 @@ impl World<'_> {
                     refunded += e.amount;
                 }
                 EscrowStatus::Cancelled => panic!("no path here cancels"),
+                EscrowStatus::PartiallyReleased => {
+                    panic!("no path here partially releases")
+                }
             }
         }
         let payer = self.token.balance(&self.payer);

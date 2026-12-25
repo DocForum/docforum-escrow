@@ -1269,6 +1269,7 @@ export class EscrowClient {
         let milestoneStatus: MilestoneStatus;
         switch (status) {
           case "Funded":
+          case "PartiallyReleased":
             milestoneStatus = "unreleased";
             break;
           case "Released":
