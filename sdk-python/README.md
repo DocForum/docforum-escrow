@@ -74,10 +74,12 @@ EscrowClient(contract_id, *, rpc_url=TESTNET_RPC_URL,
 client.check_network() -> None
 client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
                      payer=None, refund_after=None, notify_payee=False,
-                     refund_to=None, fee_recipient=None, fee_bps=None)
+                     refund_to=None, fee_recipient=None, fee_bps=None,
+                     unique_ref=False, release_not_before=None)
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
 client.get_status(escrow_id) -> EscrowStatus
 client.get_escrow(escrow_id) -> Escrow
+client.get_unique_escrow(payer, condition_ref) -> int | None
 
 # Integrator checks: simulation-only and signer-free, like get_status.
 client.version() -> str                      # e.g. "3.1.0"; VersionUnavailableError on old deployments
@@ -109,7 +111,64 @@ client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
     -> CreateEscrowResult(escrow_id, tx_hash, ledger)
 client.release_with_approvals(escrow_id, approvers) -> TxResult
 client.refund_with_approvals(escrow_id, approvers) -> TxResult
+
+# Streamed vesting escrows: linear vesting with optional cliff.
+client.create_streamed_escrow(*, payee, token, amount, condition_ref,
+                              schedule, releaser=None, payer=None,
+                              refund_after=None)
+    -> CreateEscrowResult(escrow_id, tx_hash, ledger)
+client.get_vesting(escrow_id)
+    -> VestingInfo(schedule, total_amount, vested_amount,
+                   withdrawn_amount, claimable_amount)
+client.withdraw(escrow_id, *, payee=None)
+    -> WithdrawResult(amount, tx_hash, ledger)
 ```
+
+### Retry-safe and time-locked creation (issue #566)
+
+Use `unique_ref=True` when a backend may retry a create request after a timeout
+or another ambiguous network result. The contract enforces uniqueness for the
+`(payer, condition_ref)` pair. The first call creates and funds the escrow;
+a repeated call raises the typed `DuplicateConditionRefError` instead of
+funding a second escrow. Recover the original id with the read-only
+`get_unique_escrow(payer, condition_ref)` query:
+
+```python
+from docforum_escrow import DuplicateConditionRefError
+
+params = {
+    "payee": payee_address,
+    "token": token_address,
+    "amount": 10_000_000,
+    "condition_ref": "order-42",  # opaque id, <= 64 UTF-8 bytes
+    "unique_ref": True,
+}
+
+try:
+    created = client.create_escrow(**params)
+    escrow_id = created.escrow_id
+except DuplicateConditionRefError:
+    escrow_id = client.get_unique_escrow(client.signer.public_key, "order-42")
+    if escrow_id is None:
+        raise  # the uniqueness index did not return an id; do not guess
+
+status = client.get_status(escrow_id)
+```
+
+For an ambiguous timeout, query `get_unique_escrow` before retrying. If it
+returns an id, use that escrow; if it returns `None`, retry the same request
+with `unique_ref=True`. A concurrent request may win between the read and
+retry, in which case catch `DuplicateConditionRefError` and query again.
+The index is payer-scoped and survives settlement for its storage TTL. Only
+creations made with `unique_ref=True` are indexed.
+
+Use `release_not_before` (Unix seconds) to select
+`create_escrow_release_time`. Release is blocked until that timestamp; the
+contract rejects a time later than `refund_after` with
+`InvalidReleaseNotBeforeError`. The two options `unique_ref` and
+`release_not_before` cannot be combined because no contract entry point
+supports both. The existing default call remains `create_escrow` with its
+original argument list.
 
 Each single-party write is authorized by exactly one party, the signer. The actor
 arguments (`payer=`, `payee=`, `current_payee=`, `caller=`) default to the
@@ -165,6 +224,46 @@ A timeout `refund` (after `refund_after`) still works on a quorum escrow with
 no approvals. An approver that is also the configured signer signs only the
 envelope; its auth entry is rewritten to source-account credentials, so one
 key never signs twice.
+
+### Streamed vesting escrows
+
+`create_streamed_escrow` locks a fixed `amount` into a linear vesting stream
+with a `VestingSchedule(start, end, cliff=None)` (Unix timestamps in seconds).
+The client validates `start < end` and `start <= cliff <= end` before any RPC
+request, raising `InvalidVestingScheduleError` (contract code 49) on invalid
+bounds. `get_vesting` is a signer-free simulation read returning a
+`VestingInfo` (`schedule`, `total_amount`, `vested_amount`,
+`withdrawn_amount`, `claimable_amount`). `withdraw` signs as the stream payee
+and returns a `WithdrawResult` whose `amount` is the exact `i128` returned by
+the contract (not recomputed client-side).
+
+```python
+import time
+from docforum_escrow import VestingSchedule
+
+now = int(time.time())
+created = client.create_streamed_escrow(
+    payee=payee_keypair.public_key,
+    token="C...",
+    amount=10_000_000,
+    condition_ref="stream-44",
+    schedule=VestingSchedule(start=now, end=now + 3600, cliff=now + 600),
+)
+info = client.get_vesting(created.escrow_id)
+paid = payee_client.withdraw(created.escrow_id)
+print(paid.amount, paid.tx_hash)
+```
+
+Differences from the TypeScript SDK:
+
+- Client-side schedule bound violations raise `InvalidVestingScheduleError`
+  (matching the contract's code 49) rather than a generic `RangeError`.
+- `releaser` defaults to the configured signer on `create_streamed_escrow`,
+  and `payee` defaults to the configured signer on `withdraw` (matching the
+  rest of the Python client's single-signer conventions).
+- `WithdrawResult` includes `ledger` alongside `amount` and `tx_hash`.
+- Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
+  included; read on-chain state with `get_vesting`.
 
 Argument order and types follow `contract-spec.json`; an offline test fails if
 the client and the spec disagree.
@@ -267,18 +366,37 @@ public-network refusal. CI runs them in `.github/workflows/sdk-python.yml`.
 
 ### Integration tests
 
-Kept out of the default run and out of CI, the same policy as the TypeScript
-SDK's testnet suite: they depend on testnet liveness and Friendbot's rate
-limits.
+Kept out of the default pytest run: they need a deployed contract and funded
+accounts. CI runs them in `.github/workflows/sdk-python.yml` against a local
+quickstart. The same flow locally:
 
 ```bash
+# 1. Start the pinned quickstart (same digest as CI).
+docker run --rm -d -p 8000:8000 \
+  stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295 \
+  --local
+
+# 2. Build the contract and deploy it to that quickstart. This installs the
+#    pinned Stellar CLI, waits for RPC health, funds the accounts and exports
+#    the variables the tests read. With GITHUB_ENV unset it prints them.
+cd contracts/escrow && cargo build --target wasm32v1-none --release && cd ../..
+bash scripts/deploy-local-integration.sh
+
+# 3. Run the integration-marked tests.
 cd sdk-python
-ESCROW_INTEGRATION=1 pytest -m integration -v
+ESCROW_INTEGRATION=1 \
+STELLAR_RPC_URL=http://localhost:8000/rpc \
+STELLAR_NETWORK_PASSPHRASE='Standalone Network ; February 2017' \
+ESCROW_CONTRACT_ID=<printed contract id> \
+ESCROW_TOKEN_ID=<printed token id> \
+FRIENDBOT_URL=http://localhost:8000/friendbot \
+pytest -m integration -v
 ```
 
-By default they target the newest testnet deployment in `deployments.json`
-with the native XLM SAC, and generate and Friendbot-fund fresh payer and
-payee keypairs on every run, so no secret key is needed or committed.
+Without an explicit deployment they target the newest testnet deployment in
+`deployments.json` with the native XLM SAC, and generate and Friendbot-fund
+fresh payer and payee keypairs on every run, so no secret key is needed or
+committed.
 
 | Variable | Meaning |
 |---|---|
@@ -308,3 +426,32 @@ Not published. The plan, for review before anything is uploaded:
    one-time human setup by a maintainer, like the npm org for the TS SDK.
 
 Until then, install from a checkout or a Git URL.
+
+
+## Event history (issue #569)
+
+Read contract events directly from Soroban RPC. The reader scopes requests to
+this client's contract, decodes lifecycle event IDs and documented
+non-lifecycle event topics, and retains unrecognised events as
+EscrowEvent(type="unknown", ...), instead of silently dropping them.
+
+    page = client.get_events(start_ledger=1, types=["created", "released"], limit=100)
+    for event in page.events:
+        print(event.type, event.escrow_id, event.fields, event.data)
+
+    # Resume a later page with the opaque RPC cursor.
+    next_page = client.get_events(cursor=page.next_cursor, limit=100)
+
+    # Or stream through all available pages.
+    for event in client.iter_events(start_ledger=1, escrow_id=42):
+        print(event.ledger, event.type, event.transaction_hash)
+
+get_events(*, start_ledger=None, cursor=None, types=None, escrow_id=None,
+limit=100) returns an EventPage with immutable event records and next_cursor.
+Supply exactly one of start_ledger or cursor. iter_events follows successive
+cursors and stops when the RPC has no further page. A cursor/start ledger
+outside the provider retention window raises EventCursorExpiredError; request
+a newer starting ledger to resume. Event payloads are available in native
+form as data; decoded named fields are in fields, and lifecycle snapshots
+are in data. The SDK cannot recover history older than the
+selected RPC provider retains.

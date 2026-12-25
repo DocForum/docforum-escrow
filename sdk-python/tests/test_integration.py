@@ -1,8 +1,8 @@
-"""Live testnet integration tests. Kept out of default runs and CI.
+"""Integration tests against a deployed escrow contract.
 
-Same policy as the TypeScript SDK's ``sdk/tests/testnet-integration.test.ts``:
-it depends on testnet liveness and Friendbot's rate limits, so it never gates
-a PR. Run it with::
+Kept out of the default pytest run. CI runs them against a local quickstart
+(``.github/workflows/sdk-python.yml``); the testnet variant is run by hand.
+Run it with::
 
     cd sdk-python
     ESCROW_INTEGRATION=1 pytest -m integration -v
@@ -122,6 +122,27 @@ def test_create_status_get_release(client: EscrowClient, payer: Keypair, payee: 
         client.refund(escrow_id)
 
 
+def test_unique_create_retry_recovers_original_escrow_id(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    condition_ref = f"unique-retry-{int(time.time())}"
+    params = {
+        "payee": payee.public_key,
+        "token": os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        "amount": AMOUNT,
+        "condition_ref": condition_ref,
+        "unique_ref": True,
+    }
+    first = client.create_escrow(**params)
+    assert client.get_unique_escrow(payer.public_key, condition_ref) == first.escrow_id
+
+    # Simulate a service retry after an ambiguous response: the contract
+    # rejects the duplicate deposit, and the read-only index recovers its id.
+    with pytest.raises(escrow.DuplicateConditionRefError):
+        client.create_escrow(**params)
+    assert client.get_unique_escrow(payer.public_key, condition_ref) == first.escrow_id
+
+
 def test_create_refund(client: EscrowClient, payee: Keypair) -> None:
     escrow_id = create(client, payee)
     client.refund(escrow_id)
@@ -224,3 +245,69 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_escrow(escrow_id).payee == new_payee.public_key
     client.release(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+def test_event_history_created_and_released(client: EscrowClient, payee: Keypair) -> None:
+    start_ledger = client.server.get_latest_ledger().sequence
+    escrow_id = create(client, payee)
+    client.release(escrow_id)
+    events = list(client.iter_events(start_ledger=start_ledger, escrow_id=escrow_id))
+    event_types = [event.type for event in events]
+    assert "created" in event_types
+    assert "released" in event_types
+
+
+def test_streamed_escrow_withdraw_twice_and_refund(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    now = int(time.time())
+    schedule = escrow.VestingSchedule(start=now - 10, end=now + 120)
+    created = client.create_streamed_escrow(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-stream",
+        schedule=schedule,
+    )
+    escrow_id = created.escrow_id
+
+    info = client.get_vesting(escrow_id)
+    assert info.schedule == schedule
+    assert info.total_amount == AMOUNT
+    assert info.withdrawn_amount == 0
+
+    payee_cli = payee_client(client, payee)
+    first = payee_cli.withdraw(escrow_id)
+    assert first.amount > 0
+    assert first.tx_hash
+
+    after_first = client.get_vesting(escrow_id)
+    assert after_first.withdrawn_amount == first.amount
+
+    # Wait for ledger timestamp to advance so more funds vest.
+    time.sleep(8)
+    second = payee_cli.withdraw(escrow_id)
+    assert second.amount > 0
+    assert second.tx_hash
+
+    after_second = client.get_vesting(escrow_id)
+    assert after_second.withdrawn_amount == first.amount + second.amount
+    assert after_second.withdrawn_amount < AMOUNT
+
+    # Wait for a later ledger to vest more than was withdrawn. Soroban
+    # simulates against the latest closed ledger: refunding while claimable is
+    # still 0 omits the payee transfer from the footprint, and the submitted
+    # transaction then traps once more has vested.
+    deadline = time.monotonic() + 60
+    while client.get_vesting(escrow_id).claimable_amount == 0:
+        if time.monotonic() >= deadline:
+            pytest.fail("no new funds vested before refund")
+        time.sleep(2)
+
+    # Releaser (payer) refunds: the contract pays the vested but unwithdrawn
+    # remainder to the payee and returns only the unvested balance.
+    client.refund(escrow_id)
+    assert client.get_status(escrow_id) is EscrowStatus.REFUNDED
+    info_after_refund = client.get_vesting(escrow_id)
+    assert info_after_refund.claimable_amount == 0
+    assert info_after_refund.withdrawn_amount > after_second.withdrawn_amount

@@ -18,6 +18,7 @@ export function isTerminalStatus(status: EscrowStatus | undefined | null): boole
     case "Cancelled":
       return true;
     case "Funded":
+    case "PartiallyReleased":
       return false;
     default: {
       // Exhaustiveness guard: an unclassified status is a compile error here.
@@ -98,6 +99,22 @@ export function preconditionFailure(
 export function isEventCursorExpiredError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   return (error as { name?: unknown }).name === "EventCursorExpiredError";
+}
+
+/**
+ * True for the SDK's `NotFoundError` (contract error code 1 — no escrow exists
+ * with this id). Detected structurally so the package keeps its no-runtime-SDK-
+ * import guarantee.
+ */
+export function isNotFoundError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { name?: unknown; contractError?: unknown; code?: unknown };
+  return (
+    candidate.name === "NotFoundError" ||
+    candidate.contractError === "NotFound" ||
+    candidate.code === "NotFound" ||
+    (candidate.name === "ContractError" && candidate.code === 1)
+  );
 }
 
 /** Normalise an unknown thrown value into an `Error` for state. */

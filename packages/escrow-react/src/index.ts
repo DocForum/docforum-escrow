@@ -7,12 +7,20 @@ export {
   type EscrowProviderProps,
   type EscrowClientContextValue,
 } from "./context.js";
-export { useEscrow, type UseEscrowOptions } from "./useEscrow.js";
+export {
+  useEscrow,
+  useEscrows,
+  MAX_ESCROWS_BATCH_SIZE,
+  type UseEscrowOptions,
+  type UseEscrowsOptions,
+  type UseEscrowsResult,
+} from "./useEscrow.js";
 export {
   useEscrowActions,
   type CreateEscrowActionParams,
   type CreateQuorumEscrowActionParams,
   type EscrowActionResult,
+  type ExtendRefundAfterActionOptions,
 } from "./useEscrowActions.js";
 export {
   useEscrowTimeline,
@@ -34,11 +42,16 @@ export {
   type EscrowEventsState,
   type UseEscrowEventsOptions,
 } from "./useEscrowEvents.js";
+export {
+  useSettlementCheck,
+  type UseSettlementCheckOptions,
+} from "./useSettlementCheck.js";
 export { escrowKeys } from "./queryKeys.js";
 export {
   asError,
   isEscrowPreconditionError,
   isEventCursorExpiredError,
+  isNotFoundError,
   isTerminalStatus,
   isUserRejection,
 } from "./errors.js";
@@ -57,7 +70,9 @@ export type {
   EscrowStatus,
   PooledEscrow,
   PooledEscrowPhase,
+  PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
   TxResult,
 } from "./types.js";

@@ -1,0 +1,1 @@
+Issue #575 (Phase E6): added opt-in retry-safe escrow creation to the Go SDK through `CreateEscrowParams.UniqueRef`, plus `GetUniqueEscrow` for recovering the indexed id after a duplicate retry. The default `CreateEscrow` path remains unchanged.

@@ -277,6 +277,33 @@ describe("on-chain batch mode (issue #328)", () => {
     expect(results.every((r) => r.ok)).toBe(true);
   });
 
+  it("createEscrows(mode: 'onchain') reports a chunk that failed on-chain as failed, not with its simulated ids", async () => {
+    const client = newClient();
+    Object.assign(client, {
+      ensureNetworkVerified: vi.fn(async () => {}),
+      contractClient: () => ({
+        create_escrows: async ({ items }: { items: unknown[] }) => ({
+          signAndSend: async () => ({
+            sendTransactionResponse: { hash: "failed-batch" },
+            getTransactionResponse: { status: "FAILED" },
+          }),
+          result: { unwrap: () => items.map((_, i) => BigInt(i)) },
+        }),
+      }),
+    });
+    let caught: unknown;
+    try {
+      await client.createEscrows([createItem(0), createItem(1)], { mode: "onchain" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(BatchPartialFailureError);
+    const { results } = caught as BatchPartialFailureError<BatchCreateItem>;
+    expect(results.map((r) => r.ok)).toEqual([false, false]);
+    expect(results.every((r) => r.escrowId === undefined)).toBe(true);
+    expect(results[0].error).toMatch(/failed on-chain/);
+  });
+
   it("settleMany(mode: 'onchain') chunks by MAX_SETTLE_OPS (12), groups by caller, and maps outcomes", async () => {
     const client = newClient();
     const callerA = Keypair.random();

@@ -76,6 +76,11 @@ class FakeServer:
     latest_ledger: int = 500
     passphrase: str = "Test SDF Network ; September 2015"
     calls: list[tuple[str, Any]] = field(default_factory=list)
+    events_response: Any = None
+
+    def get_events(self, **kwargs: Any) -> Any:
+        self.calls.append(("get_events", kwargs))
+        return self.events_response or SimpleNamespace(events=[], cursor="next-cursor")
 
     def get_network(self) -> Any:
         return SimpleNamespace(passphrase=self.passphrase)

@@ -142,6 +142,7 @@ func scvOptionU64(v *uint64) xdr.ScVal {
 	return scvU64(*v)
 }
 
+//lint:ignore U1000 string counterpart of scvOptionU64/scvOptionAddress, kept so the Option<String> encoders stay complete
 func scvOptionString(v *string) xdr.ScVal {
 	if v == nil {
 		return scvVoid()
@@ -154,6 +155,13 @@ func scvOptionAddress(v *string) (xdr.ScVal, error) {
 		return scvVoid(), nil
 	}
 	return scvAddress(*v)
+}
+
+func scvOptionBytes(v []byte) xdr.ScVal {
+	if v == nil {
+		return scvVoid()
+	}
+	return scvBytes(v)
 }
 
 // parseScAddress converts a G... account address or C... contract address into
@@ -233,6 +241,7 @@ func decodeOptionU64(v xdr.ScVal) (*uint64, error) {
 	return &decoded, nil
 }
 
+//lint:ignore U1000 string counterpart of decodeOptionU64/decodeOptionAddress, kept so the Option<String> decoders stay complete
 func decodeOptionString(v xdr.ScVal) (*string, error) {
 	if v.Type == xdr.ScValTypeScvVoid {
 		return nil, nil
@@ -255,6 +264,65 @@ func decodeOptionAddress(v xdr.ScVal) (*string, error) {
 		return nil, err
 	}
 	return &decoded, nil
+}
+
+// decodeOptionBytes32 decodes an Option<BytesN<32>> field (such as attester).
+// ScvVoid decodes to nil; ScvBytes must be exactly 32 bytes.
+func decodeOptionBytes32(v xdr.ScVal) ([]byte, error) {
+	if v.Type == xdr.ScValTypeScvVoid {
+		return nil, nil
+	}
+	if v.Type != xdr.ScValTypeScvBytes || v.Bytes == nil {
+		return nil, fmt.Errorf("escrow: expected bytes ScVal, got %s", v.Type)
+	}
+	if len(*v.Bytes) != 32 {
+		return nil, fmt.Errorf("escrow: expected 32-byte value, got %d bytes", len(*v.Bytes))
+	}
+	out := make([]byte, 32)
+	copy(out, *v.Bytes)
+	return out, nil
+}
+
+// decodePayeeShare decodes one contracttype PayeeShare struct by field name.
+func decodePayeeShare(v xdr.ScVal) (PayeeShare, error) {
+	fields, err := decodeMap(v)
+	if err != nil {
+		return PayeeShare{}, err
+	}
+	payeeVal, ok := fields["payee"]
+	if !ok {
+		return PayeeShare{}, fmt.Errorf("escrow: PayeeShare missing field %q", "payee")
+	}
+	payee, err := decodeAddress(payeeVal)
+	if err != nil {
+		return PayeeShare{}, err
+	}
+	bpsVal, ok := fields["basis_points"]
+	if !ok {
+		return PayeeShare{}, fmt.Errorf("escrow: PayeeShare missing field %q", "basis_points")
+	}
+	bps, err := decodeU32(bpsVal)
+	if err != nil {
+		return PayeeShare{}, err
+	}
+	return PayeeShare{Payee: payee, BasisPoints: bps}, nil
+}
+
+// decodePayeeShares decodes a Vec<PayeeShare>.
+func decodePayeeShares(v xdr.ScVal) ([]PayeeShare, error) {
+	values, err := decodeVec(v)
+	if err != nil {
+		return nil, err
+	}
+	shares := make([]PayeeShare, 0, len(values))
+	for i, value := range values {
+		share, err := decodePayeeShare(value)
+		if err != nil {
+			return nil, fmt.Errorf("escrow: payees[%d]: %w", i, err)
+		}
+		shares = append(shares, share)
+	}
+	return shares, nil
 }
 
 func decodeString(v xdr.ScVal) (string, error) {
@@ -288,6 +356,15 @@ func decodeVec(v xdr.ScVal) ([]xdr.ScVal, error) {
 	return []xdr.ScVal(**v.Vec), nil
 }
 
+// scvU64Vec encodes a Vec<u64>, as passed to get_escrows.
+func scvU64Vec(ids []uint64) xdr.ScVal {
+	values := make([]xdr.ScVal, len(ids))
+	for i, id := range ids {
+		values[i] = scvU64(id)
+	}
+	return scvVec(values)
+}
+
 // decodeU64Vec decodes a Vec<u64>, as returned by create_escrows.
 func decodeU64Vec(v xdr.ScVal) ([]uint64, error) {
 	values, err := decodeVec(v)
@@ -303,6 +380,36 @@ func decodeU64Vec(v xdr.ScVal) ([]uint64, error) {
 		ids = append(ids, id)
 	}
 	return ids, nil
+}
+
+// decodeOptionEscrow decodes an Option<EscrowData> entry from get_escrows:
+// ScvVoid is None (unknown or reclaimed id) and an ScVal map is Some.
+func decodeOptionEscrow(v xdr.ScVal) (*Escrow, error) {
+	if v.Type == xdr.ScValTypeScvVoid {
+		return nil, nil
+	}
+	escrow, err := decodeEscrow(v)
+	if err != nil {
+		return nil, err
+	}
+	return &escrow, nil
+}
+
+// decodeOptionEscrowVec decodes get_escrows's Vec<Option<EscrowData>>.
+func decodeOptionEscrowVec(v xdr.ScVal) ([]*Escrow, error) {
+	values, err := decodeVec(v)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]*Escrow, len(values))
+	for i, value := range values {
+		record, err := decodeOptionEscrow(value)
+		if err != nil {
+			return nil, fmt.Errorf("escrow: get_escrows result %d: %w", i, err)
+		}
+		records[i] = record
+	}
+	return records, nil
 }
 
 // decodeSettleResults decodes settle_many's Vec<Result<(), Error>>. Soroban
@@ -576,6 +683,20 @@ func decodeEscrow(v xdr.ScVal) (Escrow, error) {
 		}
 		result.AcceptedAt = decoded
 	}
+	if field, ok := fields["payees"]; ok {
+		decoded, err := decodePayeeShares(field)
+		if err != nil {
+			return Escrow{}, err
+		}
+		result.Payees = decoded
+	}
+	if field, ok := fields["attester"]; ok {
+		decoded, err := decodeOptionBytes32(field)
+		if err != nil {
+			return Escrow{}, err
+		}
+		result.Attester = decoded
+	}
 
 	return result, nil
 }
@@ -654,7 +775,7 @@ func escrowDataScVal(e Escrow) (xdr.ScVal, error) {
 	if err != nil {
 		return xdr.ScVal{}, err
 	}
-	return scvMap([]xdr.ScMapEntry{
+	entries := []xdr.ScMapEntry{
 		{Key: scvSymbol("payer"), Val: payer},
 		{Key: scvSymbol("payee"), Val: payee},
 		{Key: scvSymbol("token"), Val: token},
@@ -669,5 +790,129 @@ func escrowDataScVal(e Escrow) (xdr.ScVal, error) {
 		{Key: scvSymbol("notify_payee"), Val: scvBool(e.NotifyPayee)},
 		{Key: scvSymbol("requires_acceptance"), Val: scvBool(e.RequiresAcceptance)},
 		{Key: scvSymbol("accepted_at"), Val: scvOptionU64(e.AcceptedAt)},
-	}), nil
+		{Key: scvSymbol("attester"), Val: scvOptionBytes(e.Attester)},
+	}
+	if e.Payees != nil {
+		payees := make([]xdr.ScVal, 0, len(e.Payees))
+		for _, share := range e.Payees {
+			addr, err := scvAddress(share.Payee)
+			if err != nil {
+				return xdr.ScVal{}, err
+			}
+			payees = append(payees, scvMap([]xdr.ScMapEntry{
+				{Key: scvSymbol("basis_points"), Val: scvU32(share.BasisPoints)},
+				{Key: scvSymbol("payee"), Val: addr},
+			}))
+		}
+		entries = append(entries, xdr.ScMapEntry{Key: scvSymbol("payees"), Val: scvVec(payees)})
+	}
+	return scvMap(entries), nil
+}
+
+// vestingScheduleScVal encodes the contracttype VestingSchedule struct
+// ({start: u64, end: u64, cliff: Option<u64>}). Soroban requires map keys in
+// ascending order, so the entries are cliff, end, start. An absent cliff is
+// written as a void value under its key, which is how the contract encodes
+// Option::None in a struct field.
+func vestingScheduleScVal(s VestingSchedule) xdr.ScVal {
+	return scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("cliff"), Val: scvOptionU64(s.Cliff)},
+		{Key: scvSymbol("end"), Val: scvU64(s.End)},
+		{Key: scvSymbol("start"), Val: scvU64(s.Start)},
+	})
+}
+
+// decodeVestingSchedule decodes the contracttype VestingSchedule struct. A
+// missing cliff field decodes as no cliff.
+func decodeVestingSchedule(v xdr.ScVal) (VestingSchedule, error) {
+	fields, err := decodeMap(v)
+	if err != nil {
+		return VestingSchedule{}, err
+	}
+	var schedule VestingSchedule
+	start, ok := fields["start"]
+	if !ok {
+		return VestingSchedule{}, fmt.Errorf("escrow: VestingSchedule missing field %q", "start")
+	}
+	if schedule.Start, err = decodeU64(start); err != nil {
+		return VestingSchedule{}, err
+	}
+	end, ok := fields["end"]
+	if !ok {
+		return VestingSchedule{}, fmt.Errorf("escrow: VestingSchedule missing field %q", "end")
+	}
+	if schedule.End, err = decodeU64(end); err != nil {
+		return VestingSchedule{}, err
+	}
+	if cliff, ok := fields["cliff"]; ok {
+		if schedule.Cliff, err = decodeOptionU64(cliff); err != nil {
+			return VestingSchedule{}, err
+		}
+	}
+	return schedule, nil
+}
+
+// decodeVestingInfo decodes the contracttype VestingInfo struct returned by
+// get_vesting.
+func decodeVestingInfo(v xdr.ScVal) (VestingInfo, error) {
+	fields, err := decodeMap(v)
+	if err != nil {
+		return VestingInfo{}, err
+	}
+	scheduleVal, ok := fields["schedule"]
+	if !ok {
+		return VestingInfo{}, fmt.Errorf("escrow: VestingInfo missing field %q", "schedule")
+	}
+	var info VestingInfo
+	if info.Schedule, err = decodeVestingSchedule(scheduleVal); err != nil {
+		return VestingInfo{}, err
+	}
+	for _, amount := range []struct {
+		name string
+		dest **big.Int
+	}{
+		{"total_amount", &info.TotalAmount},
+		{"vested_amount", &info.VestedAmount},
+		{"withdrawn_amount", &info.WithdrawnAmount},
+		{"claimable_amount", &info.ClaimableAmount},
+	} {
+		field, ok := fields[amount.name]
+		if !ok {
+			return VestingInfo{}, fmt.Errorf("escrow: VestingInfo missing field %q", amount.name)
+		}
+		if *amount.dest, err = decodeI128(field); err != nil {
+			return VestingInfo{}, err
+		}
+	}
+	return info, nil
+}
+
+// vestingInfoScVal is the inverse of decodeVestingInfo, with keys in the sorted
+// order Soroban requires. It is used by unit tests.
+func vestingInfoScVal(info VestingInfo) (xdr.ScVal, error) {
+	entries := []xdr.ScMapEntry{
+		{Key: scvSymbol("claimable_amount")},
+		{Key: scvSymbol("schedule"), Val: vestingScheduleScVal(info.Schedule)},
+		{Key: scvSymbol("total_amount")},
+		{Key: scvSymbol("vested_amount")},
+		{Key: scvSymbol("withdrawn_amount")},
+	}
+	amounts := map[string]*big.Int{
+		"claimable_amount": info.ClaimableAmount,
+		"total_amount":     info.TotalAmount,
+		"vested_amount":    info.VestedAmount,
+		"withdrawn_amount": info.WithdrawnAmount,
+	}
+	for i := range entries {
+		amount, ok := amounts[string(*entries[i].Key.Sym)]
+		if !ok {
+			continue
+		}
+		val, err := scvI128(amount)
+		if err != nil {
+			return xdr.ScVal{}, err
+		}
+		entries[i].Val = val
+	}
+	return scvMap(entries), nil
 }

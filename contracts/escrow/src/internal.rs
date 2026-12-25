@@ -2,17 +2,22 @@
 
 use crate::*;
 
-/// How an escrow's funds arrive (issue #115): a normal creation pulls
-/// them with `transfer` under the payer's signature; a recurring period
-/// pulls them with `transfer_from` under the payer's pre-granted
-/// allowance, so the keeper triggering it needs no signature.
+/// How an escrow's funds arrive: a normal creation pulls them with
+/// `transfer` under the payer's signature; a recurring period (issue #115)
+/// pulls them with `transfer_from` under the payer's allowance to this
+/// contract; `create_escrow_from` (issue #116) pulls them with
+/// `transfer_from` under the payer's allowance to a third-party `spender`.
 pub(crate) enum Funding {
     /// Pull with `token.transfer`, payer authorizes this invocation.
     Transfer,
-    /// Pull with `token.transfer_from` under an existing allowance.
-    /// The payer does not authorize this invocation; the allowance is
-    /// the authorization.
+    /// Pull with `token.transfer_from` under an existing allowance granted
+    /// to this contract (recurring schedules). The payer does not authorize
+    /// this invocation; the allowance is the authorization.
     Allowance,
+    /// Pull with `token.transfer_from` under an existing allowance granted
+    /// to `spender` (`create_escrow_from`). Only `spender` authorizes this
+    /// invocation; the payer does not sign it.
+    SpenderAllowance(Address),
 }
 
 impl EscrowContract {
@@ -191,17 +196,36 @@ impl EscrowContract {
         }
 
         // `require_auth` can only run once per address in a frame, so a batch
-        // authorizes up front instead of once per item.
-        if !payer_already_authorized {
-            payer.require_auth();
-        }
-        if notify_payee && payee != payer {
-            payee.require_auth();
-        }
+        // authorizes up front instead of once per item. For `SpenderAllowance`,
+        // only `spender` authorizes — never `payer`.
+        let spender = match &funding {
+            Funding::Transfer | Funding::Allowance => {
+                if !payer_already_authorized {
+                    payer.require_auth();
+                }
+                if notify_payee && payee != payer {
+                    payee.require_auth();
+                }
+                None
+            }
+            Funding::SpenderAllowance(spender) => {
+                spender.require_auth();
+                if notify_payee && &payee != spender {
+                    payee.require_auth();
+                }
+                Some(spender.clone())
+            }
+        };
 
-        match funding {
+        match &funding {
             Funding::Transfer => Self::transfer_in_exact(env, &token, &payer, amount)?,
-            Funding::Allowance => Self::transfer_from_exact(env, &token, &payer, amount)?,
+            Funding::Allowance => {
+                let contract_address = env.current_contract_address();
+                Self::transfer_from_exact(env, &token, &contract_address, &payer, amount)?;
+            }
+            Funding::SpenderAllowance(spender) => {
+                Self::transfer_from_exact(env, &token, spender, &payer, amount)?;
+            }
         }
 
         let id = Self::next_id(env)?;
@@ -224,6 +248,7 @@ impl EscrowContract {
             fee_recipient,
             fee_bps,
             attester,
+            spender,
         };
         Self::write_escrow(env, id, &data);
         env.storage()
@@ -358,7 +383,9 @@ impl EscrowContract {
             }
             (EscrowStatus::Released, None) => (data.amount, 0),
             (EscrowStatus::Refunded | EscrowStatus::Cancelled, None) => (0, data.amount),
-            (EscrowStatus::Funded, _) => return Err(Error::NotFunded),
+            (EscrowStatus::Funded | EscrowStatus::PartiallyReleased, _) => {
+                return Err(Error::NotFunded);
+            }
         };
         let notify_payee = data.notify_payee && settled == EscrowStatus::Released;
         if settled == EscrowStatus::Released
@@ -423,6 +450,26 @@ impl EscrowContract {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Escrow(escrow_id));
+        }
+        if let Some(tranches) = env
+            .storage()
+            .persistent()
+            .get::<_, Vec<MilestoneTranche>>(&DataKey::Milestones(escrow_id))
+        {
+            if settled == EscrowStatus::Released {
+                // Bounded at creation to `MAX_MILESTONES` (16) and never grown.
+                let mut updated: Vec<MilestoneTranche> = Vec::new(env);
+                for mut tranche in tranches.iter() {
+                    tranche.released = true;
+                    updated.push_back(tranche);
+                }
+                Self::write_milestones(env, escrow_id, &updated);
+            }
+            env.storage().persistent().extend_ttl(
+                &DataKey::Milestones(escrow_id),
+                SETTLED_ESCROW_TTL_THRESHOLD,
+                SETTLED_ESCROW_EXTEND_TO,
+            );
         }
         env.storage().persistent().extend_ttl(
             &DataKey::Status(escrow_id),
@@ -518,7 +565,7 @@ impl EscrowContract {
             }
         }
         let action = match &data.status {
-            EscrowStatus::Funded => symbol_short!("created"),
+            EscrowStatus::Funded | EscrowStatus::PartiallyReleased => symbol_short!("created"),
             EscrowStatus::Released => symbol_short!("released"),
             EscrowStatus::Refunded => symbol_short!("refunded"),
             EscrowStatus::Cancelled => symbol_short!("cancelled"),
@@ -540,6 +587,7 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("Released"),
             EscrowStatus::Refunded => symbol_short!("Refunded"),
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
+            EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
@@ -575,7 +623,7 @@ impl EscrowContract {
     ) -> Result<EscrowData, Error> {
         let data = Self::load(env, escrow_id)?;
         Self::check_single_caller(&data, caller)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Self::check_pooled_fully_funded(env, escrow_id, &data)?;
         Ok(data)
     }
@@ -601,7 +649,7 @@ impl EscrowContract {
         if !timeout_passed {
             Self::check_single_caller(&data, caller)?;
         }
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Ok(data)
     }
 
@@ -617,7 +665,7 @@ impl EscrowContract {
         let loaded = Self::load(env, escrow_id)?;
         if caller == &loaded.payee {
             Self::reject_pooled(env, escrow_id)?;
-            Self::check_funded(&loaded)?;
+            Self::check_active(&loaded)?;
             Ok((loaded, true))
         } else {
             Ok((Self::refund_checks(env, escrow_id, caller)?, false))
@@ -736,6 +784,18 @@ impl EscrowContract {
             return Err(Error::NotFunded);
         }
         Ok(())
+    }
+
+    /// Active (non-terminal) status check: allows both `Funded` and
+    /// `PartiallyReleased` (milestone escrows with remaining unreleased
+    /// tranches). Terminal statuses return `NotFunded`.
+    pub(crate) fn check_active(data: &EscrowData) -> Result<(), Error> {
+        match data.status {
+            EscrowStatus::Funded | EscrowStatus::PartiallyReleased => Ok(()),
+            EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled => {
+                Err(Error::NotFunded)
+            }
+        }
     }
 
     /// Loads a pooled escrow's immutable funding config, or errors

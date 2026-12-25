@@ -37,26 +37,28 @@ impl EscrowContract {
     }
 
     /// Pulls `amount` of `token` from `payer` under the allowance the
-    /// payer granted this contract (issue #115): the allowance is the
-    /// payer's authorization, so no signature is needed at pull time —
-    /// that is what lets any keeper trigger `fund_next`. The token
-    /// contract enforces both the allowance cap and its expiration
-    /// ledger; an expired allowance reads as zero. Like
+    /// payer granted `spender` (for recurring schedules, issue #115,
+    /// `spender` is this contract; for `create_escrow_from`, issue #116,
+    /// `spender` is the calling third-party address). The allowance is the
+    /// payer's authorization, so no payer signature is needed at pull time.
+    /// The token contract enforces both the allowance cap and its
+    /// expiration ledger; an expired allowance reads as zero. Like
     /// `transfer_in_exact`, the balance delta is verified (threat model
     /// T5) and the liability grows by the same amount.
     pub(crate) fn transfer_from_exact(
         env: &Env,
         token: &Address,
+        spender: &Address,
         payer: &Address,
         amount: i128,
     ) -> Result<(), Error> {
         let token_client = token::Client::new(env, token);
         let contract_address = env.current_contract_address();
-        if token_client.allowance(payer, &contract_address) < amount {
+        if token_client.allowance(payer, spender) < amount {
             return Err(Error::AllowanceExhausted);
         }
         let balance_before = token_client.balance(&contract_address);
-        token_client.transfer_from(&contract_address, payer, &contract_address, &amount);
+        token_client.transfer_from(spender, payer, &contract_address, &amount);
         let balance_after = token_client.balance(&contract_address);
         if balance_after.checked_sub(balance_before) != Some(amount) {
             return Err(Error::BalanceMismatch);
@@ -180,6 +182,38 @@ impl EscrowContract {
         let storage = env.storage().persistent();
         storage.extend_ttl(&DataKey::Escrow(escrow_id), threshold, extend_to);
         storage.extend_ttl(&DataKey::Status(escrow_id), threshold, extend_to);
+    }
+
+    pub(crate) fn extend_milestones_ttl(env: &Env, escrow_id: u64, refund_after: Option<u64>) {
+        let deadline_target = refund_after.and_then(|deadline| {
+            deadline
+                .checked_sub(env.ledger().timestamp())
+                .map(|seconds| {
+                    let ledgers = u32::try_from(seconds / 5).unwrap_or(u32::MAX);
+                    ledgers.saturating_add(ESCROW_GRACE_PERIOD_LEDGERS)
+                })
+        });
+        let extend_to = deadline_target
+            .unwrap_or(ESCROW_EXTEND_TO)
+            .max(ESCROW_EXTEND_TO)
+            .min(MAX_NETWORK_TTL_LEDGERS)
+            .min(env.storage().max_ttl());
+        let threshold = ESCROW_TTL_THRESHOLD.min(extend_to);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Milestones(escrow_id),
+            threshold,
+            extend_to,
+        );
+    }
+
+    // Scout's `dynamic-storage` fires on storing a `Vec<MilestoneTranche>`.
+    // Creation caps the schedule at `MAX_MILESTONES` (16) and no path ever
+    // grows it afterwards (docs/supply-chain.md, Scout findings triage).
+    #[allow(unknown_lints, dynamic_storage)]
+    pub(crate) fn write_milestones(env: &Env, escrow_id: u64, tranches: &Vec<MilestoneTranche>) {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Milestones(escrow_id), tranches);
     }
 
     pub(crate) fn extend_unique_ref_ttl(env: &Env, key: &DataKey, refund_after: Option<u64>) {

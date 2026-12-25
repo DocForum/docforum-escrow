@@ -1,9 +1,12 @@
 use docforum_escrow::{Error, EscrowContract, EscrowContractClient, EscrowStatus, VestingSchedule};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
+    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, String, Vec,
+    Address, Env, IntoVal, String, Vec,
 };
+
+#[path = "common/auth.rs"]
+mod auth;
 
 struct Fixture<'a> {
     client: EscrowContractClient<'a>,
@@ -208,4 +211,92 @@ fn fixed_total_streams_reject_top_ups() {
     let env = Env::default();
     let f = fund_stream(&env, 100, schedule(100, 200, None));
     assert!(f.client.try_top_up(&f.escrow_id, &f.payer, &10).is_err());
+}
+
+#[test]
+fn streamed_creation_requires_exact_payer_tree_with_nested_transfer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let token_id = env.register_stellar_asset_contract_v2(admin).address();
+    let token = TokenClient::new(&env, &token_id);
+    let asset = StellarAssetClient::new(&env, &token_id);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition_ref = String::from_str(&env, "exact-stream-auth");
+    let vesting = schedule(100, 200, None);
+    let transfer = MockAuthInvoke {
+        contract: &token_id,
+        fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_streamed_escrow",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            vesting.clone(),
+        )
+            .into_val(&env),
+        sub_invokes: &[transfer],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+    let id = client.create_streamed_escrow(
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &condition_ref,
+        &releaser,
+        &None,
+        &vesting,
+    );
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(token.balance(&payer), 700);
+    assert_eq!(token.balance(&contract_id), 300);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
+}
+
+#[test]
+fn withdraw_requires_payee_auth_and_rejects_payer_auth() {
+    let env = Env::default();
+    let f = fund_stream(&env, 100, schedule(100, 200, None));
+    env.ledger().set_timestamp(200);
+    env.set_auths(&[]);
+    let withdraw = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "withdraw",
+        args: (f.escrow_id, f.payee.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &withdraw,
+    }]);
+    assert!(f.client.try_withdraw(&f.escrow_id, &f.payee).is_err());
+    assert_eq!(f.token.balance(&f.payee), 0);
+    env.mock_auths(&[MockAuth {
+        address: &f.payee,
+        invoke: &withdraw,
+    }]);
+    assert_eq!(f.client.withdraw(&f.escrow_id, &f.payee), 100);
+    auth::assert_auth_tree(&env, &f.payee, &withdraw);
+    assert_eq!(f.token.balance(&f.payee), 100);
 }
