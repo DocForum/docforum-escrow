@@ -184,6 +184,38 @@ impl EscrowContract {
         storage.extend_ttl(&DataKey::Status(escrow_id), threshold, extend_to);
     }
 
+    pub(crate) fn extend_milestones_ttl(env: &Env, escrow_id: u64, refund_after: Option<u64>) {
+        let deadline_target = refund_after.and_then(|deadline| {
+            deadline
+                .checked_sub(env.ledger().timestamp())
+                .map(|seconds| {
+                    let ledgers = u32::try_from(seconds / 5).unwrap_or(u32::MAX);
+                    ledgers.saturating_add(ESCROW_GRACE_PERIOD_LEDGERS)
+                })
+        });
+        let extend_to = deadline_target
+            .unwrap_or(ESCROW_EXTEND_TO)
+            .max(ESCROW_EXTEND_TO)
+            .min(MAX_NETWORK_TTL_LEDGERS)
+            .min(env.storage().max_ttl());
+        let threshold = ESCROW_TTL_THRESHOLD.min(extend_to);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Milestones(escrow_id),
+            threshold,
+            extend_to,
+        );
+    }
+
+    // Scout's `dynamic-storage` fires on storing a `Vec<MilestoneTranche>`.
+    // Creation caps the schedule at `MAX_MILESTONES` (16) and no path ever
+    // grows it afterwards (docs/supply-chain.md, Scout findings triage).
+    #[allow(unknown_lints, dynamic_storage)]
+    pub(crate) fn write_milestones(env: &Env, escrow_id: u64, tranches: &Vec<MilestoneTranche>) {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Milestones(escrow_id), tranches);
+    }
+
     pub(crate) fn extend_unique_ref_ttl(env: &Env, key: &DataKey, refund_after: Option<u64>) {
         let deadline_target = refund_after.and_then(|deadline| {
             deadline

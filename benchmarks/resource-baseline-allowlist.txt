@@ -4,13 +4,16 @@
 cancel_schedule
 create_escrow_from
 create_escrow_with_attester
+create_milestone_escrow
 create_schedule
 create_streamed_escrow
 fund_next
+get_milestones
 get_pause_admin
 get_schedule
 get_vesting
 is_paused
+release_milestone
 release_with_attestation
 version
 withdraw

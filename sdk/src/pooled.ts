@@ -138,7 +138,7 @@ export interface PooledPhaseInfo {
  * in `contribute` and `claim_refund`.
  */
 export function pooledPhase(
-  escrow: { status: "Funded" | "Released" | "Refunded" | "Cancelled"; amount: bigint },
+  escrow: { status: "Funded" | "Released" | "Refunded" | "Cancelled" | "PartiallyReleased"; amount: bigint },
   pooled: Pick<PooledEscrow, "fundingTarget" | "fundingDeadline">,
   ledgerTime: bigint,
 ): PooledPhaseInfo {
