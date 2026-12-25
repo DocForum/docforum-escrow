@@ -36,6 +36,7 @@ __all__ = [
     "SimulationFailure",
     "SubmissionFailure",
     "RequestTimeoutError",
+    "EventCursorExpiredError",
     "VersionUnavailableError",
     "UnsupportedContractVersionError",
     "contract_error",
@@ -233,6 +234,10 @@ class SubmissionFailure(EscrowError):
 
 class RequestTimeoutError(EscrowError):
     """The RPC request, or the wait for the transaction, timed out."""
+
+
+class EventCursorExpiredError(EscrowError):
+    """The requested Soroban RPC event cursor is older than retained history."""
 
 
 class ContractError(EscrowError):
