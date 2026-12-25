@@ -71,8 +71,26 @@ const mine = await indexer.listEscrows({ payer: address, first: 50 });
 
 Pass `payer` and/or `payee` to restrict a page to one address's escrows
 (ADR 0015). `EscrowIndexerClient.listEscrows` also accepts `status` and `token`
-filters. All four filter the `Escrow` entity's indexed fields; there is no
-on-chain `list_by_payer` / `list_by_payee`.
+filters. All four filter the `Escrow` entity's indexed fields and **combine with
+AND**; there is no on-chain `list_by_payer` / `list_by_payee`.
+
+`status` is one status or a non-empty list, mapped to the PostGraphile `equalTo`
+or `in` filter:
+
+```ts
+// "My open escrows in USDC"
+await indexer.listEscrows({ payer: address, status: "Funded", token: usdc });
+// Everything that has settled
+await indexer.listEscrows({ status: ["Released", "Refunded"] });
+```
+
+`listEscrowEvents(escrowId, { first, after })` returns an escrow's history from
+the `EscrowEvent` entity as `{ action, transactionHash, ledger }` nodes, oldest
+ledger first (ties broken by row id), for an escrow history page:
+
+```ts
+const history = await indexer.listEscrowEvents(7n, { first: 50 });
+```
 
 ## Indexes and schema changes
 
