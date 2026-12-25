@@ -18,4 +18,8 @@ README.md's attestation paragraph, and `scripts/release-sdk-tag.test.mjs`
 (plus a CI step) now fails if the workflow and the documented prefix drift
 apart again. Note for later SDK dependency changes: the root
 `package-lock.json` records the SDK's dependency set too, so refresh it in the
-same PR.
+same PR. Because `sdk/` is a workspace member, any npm install (at the root or
+in `sdk/`) hoists the SDK's dependencies to the root `node_modules`, so
+`sdk/smoke/pack.mjs` now resolves `@stellar/stellar-sdk` by package name
+instead of assuming `sdk/node_modules`; the hoisted layout broke the pack smoke
+check otherwise.
