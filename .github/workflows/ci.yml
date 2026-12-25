@@ -181,6 +181,7 @@ jobs:
         run: |
           cargo +nightly fuzz build lifecycle
           cargo +nightly fuzz build settlement
+          cargo +nightly fuzz build time_features
 
       # Issue #308: two targets share the old single-target budget (30 s on
       # PRs, 600 s nightly) instead of doubling it. Each runs even if the
@@ -202,6 +203,16 @@ jobs:
             cargo +nightly fuzz run settlement -- -max_total_time=300 -timeout=30
           else
             cargo +nightly fuzz run settlement -- -max_total_time=15 -timeout=30
+          fi
+
+      - name: Run time features fuzzer
+        if: success() || failure()
+        working-directory: contracts/escrow
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            cargo +nightly fuzz run time_features -- -max_total_time=300 -timeout=30
+          else
+            cargo +nightly fuzz run time_features -- -max_total_time=15 -timeout=30
           fi
 
       - name: Upload crash artifacts

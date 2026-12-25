@@ -27,15 +27,17 @@ use std::process::ExitCode;
 use std::string::String as StdString;
 
 use docforum_escrow::{
-    CreateItem, EscrowContract, EscrowContractClient, SettleAction, MAX_BATCH_SIZE,
-    MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_GET_ESCROWS, MAX_PAYEES, MAX_RELEASERS, MAX_SETTLE_OPS,
+    CreateItem, EscrowContract, EscrowContractClient, SettleAction, VestingSchedule,
+    MAX_BATCH_SIZE, MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_GET_ESCROWS, MAX_PAYEES, MAX_RELEASERS,
+    MAX_SETTLE_OPS,
 };
+use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
     contract, contracterror, contractimpl,
     testutils::{Address as _, Events as _, Ledger as _},
     token::StellarAssetClient,
     xdr::{Limits, ToXdr, WriteXdr},
-    Address, Env, String, Vec,
+    Address, BytesN, Env, String, Vec,
 };
 
 /// Format of the JSON this bench writes; `--out` consumers check it.
@@ -75,6 +77,7 @@ const PROFILE_METHOD: &str =
 struct Fixture<'a> {
     env: Env,
     client: EscrowContractClient<'a>,
+    contract: Address,
     pause_admin: Address,
     payer: Address,
     payee: Address,
@@ -113,6 +116,7 @@ fn fixture_with_allowlist_size(allowlist_size: u32) -> Fixture<'static> {
     Fixture {
         env,
         client,
+        contract,
         pause_admin,
         payer,
         payee,
@@ -819,6 +823,198 @@ fn profile_once() -> std::vec::Vec<Measurement> {
     );
     measurements.push(measure("cancel", &f.env, || {
         f.client.cancel(&id, &f.payer);
+    }));
+
+    let f = fixture();
+    let schedule = VestingSchedule {
+        start: 1_000,
+        end: 10_000,
+        cliff: Some(5_000),
+    };
+    measurements.push(measure("create_streamed_escrow", &f.env, || {
+        f.client.create_streamed_escrow(
+            &f.payer,
+            &f.payee,
+            &f.token,
+            &1_000,
+            &f.long_ref(),
+            &f.releaser,
+            &None,
+            &schedule,
+        );
+    }));
+
+    let f = fixture();
+    f.env.ledger().set_timestamp(1_000);
+    let schedule = VestingSchedule {
+        start: 1_000,
+        end: 10_000,
+        cliff: Some(5_000),
+    };
+    let id = f.client.create_streamed_escrow(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &1_000,
+        &f.long_ref(),
+        &f.releaser,
+        &None,
+        &schedule,
+    );
+    f.env.ledger().set_timestamp(5_000);
+    let (measurement, vesting) = measure_query("get_vesting", &f.env, || f.client.get_vesting(&id));
+    assert_eq!(vesting.total_amount, 1_000);
+    measurements.push(measurement);
+
+    let f = fixture();
+    f.env.ledger().set_timestamp(1_000);
+    let schedule = VestingSchedule {
+        start: 1_000,
+        end: 10_000,
+        cliff: Some(5_000),
+    };
+    let id = f.client.create_streamed_escrow(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &1_000,
+        &f.long_ref(),
+        &f.releaser,
+        &None,
+        &schedule,
+    );
+    f.env.ledger().set_timestamp(10_000);
+    measurements.push(measure("withdraw", &f.env, || {
+        f.client.withdraw(&id, &f.payee);
+    }));
+
+    let f = fixture();
+    f.env.ledger().set_timestamp(CREATED_AT);
+    measurements.push(measure("create_schedule", &f.env, || {
+        f.client.create_schedule(
+            &f.payer,
+            &f.payee,
+            &f.token,
+            &100,
+            &f.long_ref(),
+            &f.releaser,
+            &None,
+            &1_000,
+            &3,
+            &FUNDING_DEADLINE,
+        );
+    }));
+
+    let f = fixture();
+    f.env.ledger().set_timestamp(CREATED_AT);
+    let schedule_id = f.client.create_schedule(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &100,
+        &f.long_ref(),
+        &f.releaser,
+        &None,
+        &1_000,
+        &3,
+        &FUNDING_DEADLINE,
+    );
+    StellarAssetClient::new(&f.env, &f.token).approve(
+        &f.payer,
+        &f.contract,
+        &300,
+        &(f.env.ledger().get().sequence_number + 100_000),
+    );
+    f.env.ledger().set_timestamp(FUNDING_DEADLINE);
+    f.client.fund_next(&schedule_id);
+    f.env.ledger().set_timestamp(FUNDING_DEADLINE + 1_000);
+    f.client.fund_next(&schedule_id);
+    f.env.ledger().set_timestamp(FUNDING_DEADLINE + 2_000);
+    measurements.push(measure("fund_next", &f.env, || {
+        f.client.fund_next(&schedule_id);
+    }));
+
+    let f = fixture();
+    let schedule_id = f.client.create_schedule(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &100,
+        &f.long_ref(),
+        &f.releaser,
+        &None,
+        &1_000,
+        &3,
+        &FUNDING_DEADLINE,
+    );
+    measurements.push(measure("cancel_schedule", &f.env, || {
+        f.client.cancel_schedule(&schedule_id, &f.payer);
+    }));
+
+    let f = fixture();
+    let schedule_id = f.client.create_schedule(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &100,
+        &f.long_ref(),
+        &f.releaser,
+        &None,
+        &1_000,
+        &3,
+        &FUNDING_DEADLINE,
+    );
+    let (measurement, schedule) = measure_query("get_schedule", &f.env, || {
+        f.client.get_schedule(&schedule_id)
+    });
+    assert_eq!(schedule.periods_funded, 0);
+    measurements.push(measurement);
+
+    let f = fixture();
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let attester = BytesN::from_array(&f.env, signing_key.verifying_key().as_bytes());
+    let id = f.client.create_escrow_with_attester(
+        &f.payer,
+        &f.payee,
+        &f.token,
+        &1_000,
+        &f.long_ref(),
+        &f.releaser,
+        &None,
+        &false,
+        &None,
+        &Some(attester),
+    );
+    let mut message = b"docforum-escrow:release-attestation:v1".to_vec();
+    let strkey = f.contract.to_string();
+    let mut contract_bytes = [0u8; 56];
+    strkey.copy_into_slice(&mut contract_bytes);
+    message.extend_from_slice(&contract_bytes);
+    message.extend_from_slice(&f.env.ledger().network_id().to_array());
+    message.extend_from_slice(&id.to_be_bytes());
+    message.extend_from_slice(b"release");
+    let signature = signing_key.sign(&message);
+    let signature = BytesN::from_array(&f.env, &signature.to_bytes());
+    measurements.push(measure("release_with_attestation", &f.env, || {
+        f.client.release_with_attestation(&id, &signature);
+    }));
+
+    let f = fixture();
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let attester = BytesN::from_array(&f.env, signing_key.verifying_key().as_bytes());
+    measurements.push(measure("create_escrow_with_attester", &f.env, || {
+        f.client.create_escrow_with_attester(
+            &f.payer,
+            &f.payee,
+            &f.token,
+            &1_000,
+            &f.long_ref(),
+            &f.releaser,
+            &None,
+            &false,
+            &None,
+            &Some(attester.clone()),
+        );
     }));
 
     let f = fixture();

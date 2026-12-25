@@ -34,6 +34,8 @@ In scope — the settlement state machine in `contracts/escrow/src/`:
 | `release`, `release_with_approvals`, `settle_many` (Release op) | a declared fee is taken once, `floor(amount × fee_bps ÷ 10 000)` to the stored `fee_recipient`, the remainder to the stored `payee` (or split by basis points across the stored payee set); fee plus payee transfers sum to the stored amount |
 | `settle` | a split release charges the fee on the payee's share only; fee plus payee net plus refunded remainder equal the stored amount |
 | `refund`, `refund_with_approvals`, `cancel`, `settle_many` (Refund op), pooled `claim_refund` | no fee is computed and no transfer reaches `fee_recipient`; the stored `refund_to` (or the contributor) receives the full amount |
+| `get_vesting`, `withdraw`, `refund` (streamed) | withdrawn never exceeds vested or total; withdraw updates the escrow amount and liability by the paid amount; stream refund splits vested-unwithdrawn to the payee and the remainder to refund_to |
+| `create_schedule`, `fund_next`, `cancel_schedule`, `get_schedule` | one period is pulled and funded per successful `fund_next`, funded periods never exceed total periods, and cancelled schedules never fund |
 
 The properties are stated per method so each one is falsifiable by a single
 counterexample. The mapping to the threat model and ADRs is:
@@ -58,6 +60,13 @@ counterexample. The mapping to the threat model and ADRs is:
   `I7.release_fee_plus_payout_equals_the_stored_amount`,
   `I7.settle_charges_the_fee_on_the_payee_share_only`,
   `I7.refund_and_cancel_never_pay_fee_recipient`.
+- **Streamed vesting** (ADR 0012) —
+  `Vesting.withdrawn_never_exceeds_vested_or_total`,
+  `Vesting.withdraw_updates_amount_and_liability`,
+  `Vesting.refund_stream_split`.
+- **Recurring schedules** (ADR 0015) —
+  `Recurring.fund_next_one_period`, `Recurring.period_bounds`,
+  `Recurring.cancelled_never_funds`.
 
 The error discriminants each property relies on (`Unauthorized` 3,
 `NotFunded` 4, `BalanceMismatch` 6, `Overflow` 12, `ThresholdNotMet` 15,

@@ -8,14 +8,16 @@
 //
 // STATUS: this file is the property list for the formal-verification spike
 // (issue #101). It is written against the public entry points and error
-// discriminants of contracts/escrow/src/lib.rs, but it has NOT been executed
+// discriminants of the contract modules (for example errors.rs,
+// release_refund.rs and vesting.rs), but it has NOT been executed
 // against the contract: Certora Sunbeam needs a licensed toolchain and
 // credentials that this repository's CI does not have, so nothing here is
 // wired into .github/workflows/ci.yml. Do not describe these properties as
 // "proven" until a run is recorded in docs/formal-verification.md.
 //
 // Every property below names the entry point it constrains and the Error
-// discriminant (contracts/escrow/src/lib.rs) that makes a violating call
+// module and Error discriminant (contracts/escrow/src/errors.rs) that makes
+// a violating call
 // fail. Error codes are part of the ABI: see the `Error` enum. If you
 // renumber them, update this file.
 //
@@ -40,7 +42,7 @@
 //                to   = stored_escrow.payee.
 //   amount:      stored_escrow.amount — never a call argument.
 //   violated by: any path that derives the destination from an argument; the
-//                escrow has no such path (see `settle`, lib.rs).
+//                escrow has no such path (see `settle` in settle.rs).
 //   payload:     on success status becomes Released (1).
 
 // rule I1.refund_only_to_refund_to
@@ -348,6 +350,61 @@
 //   note:        pooled refunds are pull-based (`claim_refund`, rule
 //                I4.claim_refund_pays_exactly_the_recorded_amount_once)
 //                and pay no fee either; pooled escrows store none.
+
+// ---------------------------------------------------------------------------
+// Streamed vesting — vested and withdrawn conservation (ADR 0012).
+// ---------------------------------------------------------------------------
+
+// rule Vesting.withdrawn_never_exceeds_vested_or_total
+//   entry points: get_vesting, withdraw
+//   pre:         a funded streamed escrow
+//   establish:   withdrawn <= vested <= total; successful withdraw pays
+//                exactly vested - withdrawn and does not increase
+//                withdrawn above vested.
+//   violated by: a vested calculation or withdraw path that pays more than
+//                currently vested or more than total. The implementation
+//                returns Error::Overflow (12) or Error::NothingToWithdraw
+//                (49) for invalid/empty claim paths.
+//   note:        after settlement get_vesting's claimable amount is 0;
+//                withdraw on a settled stream fails Error::NotFunded (4).
+
+// rule Vesting.withdraw_updates_amount_and_liability
+//   entry point: withdraw
+//   establish:   on success the escrow amount and token liability each drop
+//                by exactly the paid amount; vested and total remain
+//                unchanged and withdrawn grows by the paid amount.
+//   violated by: paying an amount that is not deducted consistently from
+//                both the escrow and its liability.
+
+// rule Vesting.refund_stream_split
+//   entry point: refund
+//   establish:   a stream refund pays vested - withdrawn to the payee and
+//                the remainder to refund_to; after settlement both paths
+//                have no claimable amount.
+//   violated by: paying the full escrow amount to either destination or
+//                losing the already-withdrawn portion.
+
+// ---------------------------------------------------------------------------
+// Recurring schedules — at most one period per funding call.
+// ---------------------------------------------------------------------------
+
+// rule Recurring.fund_next_one_period
+//   entry point: fund_next
+//   establish:   a successful call creates at most one escrow and pulls
+//                exactly one period amount under the payer's allowance.
+//   violated by: funding multiple periods or pulling a different amount.
+
+// rule Recurring.period_bounds
+//   entry point: fund_next
+//   establish:   periods_funded <= total_periods; exhaustion is rejected
+//                and a further call cannot create an escrow.
+//   violated by: periods_funded exceeding total_periods or an escrow funded
+//                after the schedule is exhausted.
+
+// rule Recurring.cancelled_never_funds
+//   entry points: cancel_schedule, fund_next
+//   establish:   a cancelled schedule cannot successfully fund a period.
+//   violated by: fund_next succeeding after cancel_schedule.
 
 // ---------------------------------------------------------------------------
 // Assumptions (not proved; see docs/formal-verification.md "Assumptions")
