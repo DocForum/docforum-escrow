@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "docforum-releaser-account"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "docforum-escrow",
  "ed25519-dalek",
