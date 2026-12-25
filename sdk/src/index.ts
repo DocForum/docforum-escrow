@@ -142,7 +142,7 @@ export {
   type InstrumentationOptions,
 } from "./instrumentation.js";
 export { EscrowIndexerClient } from "./indexer-client.js";
-export type { EscrowIndexerClientConfig, EscrowPage, IndexedEscrow } from "./indexer-client.js";
+export type { EscrowEventPage, EscrowIndexerClientConfig, EscrowPage, IndexedEscrow, IndexedEscrowEvent } from "./indexer-client.js";
 export { FactoryClient, predictInstanceAddress } from "./factory.js";
 export {
   KNOWN_DEPLOYMENTS,
