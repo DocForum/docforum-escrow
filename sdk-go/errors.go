@@ -71,65 +71,70 @@ var (
 // the contract does not define them. Codes 21–25 and 35–59 are not contiguous
 // because the contract appends variants instead of renumbering them.
 var contractErrorNames = map[uint32]string{
-	1:  "NotFound",
-	2:  "InvalidAmount",
-	3:  "Unauthorized",
-	4:  "NotFunded",
-	5:  "InvalidRefundAfter",
-	6:  "BalanceMismatch",
-	7:  "ConditionRefTooLong",
-	8:  "DisallowedToken",
-	9:  "CallbackFailed",
-	12: "Overflow",
-	13: "InvalidThreshold",
-	14: "TooManyReleasers",
-	15: "ThresholdNotMet",
-	16: "DuplicateApprover",
-	17: "DuplicateReleaser",
-	18: "AcceptanceRequired",
-	19: "AcceptanceNotConfigured",
-	20: "AlreadyAccepted",
-	21: "InvalidRefundTo",
-	22: "InvalidReleaseNotBefore",
-	23: "ReleaseTooEarly",
-	24: "InvalidReleaser",
-	25: "BatchTooLarge",
-	26: "NotPooled",
-	27: "FundingDeadlinePassed",
-	28: "FundingTargetReached",
-	29: "FundingIncomplete",
-	30: "RefundNotOpen",
-	31: "AlreadyRefunded",
-	32: "NoContribution",
-	33: "NotSupportedForPooled",
-	34: "InvalidFundingDeadline",
-	35: "InvalidFee",
-	36: "Undeliverable",
-	37: "InvalidNewPayee",
-	38: "Paused",
-	39: "AlreadyPaused",
-	40: "NotPaused",
-	41: "InvalidPayeeList",
-	42: "TooManyPayees",
-	43: "DuplicatePayee",
-	44: "InvalidBasisPoints",
-	45: "SplitAmountOverflow",
-	46: "InvalidRefundExtension",
-	47: "PoolInsufficient",
-	48: "NotStreamed",
-	49: "InvalidVestingSchedule",
-	50: "NothingToWithdraw",
-	51: "StreamTopUpUnsupported",
-	52: "InvalidSettlementAmount",
-	53: "SettlementNotSupported",
-	54: "AttesterNotConfigured",
-	55: "ScheduleTooEarly",
-	56: "ScheduleComplete",
-	57: "ScheduleCancelled",
-	58: "AllowanceExhausted",
-	59: "InvalidSchedule",
-	60: "DuplicateConditionRef",
-	61: "InvalidReleaseDeadline",
+	1:    "NotFound",
+	2:    "InvalidAmount",
+	3:    "Unauthorized",
+	4:    "NotFunded",
+	5:    "InvalidRefundAfter",
+	6:    "BalanceMismatch",
+	7:    "ConditionRefTooLong",
+	8:    "DisallowedToken",
+	9:    "CallbackFailed",
+	12:   "Overflow",
+	13:   "InvalidThreshold",
+	14:   "TooManyReleasers",
+	15:   "ThresholdNotMet",
+	16:   "DuplicateApprover",
+	17:   "DuplicateReleaser",
+	18:   "AcceptanceRequired",
+	19:   "AcceptanceNotConfigured",
+	20:   "AlreadyAccepted",
+	21:   "InvalidRefundTo",
+	22:   "InvalidReleaseNotBefore",
+	23:   "ReleaseTooEarly",
+	24:   "InvalidReleaser",
+	25:   "BatchTooLarge",
+	26:   "NotPooled",
+	27:   "FundingDeadlinePassed",
+	28:   "FundingTargetReached",
+	29:   "FundingIncomplete",
+	30:   "RefundNotOpen",
+	31:   "AlreadyRefunded",
+	32:   "NoContribution",
+	33:   "NotSupportedForPooled",
+	34:   "InvalidFundingDeadline",
+	35:   "InvalidFee",
+	36:   "Undeliverable",
+	37:   "InvalidNewPayee",
+	38:   "Paused",
+	39:   "AlreadyPaused",
+	40:   "NotPaused",
+	41:   "InvalidPayeeList",
+	42:   "TooManyPayees",
+	43:   "DuplicatePayee",
+	44:   "InvalidBasisPoints",
+	45:   "SplitAmountOverflow",
+	46:   "InvalidRefundExtension",
+	47:   "PoolInsufficient",
+	48:   "NotStreamed",
+	49:   "InvalidVestingSchedule",
+	50:   "NothingToWithdraw",
+	51:   "StreamTopUpUnsupported",
+	52:   "InvalidSettlementAmount",
+	53:   "SettlementNotSupported",
+	54:   "AttesterNotConfigured",
+	55:   "ScheduleTooEarly",
+	56:   "ScheduleComplete",
+	57:   "ScheduleCancelled",
+	58:   "AllowanceExhausted",
+	59:   "InvalidSchedule",
+	60:   "DuplicateConditionRef",
+	61:   "InvalidReleaseDeadline",
+	2100: "NotMilestone",
+	2101: "InvalidMilestoneSchedule",
+	2102: "InvalidMilestoneIndex",
+	2103: "MilestoneAlreadyReleased",
+	2104: "MilestoneTopUpUnsupported",
 }
 
 // ContractError is an error returned by the escrow contract. Code matches the
@@ -171,63 +176,68 @@ func (e *ContractError) Is(target error) bool {
 // pointers so errors.Is can compare codes, and errors.As works on any concrete
 // *ContractError returned by the client.
 var (
-	ErrNotFound                = NewContractError(1)
-	ErrInvalidAmount           = NewContractError(2)
-	ErrUnauthorized            = NewContractError(3)
-	ErrNotFunded               = NewContractError(4)
-	ErrInvalidRefundAfter      = NewContractError(5)
-	ErrBalanceMismatch         = NewContractError(6)
-	ErrConditionRefTooLong     = NewContractError(7)
-	ErrDisallowedToken         = NewContractError(8)
-	ErrCallbackFailed          = NewContractError(9)
-	ErrOverflow                = NewContractError(12)
-	ErrInvalidThreshold        = NewContractError(13)
-	ErrTooManyReleasers        = NewContractError(14)
-	ErrThresholdNotMet         = NewContractError(15)
-	ErrDuplicateApprover       = NewContractError(16)
-	ErrDuplicateReleaser       = NewContractError(17)
-	ErrAcceptanceRequired      = NewContractError(18)
-	ErrAcceptanceNotConfigured = NewContractError(19)
-	ErrAlreadyAccepted         = NewContractError(20)
-	ErrInvalidRefundTo         = NewContractError(21)
-	ErrInvalidReleaseNotBefore = NewContractError(22)
-	ErrReleaseTooEarly         = NewContractError(23)
-	ErrInvalidReleaser         = NewContractError(24)
-	ErrBatchTooLarge           = NewContractError(25)
-	ErrNotPooled               = NewContractError(26)
-	ErrFundingDeadlinePassed   = NewContractError(27)
-	ErrFundingTargetReached    = NewContractError(28)
-	ErrFundingIncomplete       = NewContractError(29)
-	ErrRefundNotOpen           = NewContractError(30)
-	ErrAlreadyRefunded         = NewContractError(31)
-	ErrNoContribution          = NewContractError(32)
-	ErrNotSupportedForPooled   = NewContractError(33)
-	ErrInvalidFundingDeadline  = NewContractError(34)
-	ErrInvalidFee              = NewContractError(35)
-	ErrUndeliverable           = NewContractError(36)
-	ErrInvalidNewPayee         = NewContractError(37)
-	ErrPaused                  = NewContractError(38)
-	ErrAlreadyPaused           = NewContractError(39)
-	ErrNotPaused               = NewContractError(40)
-	ErrInvalidPayeeList        = NewContractError(41)
-	ErrTooManyPayees           = NewContractError(42)
-	ErrDuplicatePayee          = NewContractError(43)
-	ErrInvalidBasisPoints      = NewContractError(44)
-	ErrSplitAmountOverflow     = NewContractError(45)
-	ErrInvalidRefundExtension  = NewContractError(46)
-	ErrPoolInsufficient        = NewContractError(47)
-	ErrNotStreamed             = NewContractError(48)
-	ErrInvalidVestingSchedule  = NewContractError(49)
-	ErrNothingToWithdraw       = NewContractError(50)
-	ErrStreamTopUpUnsupported  = NewContractError(51)
-	ErrInvalidSettlementAmount = NewContractError(52)
-	ErrSettlementNotSupported  = NewContractError(53)
-	ErrAttesterNotConfigured   = NewContractError(54)
-	ErrScheduleTooEarly        = NewContractError(55)
-	ErrScheduleComplete        = NewContractError(56)
-	ErrScheduleCancelled       = NewContractError(57)
-	ErrAllowanceExhausted      = NewContractError(58)
-	ErrInvalidSchedule         = NewContractError(59)
-	ErrDuplicateConditionRef   = NewContractError(60)
-	ErrInvalidReleaseDeadline  = NewContractError(61)
+	ErrNotFound                  = NewContractError(1)
+	ErrInvalidAmount             = NewContractError(2)
+	ErrUnauthorized              = NewContractError(3)
+	ErrNotFunded                 = NewContractError(4)
+	ErrInvalidRefundAfter        = NewContractError(5)
+	ErrBalanceMismatch           = NewContractError(6)
+	ErrConditionRefTooLong       = NewContractError(7)
+	ErrDisallowedToken           = NewContractError(8)
+	ErrCallbackFailed            = NewContractError(9)
+	ErrOverflow                  = NewContractError(12)
+	ErrInvalidThreshold          = NewContractError(13)
+	ErrTooManyReleasers          = NewContractError(14)
+	ErrThresholdNotMet           = NewContractError(15)
+	ErrDuplicateApprover         = NewContractError(16)
+	ErrDuplicateReleaser         = NewContractError(17)
+	ErrAcceptanceRequired        = NewContractError(18)
+	ErrAcceptanceNotConfigured   = NewContractError(19)
+	ErrAlreadyAccepted           = NewContractError(20)
+	ErrInvalidRefundTo           = NewContractError(21)
+	ErrInvalidReleaseNotBefore   = NewContractError(22)
+	ErrReleaseTooEarly           = NewContractError(23)
+	ErrInvalidReleaser           = NewContractError(24)
+	ErrBatchTooLarge             = NewContractError(25)
+	ErrNotPooled                 = NewContractError(26)
+	ErrFundingDeadlinePassed     = NewContractError(27)
+	ErrFundingTargetReached      = NewContractError(28)
+	ErrFundingIncomplete         = NewContractError(29)
+	ErrRefundNotOpen             = NewContractError(30)
+	ErrAlreadyRefunded           = NewContractError(31)
+	ErrNoContribution            = NewContractError(32)
+	ErrNotSupportedForPooled     = NewContractError(33)
+	ErrInvalidFundingDeadline    = NewContractError(34)
+	ErrInvalidFee                = NewContractError(35)
+	ErrUndeliverable             = NewContractError(36)
+	ErrInvalidNewPayee           = NewContractError(37)
+	ErrPaused                    = NewContractError(38)
+	ErrAlreadyPaused             = NewContractError(39)
+	ErrNotPaused                 = NewContractError(40)
+	ErrInvalidPayeeList          = NewContractError(41)
+	ErrTooManyPayees             = NewContractError(42)
+	ErrDuplicatePayee            = NewContractError(43)
+	ErrInvalidBasisPoints        = NewContractError(44)
+	ErrSplitAmountOverflow       = NewContractError(45)
+	ErrInvalidRefundExtension    = NewContractError(46)
+	ErrPoolInsufficient          = NewContractError(47)
+	ErrNotStreamed               = NewContractError(48)
+	ErrInvalidVestingSchedule    = NewContractError(49)
+	ErrNothingToWithdraw         = NewContractError(50)
+	ErrStreamTopUpUnsupported    = NewContractError(51)
+	ErrInvalidSettlementAmount   = NewContractError(52)
+	ErrSettlementNotSupported    = NewContractError(53)
+	ErrAttesterNotConfigured     = NewContractError(54)
+	ErrScheduleTooEarly          = NewContractError(55)
+	ErrScheduleComplete          = NewContractError(56)
+	ErrScheduleCancelled         = NewContractError(57)
+	ErrAllowanceExhausted        = NewContractError(58)
+	ErrInvalidSchedule           = NewContractError(59)
+	ErrDuplicateConditionRef     = NewContractError(60)
+	ErrInvalidReleaseDeadline    = NewContractError(61)
+	ErrNotMilestone              = NewContractError(2100)
+	ErrInvalidMilestoneSchedule  = NewContractError(2101)
+	ErrInvalidMilestoneIndex     = NewContractError(2102)
+	ErrMilestoneAlreadyReleased  = NewContractError(2103)
+	ErrMilestoneTopUpUnsupported = NewContractError(2104)
 )

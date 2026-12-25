@@ -25,8 +25,9 @@ passphrase (``ARCHITECTURE_ESSENTIALS.md`` hard rule 4).
 
 from __future__ import annotations
 
+import re
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from stellar_sdk import (
@@ -47,6 +48,8 @@ from stellar_sdk.exceptions import (
     SdkError,
 )
 from stellar_sdk.soroban_rpc import (
+    EventFilter,
+    EventFilterType,
     GetTransactionResponse,
     GetTransactionStatus,
     SendTransactionStatus,
@@ -60,6 +63,7 @@ from .contract_version import (
 )
 from .errors import (
     EscrowError,
+    EventCursorExpiredError,
     InvalidArgumentError,
     NetworkMismatchError,
     RequestTimeoutError,
@@ -73,6 +77,7 @@ from .errors import (
     contract_error,
     to_escrow_error,
 )
+from .events import EscrowEvent, EventPage, decode_event
 from .types import (
     CreateEscrowResult,
     Escrow,
@@ -674,6 +679,101 @@ class EscrowClient:
     def get_escrow(self, escrow_id: int) -> Escrow:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
+
+    def get_events(
+        self,
+        *,
+        start_ledger: int | None = None,
+        cursor: str | None = None,
+        types: Sequence[str] | None = None,
+        escrow_id: int | None = None,
+        limit: int = 100,
+    ) -> EventPage:
+        """Fetch one page of contract-scoped, decoded Soroban events."""
+        if (start_ledger is None) == (cursor is None):
+            raise InvalidArgumentError("provide exactly one of start_ledger or cursor")
+        if start_ledger is not None and (
+            isinstance(start_ledger, bool) or not isinstance(start_ledger, int) or start_ledger < 1
+        ):
+            raise InvalidArgumentError("start_ledger must be a positive integer")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):
+            raise InvalidArgumentError("cursor must be a non-empty string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise InvalidArgumentError("limit must be an integer between 1 and 1000")
+        if escrow_id is not None:
+            sv.u64("escrow_id", escrow_id)
+        if types is not None and (
+            isinstance(types, (str, bytes))
+            or not isinstance(types, Sequence)
+            or any(not isinstance(item, str) or not item for item in types)
+        ):
+            raise InvalidArgumentError("types must be a sequence of non-empty event type strings")
+        filters = [EventFilter(type=EventFilterType.CONTRACT, contractIds=[self.contract_id])]
+        try:
+            response = self.server.get_events(
+                start_ledger=start_ledger, cursor=cursor, filters=filters, limit=limit
+            )
+        except (BaseRequestError, SdkError) as exc:
+            if re.search(
+                r"cursor.{0,50}(older|retention|oldest)|(older|oldest).{0,50}"
+                r"(cursor|ledger|retention)|start.?ledger.{0,50}(oldest|retention)",
+                str(exc),
+                re.IGNORECASE,
+            ):
+                raise EventCursorExpiredError(
+                    "The event cursor or starting ledger is outside the RPC retention window."
+                ) from exc
+            raise to_escrow_error(exc) from exc
+        decoded_items: list[EscrowEvent] = []
+        for item in response.events:
+            # The RPC query is already scoped to this contract. Some SDK
+            # response versions omit contract_id or expose event type as an
+            # enum rather than a plain string, so normalize only fields that
+            # are present instead of dropping valid contract events.
+            event_contract = getattr(item, "contract_id", None)
+            if event_contract is not None and str(event_contract) != self.contract_id:
+                continue
+            event_kind = getattr(item, "event_type", getattr(item, "type", "contract"))
+            event_kind = getattr(event_kind, "value", event_kind)
+            if str(event_kind).lower().split(".")[-1] != "contract":
+                continue
+            decoded_items.append(decode_event(item))
+        decoded = tuple(decoded_items)
+        if types is not None:
+            requested = set(types)
+            decoded = tuple(e for e in decoded if e.type in requested or e.event_name in requested)
+        if escrow_id is not None:
+            decoded = tuple(e for e in decoded if e.escrow_id == escrow_id)
+        return EventPage(events=decoded, next_cursor=response.cursor)
+
+    def iter_events(
+        self,
+        *,
+        start_ledger: int | None = None,
+        cursor: str | None = None,
+        types: Sequence[str] | None = None,
+        escrow_id: int | None = None,
+        limit: int = 100,
+    ) -> Iterator[EscrowEvent]:
+        """Yield matching events while following RPC cursors until exhausted."""
+        if (start_ledger is None) == (cursor is None):
+            raise InvalidArgumentError("provide exactly one of start_ledger or cursor")
+        current_cursor, current_ledger = cursor, start_ledger
+        seen_cursors: set[str] = set()
+        while True:
+            page = self.get_events(
+                start_ledger=current_ledger,
+                cursor=current_cursor,
+                types=types,
+                escrow_id=escrow_id,
+                limit=limit,
+            )
+            yield from page.events
+            next_cursor = page.next_cursor
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == current_cursor:
+                break
+            seen_cursors.add(next_cursor)
+            current_cursor, current_ledger = next_cursor, None
 
     def get_vesting(self, escrow_id: int) -> VestingInfo:
         """Current schedule and vested/withdrawn/claimable amounts for a stream.

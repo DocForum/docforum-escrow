@@ -36,6 +36,7 @@ __all__ = [
     "SimulationFailure",
     "SubmissionFailure",
     "RequestTimeoutError",
+    "EventCursorExpiredError",
     "VersionUnavailableError",
     "UnsupportedContractVersionError",
     "contract_error",
@@ -101,6 +102,11 @@ __all__ = [
     "AllowanceExhaustedError",
     "InvalidScheduleError",
     "InvalidReleaseDeadlineError",
+    "NotMilestoneError",
+    "InvalidMilestoneScheduleError",
+    "InvalidMilestoneIndexError",
+    "MilestoneAlreadyReleasedError",
+    "MilestoneTopUpUnsupportedError",
 ]
 
 # The contract's `Error` enum. tests/test_errors.py checks this against
@@ -165,6 +171,11 @@ CONTRACT_ERROR_NAMES: dict[int, str] = {
     59: "InvalidSchedule",
     60: "DuplicateConditionRef",
     61: "InvalidReleaseDeadline",
+    2100: "NotMilestone",
+    2101: "InvalidMilestoneSchedule",
+    2102: "InvalidMilestoneIndex",
+    2103: "MilestoneAlreadyReleased",
+    2104: "MilestoneTopUpUnsupported",
 }
 
 
@@ -233,6 +244,10 @@ class SubmissionFailure(EscrowError):
 
 class RequestTimeoutError(EscrowError):
     """The RPC request, or the wait for the transaction, timed out."""
+
+
+class EventCursorExpiredError(EscrowError):
+    """The requested Soroban RPC event cursor is older than retained history."""
 
 
 class ContractError(EscrowError):
@@ -667,6 +682,41 @@ class InvalidReleaseDeadlineError(ContractError):
 
     code = 61
     contract_error = "InvalidReleaseDeadline"
+
+
+class NotMilestoneError(ContractError):
+    """Contract error 2100: ``NotMilestone``."""
+
+    code = 2100
+    contract_error = "NotMilestone"
+
+
+class InvalidMilestoneScheduleError(ContractError):
+    """Contract error 2101: ``InvalidMilestoneSchedule``."""
+
+    code = 2101
+    contract_error = "InvalidMilestoneSchedule"
+
+
+class InvalidMilestoneIndexError(ContractError):
+    """Contract error 2102: ``InvalidMilestoneIndex``."""
+
+    code = 2102
+    contract_error = "InvalidMilestoneIndex"
+
+
+class MilestoneAlreadyReleasedError(ContractError):
+    """Contract error 2103: ``MilestoneAlreadyReleased``."""
+
+    code = 2103
+    contract_error = "MilestoneAlreadyReleased"
+
+
+class MilestoneTopUpUnsupportedError(ContractError):
+    """Contract error 2104: ``MilestoneTopUpUnsupported``."""
+
+    code = 2104
+    contract_error = "MilestoneTopUpUnsupported"
 
 
 _CLASSES: dict[int, type[ContractError]] = {
