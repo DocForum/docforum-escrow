@@ -18,6 +18,7 @@ export function isTerminalStatus(status: EscrowStatus | undefined | null): boole
     case "Cancelled":
       return true;
     case "Funded":
+    case "PartiallyReleased":
       return false;
     default: {
       // Exhaustiveness guard: an unclassified status is a compile error here.
