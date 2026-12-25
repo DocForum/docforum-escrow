@@ -34,8 +34,11 @@ jobs:
           node scripts/check-surface-docs.mjs
 
   # Issue #549: the documented release step needs a changeset config and a
-  # CLI. Run the same command contributors run, so a pending .changeset/*.md
-  # file that no longer parses fails the PR instead of the release.
+  # CLI. Run `changeset version` so a pending .changeset/*.md file that no
+  # longer parses fails the PR instead of the release. `changeset status`
+  # needs a local `main` branch, which a PR checkout does not have, and fails
+  # any PR that touches `sdk/` without a changeset. `changeset version` edits
+  # files, but only in this throwaway checkout.
   changesets:
     name: Changesets (pending files parse)
     runs-on: ubuntu-latest
@@ -55,8 +58,8 @@ jobs:
       - name: Install the pinned changesets CLI
         run: npm ci --ignore-scripts
 
-      - name: Pending changesets parse and plan a release
-        run: npm run changeset:status
+      - name: Pending changesets parse
+        run: npx --no-install changeset version
 
   # Issue #581: typecheck, test and bundle the GitHub Action when its
   # implementation or the SDK source it imports changes.

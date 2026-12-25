@@ -7,7 +7,9 @@ in the existing root `.changeset/` directory (moving them would have collided
 with every open PR). `npx changeset version` now bumps `sdk/package.json` and
 writes `sdk/CHANGELOG.md`; the version bump itself is still a maintainer step
 and is not committed here. Added a CI job (`Changesets (pending files parse)`)
-that runs `changeset status`, so a malformed pending changeset fails the PR, and
+that runs `npx --no-install changeset version`, so a malformed pending changeset
+fails the PR without needing a local `main` branch or a changeset in every PR
+that touches `sdk/`; it edits files only in the throwaway CI checkout. Also
 updated the Releasing section of `CONTRIBUTING.md` with the exact commands.
 `packages/escrow-react` stays outside changesets (versioned by hand, as
 documented). Also fixed the release workflow's tag prefix: `release-sdk.yml`

@@ -269,8 +269,11 @@ git tag sdk-v<version>  # then push the tag to trigger the release workflow
 
 Don't commit the `changeset version` output as part of a feature PR — that is
 the release manager's step. `packages/escrow-react` is versioned by hand (see
-below); changesets cover the SDK only. CI runs `npx changeset status` on every
-PR, so a pending changeset that does not parse fails before merge.
+below); changesets cover the SDK only. CI runs
+`npx --no-install changeset version` on every PR, so a pending changeset that
+does not parse fails before merge. This only checks that the pending files
+parse: it edits files in the throwaway CI checkout and does not require a
+changeset for every PR.
 
 The root `package-lock.json` also records the SDK's dependency set, because
 `sdk/` is an npm workspace of the root. Run `npm install` in the repository
