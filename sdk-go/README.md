@@ -100,6 +100,46 @@ func main() {
 }
 ```
 
+## Retry-safe creation
+
+Set `UniqueRef: true` to use the contract's on-chain `(payer, condition_ref)`
+uniqueness index. A retry after a timed-out or lost response cannot create a
+second escrow: the duplicate attempt returns the typed
+`ErrDuplicateConditionRef` error, and `GetUniqueEscrow` recovers the original
+id. Keep `UniqueRef` false (the default) to retain the existing
+`create_escrow` behavior.
+
+```go
+params := escrow.CreateEscrowParams{
+    Payer:        signer.Address(),
+    Payee:        payee,
+    Token:        token,
+    Amount:       big.NewInt(10_000_000),
+    ConditionRef: "invoice-42",
+    Releaser:     signer.Address(),
+    UniqueRef:    true,
+}
+
+created, err := client.CreateEscrow(ctx, params)
+if errors.Is(err, escrow.ErrDuplicateConditionRef) {
+    // A previous attempt may have committed even though its response was lost.
+    id, lookupErr := client.GetUniqueEscrow(ctx, signer.Address(), params.ConditionRef)
+    if lookupErr != nil {
+        return lookupErr
+    }
+    if id == nil {
+        return fmt.Errorf("duplicate condition reference has no indexed escrow")
+    }
+    created.EscrowID = *id
+} else if err != nil {
+    return err
+}
+```
+
+The uniqueness index is scoped to the payer and condition reference. Use the
+same pair on every retry; changing either value represents a different create
+request. This does not make non-unique `CreateEscrow` calls idempotent.
+
 ### Configuration defaults
 
 | Field | Default |
@@ -131,7 +171,7 @@ func New(Config) (*Client, error)
 func (*Client) CheckNetwork(ctx context.Context) error
 func (*Client) ContractID() string
 
-func (*Client) CreateEscrow(ctx context.Context, CreateEscrowParams) (CreateEscrowResult, error)
+func (*Client) CreateEscrow(ctx context.Context, CreateEscrowParams) (CreateEscrowResult, error) // UniqueRef opts into idempotency
 func (*Client) CreateEscrowWithReleasers(ctx context.Context, CreateEscrowWithReleasersParams) (CreateEscrowResult, error)
 func (*Client) CreateEscrowWithReleaseTime(ctx context.Context, CreateEscrowWithReleaseTimeParams) (CreateEscrowResult, error)
 func (*Client) CreateEscrowWithAcceptance(ctx context.Context, CreateEscrowWithAcceptanceParams) (CreateEscrowResult, error)
@@ -140,6 +180,7 @@ func (*Client) Cancel(ctx context.Context, escrowID uint64, payer Signer) (TxRes
 func (*Client) TransferPayee(ctx context.Context, escrowID uint64, currentPayee Signer, newPayee string) (TxResult, error)
 func (*Client) GetStatus(ctx context.Context, escrowID uint64) (EscrowStatus, error)
 func (*Client) GetEscrow(ctx context.Context, escrowID uint64) (Escrow, error)
+func (*Client) GetUniqueEscrow(ctx context.Context, payer, conditionRef string) (*uint64, error)
 func (*Client) GetEscrows(ctx context.Context, ids []uint64) (map[uint64]*Escrow, error)
 func (*Client) NextEscrowID(ctx context.Context) (uint64, error)
 func (*Client) GetAllowedTokens(ctx context.Context) ([]string, error)

@@ -371,12 +371,14 @@ jobs:
       - name: cargo test
         run: cargo test
 
-      - name: cargo test (proptest state-machine, bounded)
+      # Issue #307: model.rs runs both the single and pooled state machines;
+      # PROPTEST_CASES applies the same bounded budget to each property.
+      - name: cargo test (proptest state machines, bounded)
         env:
           PROPTEST_CASES: '64'
         run: cargo test --test model -- --nocapture
 
-      - name: cargo test (proptest state-machine, nightly)
+      - name: cargo test (proptest state machines, nightly)
         if: github.event_name == 'schedule'
         env:
           PROPTEST_CASES: '4096'
@@ -498,6 +500,14 @@ jobs:
           toolchain: 1.96.0
           targets: wasm32v1-none
 
+      # Scout's build script installs dylint-link on this nightly without a
+      # version or --locked, so a new upstream release can break the job.
+      # Keep the nightly in step with TOOLCHAIN in cargo-scout-audit's build.rs.
+      - name: Pin the dylint-link that Scout installs
+        run: |
+          rustup toolchain install nightly-2025-09-18 --profile minimal --no-self-update
+          "$GITHUB_WORKSPACE/scripts/pin-scout-dylint-link.sh" nightly-2025-09-18 6.7.0
+
       # Installed fresh on every run, with no cache. Caching ~/.cargo/git
       # restored stale prebuilt detector artifacts (every run then failed to
       # compile the crate and reported zero findings), and caching only
@@ -538,6 +548,10 @@ jobs:
       # allowed on those functions only, so the detectors stay on everywhere
       # else.
       - name: Run Scout
+        env:
+          # dylint builds its driver in a temporary project with no lockfile,
+          # on the same nightly. Pick versions that support that rustc.
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
         run: |
           mkdir -p scout-report
           cargo scout-audit \
