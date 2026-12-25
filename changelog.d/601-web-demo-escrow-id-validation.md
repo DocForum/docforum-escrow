@@ -1,0 +1,1 @@
+Issue #601 (Phase E6): the browser demo now treats blank, malformed, and negative escrow ids as invalid instead of silently querying escrow 0. Invalid input disables the escrow read and displays an accessible inline validation message; valid zero remains supported.
