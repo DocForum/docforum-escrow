@@ -1,0 +1,1 @@
+Issue #548 (Phase E6): `EscrowIndexerClient.listEscrows` takes a single status or a status list (plus the existing `token`), all combined with AND, and `listEscrowEvents(escrowId, { first, after })` pages an escrow's event history (`action`, `transactionHash`, `ledger`) ordered by ledger. No contract change.
