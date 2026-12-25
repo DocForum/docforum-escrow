@@ -24,6 +24,9 @@ use soroban_sdk::{
     Address, Env, IntoVal, InvokeError, String, Vec,
 };
 
+#[path = "common/auth.rs"]
+mod auth;
+
 /// Ledger close time at escrow creation.
 const CREATED_AT: u64 = 1_000;
 /// The escrow's optional timeout deadline — always strictly after CREATED_AT.
@@ -345,6 +348,198 @@ fn pause_requires_the_custodian_s_own_signature() {
 
     assert!(f.client.try_pause(&f.custodian).is_err());
     assert!(!f.client.is_paused());
+}
+
+// --- exact authorization trees (issue #526) ---
+//
+// `pause`/`unpause` must be signed by the custodian and nobody else
+// (docs/adr/0011). `mock_all_auths` accepts any signer, so these tests
+// authorize ONLY the call under test, with the exact tree, and check what the
+// host recorded.
+
+/// Asserts a `try_*` call failed in the host's authorization check (the
+/// signature was missing or did not match), not with a contract `Error`.
+fn assert_auth_failure<T: core::fmt::Debug, E: core::fmt::Debug>(
+    result: Result<Result<T, E>, Result<Error, InvokeError>>,
+) {
+    match result {
+        Err(Err(_)) => {}
+        other => panic!("expected an authorization failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn pause_records_only_the_custodians_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let f = deploy(&env);
+
+    let pause = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "pause",
+        args: (&f.custodian,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.custodian,
+        invoke: &pause,
+    }]);
+
+    f.client.pause(&f.custodian);
+
+    // One signer, the custodian, for exactly `pause(custodian)`: no payer,
+    // no token transfer, no extra party.
+    auth::assert_auth_tree(&env, &f.custodian, &pause);
+    assert!(f.client.is_paused());
+}
+
+#[test]
+fn unpause_records_only_the_custodians_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup and the pause, not the call under test
+    let f = deploy(&env);
+    f.client.pause(&f.custodian);
+
+    let unpause = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "unpause",
+        args: (&f.custodian,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.custodian,
+        invoke: &unpause,
+    }]);
+
+    f.client.unpause(&f.custodian);
+
+    auth::assert_auth_tree(&env, &f.custodian, &unpause);
+    assert!(!f.client.is_paused());
+}
+
+#[test]
+fn another_addresss_authorization_cannot_pause() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let f = deploy(&env);
+    let stranger = Address::generate(&env);
+
+    for outsider in [&f.payer, &f.payee, &f.releaser, &stranger] {
+        // The outsider signs the custodian's exact call: the custodian never
+        // authorized it, so the host refuses.
+        let as_custodian = MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "pause",
+            args: (&f.custodian,).into_val(&env),
+            sub_invokes: &[],
+        };
+        env.mock_auths(&[MockAuth {
+            address: outsider,
+            invoke: &as_custodian,
+        }]);
+        assert_auth_failure(f.client.try_pause(&f.custodian));
+
+        // The outsider signs as itself: the signature is valid, but the
+        // address is not the custodian.
+        let as_self = MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "pause",
+            args: (outsider,).into_val(&env),
+            sub_invokes: &[],
+        };
+        env.mock_auths(&[MockAuth {
+            address: outsider,
+            invoke: &as_self,
+        }]);
+        assert_contract_error(f.client.try_pause(outsider), Error::Unauthorized);
+    }
+    assert!(!f.client.is_paused());
+}
+
+#[test]
+fn another_addresss_authorization_cannot_unpause() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup and the pause
+    let f = deploy(&env);
+    f.client.pause(&f.custodian);
+    let stranger = Address::generate(&env);
+
+    for outsider in [&f.payer, &f.payee, &f.releaser, &stranger] {
+        let as_custodian = MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "unpause",
+            args: (&f.custodian,).into_val(&env),
+            sub_invokes: &[],
+        };
+        env.mock_auths(&[MockAuth {
+            address: outsider,
+            invoke: &as_custodian,
+        }]);
+        assert_auth_failure(f.client.try_unpause(&f.custodian));
+
+        let as_self = MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "unpause",
+            args: (outsider,).into_val(&env),
+            sub_invokes: &[],
+        };
+        env.mock_auths(&[MockAuth {
+            address: outsider,
+            invoke: &as_self,
+        }]);
+        assert_contract_error(f.client.try_unpause(outsider), Error::Unauthorized);
+    }
+    assert!(f.client.is_paused());
+}
+
+#[test]
+fn the_custodian_must_sign_this_exact_call() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let f = deploy(&env);
+
+    // The custodian signs, but for a different function, or for different
+    // arguments: neither covers `pause(custodian)`.
+    let wrong_function = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "unpause",
+        args: (&f.custodian,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.custodian,
+        invoke: &wrong_function,
+    }]);
+    assert_auth_failure(f.client.try_pause(&f.custodian));
+
+    let wrong_args = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "pause",
+        args: (&f.payer,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.custodian,
+        invoke: &wrong_args,
+    }]);
+    assert_auth_failure(f.client.try_pause(&f.custodian));
+    assert!(!f.client.is_paused());
+
+    // The same holds for unpause.
+    env.mock_all_auths();
+    f.client.pause(&f.custodian);
+    let wrong_function = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "pause",
+        args: (&f.custodian,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.custodian,
+        invoke: &wrong_function,
+    }]);
+    assert_auth_failure(f.client.try_unpause(&f.custodian));
+    assert!(f.client.is_paused());
 }
 
 // --- paused blocks every deposit path, and touches nothing ---
