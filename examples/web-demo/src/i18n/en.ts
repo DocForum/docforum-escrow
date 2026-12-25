@@ -46,6 +46,7 @@ export const en = {
 
   escrowHeading: "Escrow",
   escrowId: "Escrow id",
+  invalidEscrowId: "Enter a valid, non-negative integer escrow id.",
   refresh: "Refresh",
   loading: "Loading…",
   statusLine: "Status: {status}",

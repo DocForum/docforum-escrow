@@ -287,22 +287,33 @@ export function App() {
   const [refundTo, setRefundTo] = useState("");
   const [requiresAcceptance, setRequiresAcceptance] = useState(true);
 
-  const escrowId = useMemo(() => {
+  const escrowId = useMemo<bigint | undefined>(() => {
+    const trimmed = escrowIdText.trim();
+    if (trimmed === "") return undefined;
     try {
-      return BigInt(escrowIdText);
+      const parsed = BigInt(trimmed);
+      return parsed >= 0n ? parsed : undefined;
     } catch {
-      return 0n;
+      return undefined;
     }
   }, [escrowIdText]);
 
   const viewer = signer ? signerAddress(signer) : undefined;
-  const { data: escrow, isPending, error, refetch } = useEscrow(escrowId, {
-    enabled: configured,
+  const { data: escrow, isPending, error, refetch } = useEscrow(escrowId ?? 0n, {
+    enabled: configured && escrowId !== undefined,
   });
   const timeline = useEscrowTimeline(escrow);
   const actions = useEscrowActions(signer);
-  const releaseCheck = useSettlementCheck(escrowId, { action: "release", caller: viewer, enabled: configured });
-  const refundCheck = useSettlementCheck(escrowId, { action: "refund", caller: viewer, enabled: configured });
+  const releaseCheck = useSettlementCheck(escrowId ?? 0n, {
+    action: "release",
+    caller: viewer,
+    enabled: configured && escrowId !== undefined,
+  });
+  const refundCheck = useSettlementCheck(escrowId ?? 0n, {
+    action: "refund",
+    caller: viewer,
+    enabled: configured && escrowId !== undefined,
+  });
   const releaseCheckResult = releaseCheck.data;
   const refundCheckResult = refundCheck.data;
 
@@ -344,6 +355,10 @@ export function App() {
   async function act(kind: "release" | "refund" | "accept" | "cancel") {
     setLastAction(undefined);
     try {
+      if (escrowId === undefined) {
+        setLastAction((tr) => tr("invalidEscrowId"));
+        return;
+      }
       const result =
         kind === "release"
           ? await actions.release(escrowId)
@@ -591,13 +606,25 @@ export function App() {
       <section>
         <h2>{t("escrowHeading")}</h2>
         <label>
-          {t("escrowId")} <input value={escrowIdText} onChange={(event) => setEscrowIdText(event.target.value)} />
+          {t("escrowId")}{" "}
+          <input
+            inputMode="numeric"
+            value={escrowIdText}
+            onChange={(event) => setEscrowIdText(event.target.value)}
+            aria-invalid={escrowId === undefined}
+            aria-describedby="escrow-id-validation"
+          />
         </label>
-        <button onClick={() => void refetch()}>{t("refresh")}</button>
+        <p id="escrow-id-validation" role={escrowId === undefined ? "alert" : undefined}>
+          {escrowId === undefined ? t("invalidEscrowId") : ""}
+        </p>
+        <button disabled={escrowId === undefined || !configured} onClick={() => void refetch()}>
+          {t("refresh")}
+        </button>
 
-        {isPending && <p>{t("loading")}</p>}
-        {error && <p role="alert">{error.message}</p>}
-        {escrow && (
+        {configured && escrowId !== undefined && isPending && <p>{t("loading")}</p>}
+        {escrowId !== undefined && error && <p role="alert">{error.message}</p>}
+        {escrowId !== undefined && escrow && (
           <>
             <p>{t("statusLine", { status: escrow.status })}</p>
             <p>{t("payeeLine", { payee: escrow.payee })}</p>
@@ -616,7 +643,9 @@ export function App() {
                     })
                 : t("deadlineNone")}
             </p>
-            {escrow.acceptedAt !== undefined && <p>{t("payeeAcceptedAt", { time: formatDateTime(escrow.acceptedAt, locale) })}</p>}
+            {escrow.acceptedAt !== undefined && (
+              <p>{t("payeeAcceptedAt", { time: formatDateTime(escrow.acceptedAt, locale) })}</p>
+            )}
 
             {acceptancePending && (
               <PayeeReview
@@ -630,9 +659,7 @@ export function App() {
 
             <h3>{t("actionsHeading")}</h3>
             {escrow.requiresAcceptance && escrow.status === "Funded" && escrow.acceptedAt !== undefined && (
-              <p style={muted}>
-                {t("cancelUnavailable")}
-              </p>
+              <p style={muted}>{t("cancelUnavailable")}</p>
             )}
             <button disabled={!releaseCheckResult?.ok} onClick={() => void act("release")}>
               {t("release")}
@@ -650,15 +677,9 @@ export function App() {
                 </button>
               </>
             )}
-            {acceptancePending && !isPayee && (
-              <p style={muted}>{t("acceptOnlyPayee")}</p>
-            )}
-            {acceptancePending && !isPayer && (
-              <p style={muted}>{t("cancelOnlyPayer")}</p>
-            )}
-            {!acceptanceSatisfied && (
-              <p style={muted}>{t("releaseWaitsAcceptance")}</p>
-            )}
+            {acceptancePending && !isPayee && <p style={muted}>{t("acceptOnlyPayee")}</p>}
+            {acceptancePending && !isPayer && <p style={muted}>{t("cancelOnlyPayer")}</p>}
+            {!acceptanceSatisfied && <p style={muted}>{t("releaseWaitsAcceptance")}</p>}
             {releaseCheckResult?.reason && (
               <p style={muted}>
                 {t("settlementBlocked", {
