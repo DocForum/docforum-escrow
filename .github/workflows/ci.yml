@@ -155,6 +155,10 @@ jobs:
         run: python3 -m pytest scripts/test_contract_interface_guards.py
       - name: Require immutable GitHub Actions pins
         run: python3 scripts/check_github_action_pins.py
+      # Issue #549: the SDK release workflow must trigger on the `sdk-v*` tags
+      # that CONTRIBUTING.md, README.md and the compatibility matrix use.
+      - name: SDK release tag pattern matches the documented sdk-v* tags
+        run: node --test scripts/release-sdk-tag.test.mjs
       - name: Check Markdown relative links and heading anchors
         run: |
           node --test scripts/check-markdown-links.test.mjs
