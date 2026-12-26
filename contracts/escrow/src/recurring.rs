@@ -45,6 +45,25 @@ impl EscrowContract {
         if period_seconds == 0 || total_periods == 0 {
             return Err(Error::InvalidSchedule);
         }
+        let contract_address = env.current_contract_address();
+        if payee == contract_address {
+            return Err(Error::InvalidPayeeList);
+        }
+        if releaser == contract_address {
+            return Err(Error::InvalidReleaser);
+        }
+        let last_period_offset = period_seconds
+            .checked_mul(u64::from(total_periods - 1))
+            .ok_or(Error::InvalidSchedule)?;
+        first_due
+            .checked_add(last_period_offset)
+            .ok_or(Error::InvalidSchedule)?;
+        if let Some(seconds) = refund_after_seconds {
+            env.ledger()
+                .timestamp()
+                .checked_add(seconds)
+                .ok_or(Error::InvalidSchedule)?;
+        }
         if condition_ref.len() > MAX_CONDITION_REF_LEN {
             return Err(Error::ConditionRefTooLong);
         }
@@ -171,10 +190,12 @@ impl EscrowContract {
             .periods_funded
             .checked_add(1)
             .ok_or(Error::Overflow)?;
-        schedule.next_due = schedule
-            .next_due
-            .checked_add(schedule.period_seconds)
-            .ok_or(Error::Overflow)?;
+        if schedule.periods_funded < schedule.total_periods {
+            schedule.next_due = schedule
+                .next_due
+                .checked_add(schedule.period_seconds)
+                .ok_or(Error::Overflow)?;
+        }
         env.storage()
             .persistent()
             .set(&DataKey::RecurringSchedule(schedule_id), &schedule);
