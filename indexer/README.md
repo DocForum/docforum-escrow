@@ -1,16 +1,14 @@
 # DocForum escrow event indexer
 
 This SubQuery project indexes the escrow contract's `created`, `released`,
-`refunded` and `cancelled` snapshots. SubQuery owns its cursor and canonical-chain rollback
-behavior; unknown event topics are ignored. No endpoint is deployed or
-hardcoded for consumers: testnet is the default, and local quickstarts or
-futurenet are configured with environment variables.
 `refunded` and `cancelled` snapshots, plus the narrower events that change one
 field of a stored escrow without republishing a snapshot (`pay_xfer`, `rotate`,
-`top_up`, `accepted`, `contrib`, `claimed`). SubQuery owns its cursor and
+`top_up`, `accepted`, `contrib`, `claimed`) and the recurring schedule events
+(`schedule` `created`, `funded`, `cancel`). SubQuery owns its cursor and
 canonical-chain rollback behavior; unknown event topics are ignored. No endpoint
-is deployed or hardcoded for consumers. Run your own indexer against Stellar
-testnet.
+is deployed or hardcoded for consumers: testnet is the default, and local
+quickstarts or futurenet are configured with environment variables. Run your
+own indexer against Stellar testnet.
 
 ## Pin and codegen policy
 
@@ -72,8 +70,82 @@ const mine = await indexer.listEscrows({ payer: address, first: 50 });
 ```
 
 Pass `payer` and/or `payee` to restrict a page to one address's escrows
-(ADR 0015). Both filter the `Escrow` entity's existing fields, so the indexer
-needs no change; there is no on-chain `list_by_payer` / `list_by_payee`.
+(ADR 0015). `EscrowIndexerClient.listEscrows` also accepts `status` and `token`
+filters. All four filter the `Escrow` entity's indexed fields and **combine with
+AND**; there is no on-chain `list_by_payer` / `list_by_payee`.
+
+`status` is one status or a non-empty list, mapped to the PostGraphile `equalTo`
+or `in` filter:
+
+```ts
+// "My open escrows in USDC"
+await indexer.listEscrows({ payer: address, status: "Funded", token: usdc });
+// Everything that has settled
+await indexer.listEscrows({ status: ["Released", "Refunded"] });
+```
+
+`listEscrowEvents(escrowId, { first, after })` returns an escrow's history from
+the `EscrowEvent` entity as `{ action, transactionHash, ledger }` nodes, oldest
+ledger first (ties broken by row id), for an escrow history page:
+
+```ts
+const history = await indexer.listEscrowEvents(7n, { first: 50 });
+```
+
+## Indexes and schema changes
+
+`Escrow.payer`, `Escrow.payee`, `Escrow.status`, `Escrow.token` and
+`EscrowEvent.escrowId` carry `@index` directives, so the common
+`listEscrows` filters and per-escrow history lookups use indexes instead of a
+sequential scan. `EscrowEvent.timestamp` records the ledger close time from
+the SubQuery event's `ledgerClosedAt` field, so history views do not need an
+RPC lookup per row.
+
+**A schema change requires a reindex.** SubQuery creates the PostgreSQL
+tables and indexes from `schema.graphql` during codegen/migration. After
+pulling a schema change, stop the indexer node, drop the indexer's database (or
+point `--db-schema` at a fresh schema), and start again from
+`DOCFORUM_START_LEDGER`. Rows indexed with the older schema do not have the new
+columns or indexes until the schema is recreated and the events are replayed.
+
+### Docker Compose
+
+To run PostgreSQL, `subql-node-stellar`, and `subql-query` together without
+installing Postgres locally, build the project once and start the Compose stack:
+
+```sh
+export DOCFORUM_ESCROW_CONTRACT_ID="<deployed contract id>"
+export DOCFORUM_START_LEDGER=<deployment ledger>
+
+npm ci
+npm run codegen
+npm run build
+docker compose up
+```
+
+The GraphQL endpoint and playground are served at `http://localhost:3000`.
+Network settings (`DOCFORUM_NETWORK_PASSPHRASE`, `DOCFORUM_HORIZON_URL`,
+`DOCFORUM_RPC_URL`, `DOCFORUM_ALLOW_MAINNET`) are passed through to the node
+and default to Stellar testnet; the mainnet guard in `src/network.ts` still
+applies inside the container. `docker-compose.yml` uses throwaway local
+credentials (`postgres`/`postgres`) — do not reuse them outside local
+development.
+
+To point the Compose stack at a local `stellar/quickstart --local` container on
+your host, set the quickstart endpoints using `host.docker.internal` (on Linux,
+add `--add-host=host.docker.internal:host-gateway` or share a Docker network):
+
+```sh
+export DOCFORUM_NETWORK_PASSPHRASE="Standalone Network ; February 2017"
+export DOCFORUM_HORIZON_URL="http://host.docker.internal:8000"
+export DOCFORUM_RPC_URL="http://host.docker.internal:8000/rpc"
+export DOCFORUM_ESCROW_CONTRACT_ID="<deployed contract id>"
+export DOCFORUM_START_LEDGER=<deployment ledger>
+
+npm run codegen
+npm run build
+docker compose up
+```
 
 ### Local quickstart
 
@@ -127,12 +199,51 @@ timestamp. Each non-lifecycle event updates only the field it carries:
 | `contrib` | `(payer, amount, funded)` | `amount` (new funded total) |
 | `claimed` | `(contributor, refund_amount)` | `amount` (less the refund) |
 
-`updatedLedger` records the ledger of the last applied change. An event older
+`EscrowEvent.timestamp` is the ledger close time (a `Date`), taken from
+SubQuery's `ledgerClosedAt` on the event; an event with a missing or invalid
+close time is not added to `EscrowEvent` history. `updatedLedger` records the
+ledger of the last applied change. An event older
 than that ledger (a replay or an out-of-order delivery) is recorded in
 `EscrowEvent` history but never overwrites newer fields. Events for an escrow
 created before the indexer's start ledger have no stored record, so they are
 skipped rather than creating a partial one: set the start ledger no later than
 the contract deployment.
+
+### Recurring schedules
+
+`RecurringSchedule` holds each recurring funding schedule (issue #115,
+ADR 0015), keyed by its schedule id, from the contract's
+`("schedule", action, schedule_id)` events:
+
+| Topic | Payload | Effect |
+|---|---|---|
+| `schedule` `created` | `(payer, payee, token, amount, period_seconds, total_periods, first_due)` | Stores the schedule with `periodsFunded` 0, `nextDue` = `first_due`, `cancelled` false |
+| `schedule` `funded` | `(escrow_id, periods_funded, next_due)` | Sets `periodsFunded` and `nextDue`, and links the period escrow |
+| `schedule` `cancel` | `(payer, periods_funded)` | Sets `cancelled` |
+
+The `created` payload carries no `condition_ref`, releaser or refund window, so
+the schedule entity has none of them; each period escrow's own snapshot does.
+`payer` and `payee` are indexed, so "all active schedules for this payer" is a
+`recurringSchedules` query filtered on `payer` and `cancelled: false`.
+
+Each funded period is a normal escrow, created by `fund_next` through the usual
+creation path, and its `Escrow` record gets `scheduleId`; the field is null for
+every other escrow, so "which escrows belong to schedule 7" is an `escrows`
+query filtered on `scheduleId`. `fund_next` publishes the period escrow's
+`ESCROW` `created` snapshot and then the `funded` event in the same
+transaction, and the link works whichever the indexer processes first:
+`funded` also writes a `SchedulePeriod` record (keyed by the escrow id, with
+the schedule id and the period number), and a new escrow's first snapshot picks
+the link up from it. Later snapshots never clear `scheduleId`, and setting it
+does not change the escrow's `updatedLedger`.
+
+`periods_funded` grows by exactly one per `fund_next`, so it orders `funded`
+events, even two in one ledger: an older or replayed one never rewinds
+`periodsFunded` or `nextDue`. A replayed `created` leaves a stored schedule as
+it is, and a cancel is final. Events for a schedule created before the start
+ledger have no schedule record to update, but its period escrows are still
+linked. Schedule events are not escrow transitions, so they are not recorded in
+`EscrowEvent`.
 
 ## Tests
 
@@ -142,5 +253,6 @@ npm test
 
 Vitest, fully offline: `tests/mappings.test.ts` covers both the 12- and 13-field
 snapshot layouts, every non-lifecycle handler, the ordering guard, the
-missing-record skip and malformed payloads, using in-memory fakes for the
-generated entities.
+missing-record skip and malformed payloads, and the three schedule events,
+including the period escrow link with the snapshot processed before and after
+`funded` in the same ledger, using in-memory fakes for the generated entities.

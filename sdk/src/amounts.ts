@@ -134,6 +134,252 @@ export function normaliseAmount(value: string, decimals: number): string {
   return formatAmount(parseAmount(value, decimals), decimals);
 }
 
+/** Options for {@link formatAmountLocale}. */
+export interface FormatAmountLocaleOptions {
+  /** BCP 47 locale tag, for example `"de-DE"` or `"en-US"`. */
+  locale: string;
+  /**
+   * Minimum fractional digits to show, padded with trailing zeros. Defaults
+   * to 0. Must be an integer between 0 and the token's `decimals`.
+   */
+  minimumFractionDigits?: number;
+  /**
+   * Maximum fractional digits to show. Defaults to the token's `decimals`.
+   * A value whose exact fraction is longer is rejected instead of rounded.
+   */
+  maximumFractionDigits?: number;
+}
+
+/** Options for {@link parseAmountLocale}. */
+export interface ParseAmountLocaleOptions {
+  /** BCP 47 locale tag, for example `"de-DE"` or `"en-US"`. */
+  locale: string;
+}
+
+interface LocaleSeparators {
+  decimal: string;
+  group: string | undefined;
+  primaryGroupSize: number;
+  secondaryGroupSize: number;
+}
+
+// Reads separators and grouping sizes from Intl.NumberFormat. Only a fixed
+// sentinel BigInt is formatted here; amount digits never go through Number.
+function localeSeparators(locale: string): LocaleSeparators {
+  if (typeof locale !== "string" || locale.trim() === "") {
+    throw new AmountError(
+      `locale must be a non-empty BCP 47 language tag, got ${JSON.stringify(locale)}.`,
+    );
+  }
+  let decimalFormat: Intl.NumberFormat;
+  let integerFormat: Intl.NumberFormat;
+  try {
+    decimalFormat = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+    integerFormat = new Intl.NumberFormat(locale, {
+      useGrouping: true,
+      maximumFractionDigits: 0,
+    });
+  } catch {
+    throw new AmountError(`locale ${JSON.stringify(locale)} is not a valid BCP 47 language tag.`);
+  }
+  const decimal = decimalFormat
+    .formatToParts(1n)
+    .find((part) => part.type === "decimal")?.value;
+  if (!decimal) {
+    throw new AmountError(`locale ${JSON.stringify(locale)} has no decimal separator.`);
+  }
+  const parts = integerFormat.formatToParts(1234567890123456789n);
+  const group = parts.find((part) => part.type === "group")?.value;
+  if (group !== undefined && group === decimal) {
+    throw new AmountError(
+      `locale ${JSON.stringify(locale)} uses the same separator for grouping and decimals; it is ambiguous.`,
+    );
+  }
+  const sizes: number[] = [];
+  let current = 0;
+  for (const part of parts) {
+    if (part.type === "integer") {
+      current += part.value.length;
+    } else if (part.type === "group") {
+      sizes.push(current);
+      current = 0;
+    }
+  }
+  sizes.push(current);
+  const primaryGroupSize = sizes[sizes.length - 1] || 3;
+  const secondaryGroupSize = sizes.length > 1 ? sizes[sizes.length - 2] : primaryGroupSize;
+  return { decimal, group, primaryGroupSize, secondaryGroupSize };
+}
+
+function groupIntegerDigits(digits: string, info: LocaleSeparators): string {
+  const { group, primaryGroupSize, secondaryGroupSize } = info;
+  if (!group || digits.length <= primaryGroupSize) return digits;
+  const chunks: string[] = [];
+  let end = digits.length;
+  chunks.unshift(digits.slice(Math.max(0, end - primaryGroupSize), end));
+  end -= primaryGroupSize;
+  while (end > 0) {
+    const start = Math.max(0, end - secondaryGroupSize);
+    chunks.unshift(digits.slice(start, end));
+    end = start;
+  }
+  return chunks.join(group);
+}
+
+/**
+ * Formats a raw `bigint` amount for a locale: the integer part uses the
+ * locale's grouping (for example `1,234,567.5` in `en-US`, `1.234.567,5` in
+ * `de-DE`, `12,34,567.5` in `hi-IN`) and the exact fractional digits use the
+ * locale's decimal separator. No amount arithmetic goes through `Number`.
+ *
+ * `minimumFractionDigits` pads with trailing zeros, and
+ * `maximumFractionDigits` rejects an amount that would need rounding (throws
+ * `AmountError`), keeping the formatted value exact and round-trippable with
+ * {@link parseAmountLocale}.
+ */
+export function formatAmountLocale(
+  value: bigint,
+  decimals: number,
+  options: FormatAmountLocaleOptions,
+): string {
+  const scale = assertDecimals(decimals);
+  if (!options || typeof options !== "object") {
+    throw new AmountError("options with a locale are required.");
+  }
+  const info = localeSeparators(options.locale);
+  const minimumFractionDigits = options.minimumFractionDigits ?? 0;
+  const maximumFractionDigits = options.maximumFractionDigits ?? scale;
+  if (
+    !Number.isInteger(minimumFractionDigits) ||
+    minimumFractionDigits < 0 ||
+    minimumFractionDigits > scale
+  ) {
+    throw new AmountError(
+      `minimumFractionDigits must be an integer between 0 and ${scale}, got ${String(minimumFractionDigits)}.`,
+    );
+  }
+  if (
+    !Number.isInteger(maximumFractionDigits) ||
+    maximumFractionDigits < 0 ||
+    maximumFractionDigits > scale
+  ) {
+    throw new AmountError(
+      `maximumFractionDigits must be an integer between 0 and ${scale}, got ${String(maximumFractionDigits)}.`,
+    );
+  }
+  if (minimumFractionDigits > maximumFractionDigits) {
+    throw new AmountError(
+      `minimumFractionDigits (${minimumFractionDigits}) must not exceed maximumFractionDigits (${maximumFractionDigits}).`,
+    );
+  }
+
+  const canonical = formatAmount(value, scale);
+  const [whole = "0", exactFraction = ""] = canonical.split(".");
+  if (exactFraction.length > maximumFractionDigits) {
+    throw new AmountError(
+      `amount has ${exactFraction.length} fractional digits, more than maximumFractionDigits ${maximumFractionDigits}; it would be rounded.`,
+    );
+  }
+  const fraction = exactFraction.padEnd(minimumFractionDigits, "0");
+  const grouped = groupIntegerDigits(whole, info);
+  return fraction.length > 0 ? `${grouped}${info.decimal}${fraction}` : grouped;
+}
+
+/**
+ * Parses a decimal string written in a locale's separators (for example
+ * `1.234,5` in `de-DE`, `1 234,5` in `fr-FR` with a no-break space, or
+ * `12,34,567.5` in `hi-IN`) into a raw `bigint` amount. Grouping is optional
+ * but, when present, must follow the locale's group sizes. Ambiguous input —
+ * a foreign separator, a repeated decimal separator or misplaced groups — is
+ * rejected with `AmountError`. The validated digits are delegated to
+ * {@link parseAmount}, so precision, sign and decimal checks stay identical.
+ */
+export function parseAmountLocale(
+  text: string,
+  decimals: number,
+  options: ParseAmountLocaleOptions,
+): bigint {
+  const scale = assertDecimals(decimals);
+  if (typeof text !== "string") {
+    throw new AmountError(`amount must be a string, got ${typeof text}.`);
+  }
+  if (!options || typeof options !== "object") {
+    throw new AmountError("options with a locale are required.");
+  }
+  const info = localeSeparators(options.locale);
+  const { decimal, group } = info;
+  if (decimal.length === 0) {
+    throw new AmountError(`locale ${JSON.stringify(options.locale)} has no decimal separator.`);
+  }
+  if (text.length === 0) {
+    throw new AmountError("amount must not be empty.");
+  }
+  const parts = text.split(decimal);
+  if (parts.length > 2) {
+    throw new AmountError(
+      `amount ${JSON.stringify(text)} has more than one decimal separator ${JSON.stringify(decimal)}; it is ambiguous.`,
+    );
+  }
+  const wholePart = parts[0] ?? "";
+  const fractionPart = parts.length === 2 ? parts[1] : undefined;
+  if (fractionPart !== undefined) {
+    if (fractionPart.length === 0 || !/^\d+$/.test(fractionPart)) {
+      throw new AmountError(
+        `amount ${JSON.stringify(text)} has an invalid fractional part for locale ${JSON.stringify(options.locale)}.`,
+      );
+    }
+  }
+
+  let wholeDigits: string;
+  if (group && wholePart.includes(group)) {
+    const groups = wholePart.split(group);
+    if (groups.some((part) => part.length === 0 || !/^\d+$/.test(part))) {
+      throw new AmountError(
+        `amount ${JSON.stringify(text)} has misplaced grouping separator ${JSON.stringify(group)}.`,
+      );
+    }
+    for (let index = 0; index < groups.length; index++) {
+      const fromRight = groups.length - 1 - index;
+      const length = groups[index]!.length;
+      if (fromRight === 0) {
+        if (length !== info.primaryGroupSize) {
+          throw new AmountError(
+            `amount ${JSON.stringify(text)} has an invalid group size for locale ${JSON.stringify(options.locale)}.`,
+          );
+        }
+      } else if (index === 0) {
+        if (length > info.secondaryGroupSize) {
+          throw new AmountError(
+            `amount ${JSON.stringify(text)} has an invalid group size for locale ${JSON.stringify(options.locale)}.`,
+          );
+        }
+      } else if (length !== info.secondaryGroupSize) {
+        throw new AmountError(
+          `amount ${JSON.stringify(text)} has an invalid group size for locale ${JSON.stringify(options.locale)}.`,
+        );
+      }
+    }
+    wholeDigits = groups.join("");
+  } else {
+    if (!/^\d*$/.test(wholePart)) {
+      throw new AmountError(
+        `amount ${JSON.stringify(text)} contains a separator that is not valid for locale ${JSON.stringify(options.locale)}.`,
+      );
+    }
+    wholeDigits = wholePart;
+  }
+  if (wholeDigits.length === 0 && fractionPart === undefined) {
+    throw new AmountError(`amount ${JSON.stringify(text)} has no digits.`);
+  }
+
+  const canonicalWhole = wholeDigits.length === 0 ? "0" : wholeDigits;
+  const canonical = fractionPart === undefined ? canonicalWhole : `${canonicalWhole}.${fractionPart}`;
+  return parseAmount(canonical, scale);
+}
+
 /** Cached token metadata, keyed by contract address. */
 const tokenInfoCache = new Map<string, TokenInfo>();
 
