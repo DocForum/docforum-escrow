@@ -1,4 +1,5 @@
 import { Server as RpcServer } from "@stellar/stellar-sdk/rpc";
+import { isInstrumentationEnabled, type InstrumentationOptions, type RpcInstrumentationEvent } from "./instrumentation.js";
 
 /** A configured Soroban RPC endpoint. Lower priorities are preferred. */
 export interface RpcProviderConfig {
@@ -25,6 +26,23 @@ export type RpcProviderFactory = (config: RpcProviderConfig, allowHttp: boolean)
 interface Provider {
   config: Required<Pick<RpcProviderConfig, "url" | "priority" | "maxLedgerLag" | "timeoutMs">>;
   rpc: RpcServer;
+  lastHealthy?: boolean;
+}
+
+function safeEndpoint(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return url.split(/[?#]/, 1)[0]!;
+  }
+}
+
+function errorClass(error: unknown): string {
+  const name = error instanceof Error ? error.constructor?.name || error.name : "Error";
+  return /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) ? name : "Error";
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, url: string): Promise<T> {
@@ -47,10 +65,16 @@ export class RpcProviderPool {
 
   constructor(
     configs: readonly RpcProviderConfig[],
-    options: { networkPassphrase?: string; allowHttp?: boolean; rpcFactory?: RpcProviderFactory } = {},
+    options: {
+      networkPassphrase?: string;
+      allowHttp?: boolean;
+      rpcFactory?: RpcProviderFactory;
+      instrumentation?: InstrumentationOptions;
+    } = {},
   ) {
     if (configs.length === 0) throw new RangeError("At least one RPC provider is required.");
     this.networkPassphrase = options.networkPassphrase;
+    this.instrumentation = options.instrumentation;
     this.providers = configs
       .map((config) => ({
         config: {
@@ -64,10 +88,35 @@ export class RpcProviderPool {
       .sort((a, b) => a.config.priority - b.config.priority);
   }
 
+  private readonly instrumentation?: InstrumentationOptions;
+
+  private emit(event: RpcInstrumentationEvent): void {
+    const options = this.instrumentation;
+    if (!isInstrumentationEnabled(options)) return;
+    if (options.onEvent) {
+      try { options.onEvent(event); } catch { /* observability must not affect RPC calls */ }
+    }
+    if (options.tracer) {
+      try {
+        const attributes = Object.fromEntries(
+          Object.entries(event.attributes).filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined),
+        );
+        const span = options.tracer.startSpan(`escrow.${event.name}`, { attributes });
+        if (event.error !== undefined) {
+          span.recordException(event.error instanceof Error ? event.error : new Error(String(event.error)));
+          span.setStatus({ code: 2, message: event.error instanceof Error ? event.error.message : String(event.error) });
+        } else {
+          span.setStatus({ code: 1 });
+        }
+        span.end();
+      } catch { /* observability must not affect RPC calls */ }
+    }
+  }
+
   get urls(): readonly string[] { return this.providers.map(({ config }) => config.url); }
 
   /** Probe all endpoints and return healthy endpoints in priority order. */
-  async healthyProviders(): Promise<readonly { url: string; rpc: RpcServer }[]> {
+  async healthyProviders(): Promise<readonly { url: string; rpc: RpcServer; priority: number }[]> {
     const health = await Promise.all(this.providers.map(async (provider): Promise<RpcProviderHealth> => {
       try {
         const ledger = await withTimeout(provider.rpc.getLatestLedger(), provider.config.timeoutMs, provider.config.url);
@@ -87,6 +136,28 @@ export class RpcProviderPool {
       throw new Error("RPC providers report different network passphrases; refusing to fail over across networks.");
     }
     const freshest = Math.max(...health.map((item) => item.latestLedger));
+    if (isInstrumentationEnabled(this.instrumentation)) {
+      for (const item of health) {
+        const provider = this.providers.find((candidate) => candidate.config.url === item.url)!;
+        if (provider.lastHealthy === undefined || provider.lastHealthy !== item.healthy) {
+          provider.lastHealthy = item.healthy;
+          this.emit({
+            name: "rpc.health",
+            spanName: "escrow.rpc.health",
+            durationMs: 0,
+            attributes: {
+              "rpc.endpoint.url": safeEndpoint(item.url),
+              "rpc.provider.priority": item.priority,
+              "rpc.latest.ledger": item.latestLedger,
+              "rpc.ledger.lag": item.latestLedger < 0 || freshest < 0 ? -1 : freshest - item.latestLedger,
+              "rpc.healthy": item.healthy,
+              "error.type": item.error === undefined ? "none" : errorClass(item.error),
+            },
+            ...(item.error === undefined ? {} : { error: item.error }),
+          });
+        }
+      }
+    }
     const usable = health.filter((item) => {
       const provider = this.providers.find((candidate) => candidate.config.url === item.url)!;
       return item.healthy && item.latestLedger >= freshest - provider.config.maxLedgerLag;
@@ -98,11 +169,11 @@ export class RpcProviderPool {
     const usableUrls = new Set(usable.map((item) => item.url));
     return this.providers
       .filter((provider) => usableUrls.has(provider.config.url))
-      .map((provider) => ({ url: provider.config.url, rpc: provider.rpc }));
+      .map((provider) => ({ url: provider.config.url, rpc: provider.rpc, priority: provider.config.priority }));
   }
 
   /** Return the highest-priority provider that is healthy and sufficiently fresh. */
-  async select(): Promise<{ url: string; rpc: RpcServer }> {
+  async select(): Promise<{ url: string; rpc: RpcServer; priority: number }> {
     return (await this.healthyProviders())[0]!;
   }
 
@@ -110,9 +181,26 @@ export class RpcProviderPool {
   async withReadFailover<T>(operation: (rpc: RpcServer) => Promise<T>): Promise<T> {
     const providers = await this.healthyProviders();
     let lastError: unknown;
-    for (const provider of providers) {
+    for (const [index, provider] of providers.entries()) {
       try { return await operation(provider.rpc); }
-      catch (error) { lastError = error; }
+      catch (error) {
+        lastError = error;
+        const next = providers[index + 1];
+        if (next) {
+          this.emit({
+            name: "rpc.failover",
+            spanName: "escrow.rpc.failover",
+            durationMs: 0,
+            attributes: {
+              "rpc.endpoint.url": safeEndpoint(provider.url),
+              "rpc.failover.to": safeEndpoint(next.url),
+              "rpc.provider.priority": provider.priority,
+              "error.type": errorClass(error),
+            },
+            error,
+          });
+        }
+      }
     }
     throw lastError ?? new Error("All RPC providers failed the read.");
   }
