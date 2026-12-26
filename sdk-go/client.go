@@ -261,11 +261,15 @@ func (c *Client) executeAuthorized(ctx context.Context, method string, args []xd
 }
 
 func (c *Client) invokeOperation(method string, args []xdr.ScVal) txnbuild.InvokeHostFunction {
+	return c.invokeContractOperation(c.contractAddress, method, args)
+}
+
+func (c *Client) invokeContractOperation(contractAddress xdr.ScAddress, method string, args []xdr.ScVal) txnbuild.InvokeHostFunction {
 	return txnbuild.InvokeHostFunction{
 		HostFunction: xdr.HostFunction{
 			Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
 			InvokeContract: &xdr.InvokeContractArgs{
-				ContractAddress: c.contractAddress,
+				ContractAddress: contractAddress,
 				FunctionName:    xdr.ScSymbol(method),
 				Args:            args,
 			},
@@ -1653,6 +1657,232 @@ func (c *Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (W
 	return WithdrawResult{Amount: amount, TxHash: result.TxHash, Ledger: result.Ledger}, nil
 }
 
+// CreateSchedule records a recurring funding schedule (`create_schedule`,
+// issue #115, ADR 0015). Nothing is funded here: grant the escrow contract a
+// SEP-41 allowance with ApproveScheduleAllowance, then any keeper may call
+// FundNext when periods become due. The configured signer is the transaction
+// source and must be the payer (or Payer must be left empty).
+func (c *Client) CreateSchedule(ctx context.Context, params CreateScheduleParams) (CreateScheduleResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return CreateScheduleResult{}, err
+	}
+	payer := params.Payer
+	if payer == "" {
+		payer = signer.Address()
+	}
+	if payer != signer.Address() {
+		return CreateScheduleResult{}, fmt.Errorf("%w: Payer must match the configured signer %q", ErrUnsupportedAuthorization, signer.Address())
+	}
+	args, err := createScheduleArgs(payer, params)
+	if err != nil {
+		return CreateScheduleResult{}, err
+	}
+	returnValue, result, err := c.execute(ctx, "create_schedule", args, []Signer{signer})
+	if err != nil {
+		return CreateScheduleResult{}, err
+	}
+	if returnValue == nil {
+		return CreateScheduleResult{}, fmt.Errorf("%w: create_schedule returned no schedule id", ErrTransactionFailed)
+	}
+	scheduleID, err := decodeU64(*returnValue)
+	if err != nil {
+		return CreateScheduleResult{}, fmt.Errorf("escrow: decode schedule id: %w", err)
+	}
+	return CreateScheduleResult{ScheduleID: scheduleID, TxHash: result.TxHash}, nil
+}
+
+func createScheduleArgs(payer string, params CreateScheduleParams) ([]xdr.ScVal, error) {
+	if params.Payee == "" {
+		return nil, fmt.Errorf("%w: Payee is required", ErrInvalidArgument)
+	}
+	if params.Token == "" {
+		return nil, fmt.Errorf("%w: Token is required", ErrInvalidArgument)
+	}
+	if params.Releaser == "" {
+		return nil, fmt.Errorf("%w: Releaser is required", ErrInvalidArgument)
+	}
+	if params.Amount == nil || params.Amount.Sign() <= 0 {
+		return nil, fmt.Errorf("%w: amount must be positive", ErrInvalidArgument)
+	}
+	if params.Amount.Cmp(maxI128) > 0 {
+		return nil, fmt.Errorf("%w: amount exceeds the i128 maximum", ErrInvalidArgument)
+	}
+	if params.PeriodSeconds == 0 {
+		return nil, fmt.Errorf("%w: %w: PeriodSeconds must be nonzero", ErrInvalidArgument, ErrInvalidSchedule)
+	}
+	if params.TotalPeriods == 0 {
+		return nil, fmt.Errorf("%w: %w: TotalPeriods must be nonzero", ErrInvalidArgument, ErrInvalidSchedule)
+	}
+	if len([]byte(params.ConditionRef)) > maxConditionRefLength {
+		return nil, fmt.Errorf("%w: ConditionRef is %d bytes, maximum is %d", ErrInvalidArgument, len([]byte(params.ConditionRef)), maxConditionRefLength)
+	}
+
+	payerVal, err := scvAddress(payer)
+	if err != nil {
+		return nil, err
+	}
+	payeeVal, err := scvAddress(params.Payee)
+	if err != nil {
+		return nil, err
+	}
+	tokenVal, err := scvAddress(params.Token)
+	if err != nil {
+		return nil, err
+	}
+	amountVal, err := scvI128(params.Amount)
+	if err != nil {
+		return nil, err
+	}
+	releaserVal, err := scvAddress(params.Releaser)
+	if err != nil {
+		return nil, err
+	}
+	return []xdr.ScVal{
+		payerVal,
+		payeeVal,
+		tokenVal,
+		amountVal,
+		scvString(params.ConditionRef),
+		releaserVal,
+		scvOptionU64(params.RefundAfterSeconds),
+		scvU64(params.PeriodSeconds),
+		scvU32(params.TotalPeriods),
+		scvU64(params.FirstDue),
+	}, nil
+}
+
+// FundNext funds the next due period of a recurring schedule (`fund_next`,
+// issue #115, ADR 0015) and returns the newly created period escrow's id.
+//
+// Anyone may call FundNext (for example a long-running keeper service): the
+// configured signer only pays the transaction fee and does not need to be the
+// schedule's payer. The payer's SEP-41 token allowance authorizes the transfer.
+// Calling before NextDue fails with ErrScheduleTooEarly (wait and retry later);
+// calling on a finished or cancelled schedule fails with ErrScheduleComplete or
+// ErrScheduleCancelled (terminal — stop, see IsScheduleTerminal).
+func (c *Client) FundNext(ctx context.Context, scheduleID uint64) (CreateEscrowResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	returnValue, result, err := c.execute(ctx, "fund_next", fundNextArgs(scheduleID), []Signer{signer})
+	if err != nil {
+		return CreateEscrowResult{}, err
+	}
+	if returnValue == nil {
+		return CreateEscrowResult{}, fmt.Errorf("%w: fund_next returned no escrow id", ErrTransactionFailed)
+	}
+	escrowID, err := decodeU64(*returnValue)
+	if err != nil {
+		return CreateEscrowResult{}, fmt.Errorf("escrow: decode escrow id: %w", err)
+	}
+	return CreateEscrowResult{EscrowID: escrowID, TxHash: result.TxHash}, nil
+}
+
+func fundNextArgs(scheduleID uint64) []xdr.ScVal {
+	return []xdr.ScVal{scvU64(scheduleID)}
+}
+
+// CancelSchedule cancels a recurring schedule (`cancel_schedule`, issue #115,
+// ADR 0015). Only the schedule's payer may cancel, and the configured signer
+// must be that payer. Period escrows already created are independent records
+// and are unaffected. A second cancel fails with ErrScheduleCancelled.
+func (c *Client) CancelSchedule(ctx context.Context, scheduleID uint64) (TxResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return TxResult{}, err
+	}
+	args, err := cancelScheduleArgs(scheduleID, signer.Address())
+	if err != nil {
+		return TxResult{}, err
+	}
+	_, result, err := c.execute(ctx, "cancel_schedule", args, []Signer{signer})
+	return result, err
+}
+
+func cancelScheduleArgs(scheduleID uint64, payer string) ([]xdr.ScVal, error) {
+	payerVal, err := scvAddress(payer)
+	if err != nil {
+		return nil, err
+	}
+	return []xdr.ScVal{scvU64(scheduleID), payerVal}, nil
+}
+
+// GetSchedule returns the stored RecurringSchedule for scheduleID
+// (`get_schedule`, issue #115, ADR 0015). A missing schedule returns a nil
+// pointer and ErrNotFound (errors.As-able to *ContractError), matching how
+// GetEscrow handles missing records.
+func (c *Client) GetSchedule(ctx context.Context, scheduleID uint64) (*RecurringSchedule, error) {
+	value, err := c.readInvoke(ctx, "get_schedule", []xdr.ScVal{scvU64(scheduleID)})
+	if err != nil {
+		return nil, err
+	}
+	return decodeRecurringSchedule(value)
+}
+
+// ApproveScheduleAllowance grants the escrow contract a SEP-41 token allowance
+// by calling the token contract's `approve(from, spender, amount,
+// live_until_ledger)` with the configured signer (the schedule payer) as `from`
+// and this escrow contract as `spender`.
+//
+// SEP-41 allowances are per (payer, spender) pair and replace (do not add to)
+// any previous allowance. Every schedule this payer has on this escrow contract
+// in `token` draws from the same allowance, so `amount` must cover all
+// remaining periods across those schedules (for a single schedule, at least
+// remaining_periods * period_amount), and `liveUntilLedger` must be a ledger
+// sequence late enough to cover the final funding. Both `amount` (positive
+// i128) and `liveUntilLedger` (nonzero) are validated before any network call.
+func (c *Client) ApproveScheduleAllowance(ctx context.Context, token string, amount *big.Int, liveUntilLedger uint32) (TxResult, error) {
+	signer, err := c.requireSigner()
+	if err != nil {
+		return TxResult{}, err
+	}
+	tokenAddress, args, err := approveScheduleAllowanceArgs(signer.Address(), c.contractID, token, amount, liveUntilLedger)
+	if err != nil {
+		return TxResult{}, err
+	}
+	_, result, err := c.executeOn(ctx, tokenAddress, "approve", args, []Signer{signer})
+	return result, err
+}
+
+func approveScheduleAllowanceArgs(payer, escrowContractID, token string, amount *big.Int, liveUntilLedger uint32) (xdr.ScAddress, []xdr.ScVal, error) {
+	if token == "" || !strkey.IsValidContractAddress(token) {
+		return xdr.ScAddress{}, nil, fmt.Errorf("%w: token %q must be a valid contract address", ErrInvalidArgument, token)
+	}
+	if amount == nil || amount.Sign() <= 0 {
+		return xdr.ScAddress{}, nil, fmt.Errorf("%w: amount must be positive", ErrInvalidArgument)
+	}
+	if amount.Cmp(maxI128) > 0 {
+		return xdr.ScAddress{}, nil, fmt.Errorf("%w: amount exceeds the i128 maximum", ErrInvalidArgument)
+	}
+	if liveUntilLedger == 0 {
+		return xdr.ScAddress{}, nil, fmt.Errorf("%w: liveUntilLedger must be nonzero", ErrInvalidArgument)
+	}
+	tokenAddress, err := parseScAddress(token)
+	if err != nil {
+		return xdr.ScAddress{}, nil, err
+	}
+	fromVal, err := scvAddress(payer)
+	if err != nil {
+		return xdr.ScAddress{}, nil, err
+	}
+	spenderVal, err := scvAddress(escrowContractID)
+	if err != nil {
+		return xdr.ScAddress{}, nil, err
+	}
+	amountVal, err := scvI128(amount)
+	if err != nil {
+		return xdr.ScAddress{}, nil, err
+	}
+	return tokenAddress, []xdr.ScVal{
+		fromVal,
+		spenderVal,
+		amountVal,
+		scvU32(liveUntilLedger),
+	}, nil
+}
+
 // ReleaseWithApprovals settles an M-of-N escrow. The first signer pays the
 // transaction fee; every signer's address is placed in the approver list. All
 // but the first signer must be a *KeypairSigner so their Soroban auth entries
@@ -1690,10 +1920,16 @@ func (c *Client) settleWithApprovals(ctx context.Context, method string, escrowI
 	return result, err
 }
 
-// execute runs the full Soroban flow: check the contract version (when
-// configured), load sequence, build + simulate, apply resource data and auth,
-// sign, submit, poll, and decode the return value.
+// execute runs the full Soroban flow against the escrow contract: check the
+// contract version (when configured), load sequence, build + simulate, apply
+// resource data and auth, sign, submit, poll, and decode the return value.
 func (c *Client) execute(ctx context.Context, method string, args []xdr.ScVal, signers []Signer) (*xdr.ScVal, TxResult, error) {
+	return c.executeOn(ctx, c.contractAddress, method, args, signers)
+}
+
+// executeOn runs the full Soroban flow against contractAddress (either the
+// escrow contract or an external contract such as a SEP-41 token for approve).
+func (c *Client) executeOn(ctx context.Context, contractAddress xdr.ScAddress, method string, args []xdr.ScVal, signers []Signer) (*xdr.ScVal, TxResult, error) {
 	if len(signers) == 0 || signers[0] == nil {
 		return nil, TxResult{}, ErrSignerRequired
 	}
@@ -1711,7 +1947,7 @@ func (c *Client) execute(ctx context.Context, method string, args []xdr.ScVal, s
 		return nil, TxResult{}, fmt.Errorf("escrow: read source account sequence: %w", err)
 	}
 
-	op := c.invokeOperation(method, args)
+	op := c.invokeContractOperation(contractAddress, method, args)
 	simulationTx, err := c.newTransaction(source.Address(), sequence, &op)
 	if err != nil {
 		return nil, TxResult{}, fmt.Errorf("escrow: build transaction: %w", err)
