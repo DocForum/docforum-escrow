@@ -1,0 +1,161 @@
+use docforum_escrow::{Error, EscrowContract, EscrowContractClient, EscrowStatus};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    token::{StellarAssetClient, TokenClient},
+    Address, Env, String, Vec,
+};
+
+struct Fixture<'a> {
+    env: &'a Env,
+    token_id: Address,
+    token: TokenClient<'a>,
+    payer: Address,
+    payee: Address,
+    releaser: Address,
+    source_id: Address,
+    source: EscrowContractClient<'a>,
+    destination_id: Address,
+    destination: EscrowContractClient<'a>,
+}
+
+fn fixture(env: &Env) -> Fixture<'_> {
+    env.mock_all_auths();
+    let admin = Address::generate(env);
+    let token_id = env.register_stellar_asset_contract_v2(admin).address();
+    let token = TokenClient::new(env, &token_id);
+    let asset = StellarAssetClient::new(env, &token_id);
+    let payer = Address::generate(env);
+    let payee = Address::generate(env);
+    let releaser = Address::generate(env);
+    asset.mint(&payer, &1_000);
+    let source_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(env), Address::generate(env)),
+    );
+    let destination_admin = Address::generate(env);
+    let destination_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(env), destination_admin.clone()),
+    );
+    let destination = EscrowContractClient::new(env, &destination_id);
+    destination.configure_migration_sources(
+        &destination_admin,
+        &Vec::from_array(env, [source_id.clone()]),
+    );
+    Fixture {
+        env,
+        token_id,
+        token,
+        payer,
+        payee,
+        releaser,
+        source_id: source_id.clone(),
+        source: EscrowContractClient::new(env, &source_id),
+        destination_id: destination_id.clone(),
+        destination,
+    }
+}
+
+fn create(f: &Fixture<'_>) -> u64 {
+    f.source.create_escrow(
+        &f.payer,
+        &f.payee,
+        &f.token_id,
+        &300,
+        &String::from_str(f.env, "migration"),
+        &f.releaser,
+        &None,
+        &false,
+        &None,
+        &None,
+        &None,
+    )
+}
+
+#[test]
+fn export_import_moves_a_live_escrow_with_both_consents() {
+    let env = Env::default();
+    let f = fixture(&env);
+    let old_id = create(&f);
+    let new_id = f.source.export_to(&old_id, &f.destination_id);
+    let migrated = f.destination.get_escrow(&new_id);
+    assert_eq!(migrated.amount, 300);
+    assert_eq!(migrated.payer, f.payer);
+    assert_eq!(f.token.balance(&f.source_id), 0);
+    assert_eq!(f.token.balance(&f.destination_id), 300);
+    assert_eq!(f.source.get_status(&old_id), EscrowStatus::Cancelled);
+}
+
+#[test]
+fn untrusted_import_cannot_mint_an_escrow() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &id);
+    let source = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let data = docforum_escrow::EscrowData {
+        payer: payer.clone(),
+        payee: payee.clone(),
+        token: Address::generate(&env),
+        amount: 1,
+        condition_ref: String::from_str(&env, "fake"),
+        status: EscrowStatus::Funded,
+        releasers: Vec::from_array(&env, [source.clone()]),
+        threshold: 1,
+        refund_after: None,
+        payees: Vec::from_array(
+            &env,
+            [docforum_escrow::PayeeShare {
+                payee,
+                basis_points: 10_000,
+            }],
+        ),
+        notify_payee: false,
+        requires_acceptance: false,
+        accepted_at: None,
+        refund_to: payer,
+        release_not_before: None,
+        fee_recipient: None,
+        fee_bps: None,
+        attester: None,
+    };
+    assert_eq!(
+        client.try_import_from(&source, &0, &data),
+        Err(Ok(Error::MigrationInvalidSource))
+    );
+}
+
+#[test]
+fn pooled_escrows_are_not_migrated_by_the_ordinary_path() {
+    let env = Env::default();
+    let f = fixture(&env);
+    env.ledger().set_timestamp(1);
+    let id = f.source.create_pooled_escrow(
+        &f.payer,
+        &f.payee,
+        &f.token_id,
+        &100,
+        &String::from_str(&env, "pooled-migration"),
+        &f.releaser,
+        &1000,
+    );
+    assert_eq!(
+        f.source.try_export_to(&id, &f.destination_id),
+        Err(Ok(Error::MigrationNotAllowed))
+    );
+}
+
+#[test]
+#[should_panic]
+fn migration_requires_both_party_consents() {
+    let env = Env::default();
+    let f = fixture(&env);
+    let old_id = create(&f);
+    env.mock_auths(&[]);
+    let _ = f.source.export_to(&old_id, &f.destination_id);
+}
