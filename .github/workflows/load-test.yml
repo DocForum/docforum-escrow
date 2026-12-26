@@ -71,7 +71,9 @@ jobs:
 
       - name: Build contract wasm
         working-directory: contracts/escrow
-        run: cargo build --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --target wasm32v1-none --release
 
       - name: Install Stellar CLI
         run: |

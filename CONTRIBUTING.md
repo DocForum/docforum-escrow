@@ -13,7 +13,7 @@ Codespaces and choose "Reopen in Container", then run `make dev` from the
 workspace root. It builds and tests the contract, deploys it to a local
 quickstart, and runs the TypeScript SDK conformance suite against that
 deployment. Rust 1.96.0 and `wasm32v1-none` come from `rust-toolchain.toml`,
-Stellar CLI 28.1.0 and its checksums from `scripts/stellar-cli-version`, Node
+Stellar CLI 30.1.0 and its checksums from `scripts/stellar-cli-version`, Node
 22, Go 1.25 and Python 3.13 match CI in `.devcontainer/devcontainer.json`, and
 quickstart is pinned to the same digest CI uses in
 `.devcontainer/docker-compose.yml`. The devcontainer works on Apple Silicon

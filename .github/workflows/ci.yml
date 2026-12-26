@@ -406,7 +406,9 @@ jobs:
         run: node scripts/check-orphaned-snapshots.mjs
 
       - name: cargo build --release (wasm)
-        run: cargo build --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --target wasm32v1-none --release
 
       - name: Confirm wasm artifact exists
         run: test -f target/wasm32v1-none/release/docforum_escrow.wasm
@@ -415,7 +417,9 @@ jobs:
         run: cargo test --manifest-path ../releaser-account/Cargo.toml
 
       - name: Build custom releaser account (wasm)
-        run: cargo build --manifest-path ../releaser-account/Cargo.toml --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --manifest-path ../releaser-account/Cargo.toml --target wasm32v1-none --release
 
       - name: Confirm custom account wasm exists
         run: test -f ../releaser-account/target/wasm32v1-none/release/docforum_releaser_account.wasm
@@ -430,7 +434,9 @@ jobs:
         run: cargo test --manifest-path ../examples/escrow-interface/Cargo.toml
 
       - name: Build escrow interface example contract (wasm)
-        run: cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
+        run: |
+          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
 
   fmt:
     name: Rust formatting (cargo fmt --check)
@@ -533,9 +539,6 @@ jobs:
           git config --global url."$mirror".insteadOf https://github.com/rust-lang/rust-clippy
 
       # Excluded detectors, each triaged in docs/supply-chain.md:
-      # - soroban-version: we pin soroban-sdk 27.0.6 for ABI compatibility
-      #   with the live testnet deployment; the 27 -> 28 upgrade is a
-      #   separate breaking contract change (ROADMAP Phase E4 follow-up).
       # - assert-violation: the contract uses Result/Error, never assert!;
       #   the detector only fires on the test suite's assertions.
       # - set-contract-storage: get_status/get_escrow are read-only and must
@@ -558,7 +561,7 @@ jobs:
             --output-format md \
             --output-path scout-report/report.md \
             --cicd scout-report \
-            --exclude soroban-version,assert-violation,set-contract-storage,dos-unexpected-revert-with-storage
+            --exclude assert-violation,set-contract-storage,dos-unexpected-revert-with-storage
           cat scout-report/report.md >> "$GITHUB_STEP_SUMMARY"
           # Blocking. `--cicd` deletes scout-report/FAIL whenever there are no
           # findings, including when the crate failed to compile and nothing
@@ -630,11 +633,12 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Vulnerabilities and yanked crates fail the job. Unmaintained/unsound
-      # warnings are printed but do not fail: they all come from
-      # soroban-sdk 27.0.6's pinned graph and cannot be fixed here without an
-      # SDK bump. The two advisories that are ignored are explained in
-      # deny.toml and docs/supply-chain.md, and are ignored here for the same
-      # reason.
+      # warnings are printed but do not fail: they come from the pinned
+      # dependency graph of the upgraded `soroban-sdk` 30.1.0 and cannot be
+      # fixed here without another SDK bump. The two advisories that are
+      # ignored are explained in deny.toml and docs/supply-chain.md, and are
+      # ignored here for the same reason; removal is re-checked against the
+      # upgraded graph in the SDK-upgrade PR (issue #95).
       - run: cargo audit --deny yanked --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
 
   reproducible-wasm:
