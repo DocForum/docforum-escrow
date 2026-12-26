@@ -67,6 +67,7 @@ export interface DecodedSnapshot {
   rawReleaseNotBefore?: unknown;
   rawPayees?: unknown;
   rawAttester?: unknown;
+  rawSpender?: unknown;
 }
 
 /**
@@ -78,7 +79,7 @@ export interface DecodedSnapshot {
  * - schema 2 (issue #291, docs/adr/0016): `(2, (payer, payee, token, amount,
  *   condition_ref, status), (releasers, threshold), (refund_after,
  *   refund_to), (release_not_before, requires_acceptance, accepted_at,
- *   notify_payee), payees, (fee_recipient, fee_bps), attester)`. Trailing
+ *   notify_payee), payees, (fee_recipient, fee_bps), attester, spender)`. Trailing
  *   values a later contract appends, at the top level or inside a group, are
  *   ignored. A different leading version is rejected, not guessed at.
  */
@@ -87,14 +88,14 @@ export function decodeSnapshot(raw: unknown): DecodedSnapshot | undefined {
   const lead = raw[0];
   if (typeof lead === "number" || typeof lead === "bigint") {
     if (Number(lead) !== SNAPSHOT_SCHEMA_V2 || raw.length < 8) return undefined;
-    const [, parties, auth, refund, release, rawPayees, fee, rawAttester] = raw;
+    const [, parties, auth, refund, release, rawPayees, fee, rawAttester, rawSpender] = raw;
     if (!isGroup(parties, 6) || !isGroup(auth, 2) || !isGroup(refund, 2) || !isGroup(release, 4) || !isGroup(fee, 2)) return undefined;
     const [payer, payee, token, rawAmount, conditionRef, status] = parties;
     const [rawReleasers, rawThreshold] = auth;
     const [rawRefundAfter, refundTo] = refund;
     const [rawReleaseNotBefore, requiresAcceptance, rawAcceptedAt, notifyPayee] = release;
     const [feeRecipient, rawFeeBps] = fee;
-    return { schemaVersion: 2, payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, feeRecipient, rawFeeBps, refundTo, rawReleaseNotBefore, rawPayees, rawAttester };
+    return { schemaVersion: 2, payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, feeRecipient, rawFeeBps, refundTo, rawReleaseNotBefore, rawPayees, rawAttester, rawSpender };
   }
   // 13 fields since the optional protocol fee was appended as one nested
   // (recipient, bps) pair (docs/adr/0010); older 12-field events are still
@@ -186,6 +187,7 @@ async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown
     record.payees = shares?.payees;
     record.payeeBasisPoints = shares?.basisPoints;
     record.attester = attesterHex(decoded.rawAttester);
+    record.spender = decoded.rawSpender == null ? undefined : String(decoded.rawSpender);
   }
   record.status = status;
   record.updatedLedger = ledger;

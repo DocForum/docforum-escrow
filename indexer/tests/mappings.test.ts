@@ -165,6 +165,7 @@ interface SnapshotV2Fields extends SnapshotFields {
   releaseNotBefore?: bigint | null;
   payees?: [string, number][];
   attester?: Uint8Array | null;
+  spender?: string | null;
   extra?: xdr.ScVal[];
 }
 
@@ -191,6 +192,7 @@ function snapshotV2Value(fields: SnapshotV2Fields = {}, version = 2): xdr.ScVal 
     vec((fields.payees ?? []).map(([who, bps]) => vec([address(who), u32(bps)]))),
     vec([address(OTHER_PAYEE), u32(25)]),
     fields.attester == null ? none() : xdr.ScVal.scvBytes(Buffer.from(fields.attester)),
+    fields.spender == null ? none() : address(fields.spender),
     ...(fields.extra ?? []),
   ]);
 }
@@ -343,7 +345,7 @@ describe("schema-2 ESCROW snapshots (issue #291)", () => {
     await handleEscrowEvent(
       event(
         ["ESCROW", "created", 20n],
-        snapshotV2Value({ refundTo: SPONSOR, refundAfter: 5_000n, releaseNotBefore: 2_000n, attester }),
+        snapshotV2Value({ refundTo: SPONSOR, refundAfter: 5_000n, releaseNotBefore: 2_000n, attester, spender: OTHER_PAYEE }),
       ),
     );
 
@@ -366,6 +368,7 @@ describe("schema-2 ESCROW snapshots (issue #291)", () => {
       payees: [PAYEE],
       payeeBasisPoints: [10_000],
       attester: "ab".repeat(32),
+      spender: OTHER_PAYEE,
       status: "Funded",
     });
     expect(store.events).toHaveLength(1);
@@ -381,6 +384,7 @@ describe("schema-2 ESCROW snapshots (issue #291)", () => {
       payeeBasisPoints: [6_000, 4_000],
       releaseNotBefore: undefined,
       attester: undefined,
+      spender: undefined,
     });
   });
 

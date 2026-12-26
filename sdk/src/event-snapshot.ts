@@ -10,7 +10,7 @@
  * - **schema 2** — `(2, (payer, payee, token, amount, condition_ref,
  *   status), (releasers, threshold), (refund_after, refund_to),
  *   (release_not_before, requires_acceptance, accepted_at, notify_payee),
- *   payees, (fee_recipient, fee_bps), attester)`. `payees` is a list of
+ *   payees, (fee_recipient, fee_bps), attester, spender)`. `payees` is a list of
  *   `(payee, basis_points)` pairs; an empty list means the ordinary single
  *   10 000-bps share to `payee`.
  *
@@ -66,6 +66,8 @@ export interface EscrowSnapshotV2 extends EscrowSnapshotCommon {
   payees: EscrowSnapshotPayeeShare[];
   /** Attester ed25519 public key as lowercase hex, when one is set. */
   attester?: string;
+  /** Third party that funded the escrow through an allowance (`create_escrow_from`). */
+  spender?: string;
 }
 
 /** A decoded lifecycle snapshot; switch on `schemaVersion`. */
@@ -154,7 +156,9 @@ function decodeV2(raw: unknown[]): EscrowSnapshotV2 | undefined {
   const refundTo = refund[1];
   const releaseNotBefore = optBigInt(release[0]);
   const attester = hex(raw[7]);
+  const spender = raw[8];
   if (!base || typeof refundTo !== "string" || releaseNotBefore === null || attester === null) return undefined;
+  if (spender !== undefined && spender !== null && typeof spender !== "string") return undefined;
   const payees: EscrowSnapshotPayeeShare[] = [];
   for (const share of raw[5] as unknown[]) {
     if (!Array.isArray(share) || typeof share[0] !== "string" || !isInt(share[1])) return undefined;
@@ -168,6 +172,7 @@ function decodeV2(raw: unknown[]): EscrowSnapshotV2 | undefined {
     ...(releaseNotBefore !== undefined ? { releaseNotBefore } : {}),
     payees,
     ...(attester !== undefined ? { attester } : {}),
+    ...(typeof spender === "string" ? { spender } : {}),
   };
 }
 

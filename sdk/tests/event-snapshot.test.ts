@@ -21,7 +21,7 @@ const bool = (v: boolean) => xdr.ScVal.scvBool(v);
 const none = () => xdr.ScVal.scvVoid();
 const native = (v: xdr.ScVal) => scValToNative(v);
 
-function v2(opts: { version?: number; payees?: [string, number][]; attester?: Buffer; extra?: xdr.ScVal[] } = {}) {
+function v2(opts: { version?: number; payees?: [string, number][]; attester?: Buffer; spender?: string; extra?: xdr.ScVal[] } = {}) {
   return vec([
     u32(opts.version ?? 2),
     vec([address(PAYER), address(PAYEE), address(TOKEN), i128(600n), nativeToScVal("ref-1", { type: "string" }), sym("Funded")]),
@@ -31,6 +31,7 @@ function v2(opts: { version?: number; payees?: [string, number][]; attester?: Bu
     vec((opts.payees ?? []).map(([p, bps]) => vec([address(p), u32(bps)]))),
     vec([address(FEE), u32(250)]),
     opts.attester ? xdr.ScVal.scvBytes(opts.attester) : none(),
+    opts.spender ? address(opts.spender) : none(),
     ...(opts.extra ?? []),
   ]);
 }
@@ -46,7 +47,7 @@ function v1(withFee: boolean) {
 
 describe("decodeEscrowSnapshot", () => {
   it("decodes every field of a schema-2 payload", () => {
-    const snap = decodeEscrowSnapshot(native(v2({ attester: Buffer.alloc(32, 0xab) })));
+    const snap = decodeEscrowSnapshot(native(v2({ attester: Buffer.alloc(32, 0xab), spender: SECOND })));
     expect(ESCROW_EVENT_SCHEMA_VERSION).toBe(2);
     expect(snap).toEqual({
       schemaVersion: 2,
@@ -67,6 +68,7 @@ describe("decodeEscrowSnapshot", () => {
       feeBps: 250,
       payees: [{ payee: PAYEE, basisPoints: 10_000 }],
       attester: "ab".repeat(32),
+      spender: SECOND,
     });
   });
 

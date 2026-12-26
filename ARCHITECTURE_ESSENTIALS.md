@@ -85,7 +85,7 @@ Topic:   ("ESCROW", action, escrow_id)
 
 Payload: (2, (payer, payee, token, amount, condition_ref, status),
           (releasers, threshold), (refund_after, refund_to), (release_not_before,
-          requires_acceptance, accepted_at, notify_payee), payees, (fee_recipient, fee_bps), attester)
+          requires_acceptance, accepted_at, notify_payee), payees, (fee_recipient, fee_bps), attester, spender)
 ```
 
 The status value is the matching `Funded`, `Released`, `Refunded`, or

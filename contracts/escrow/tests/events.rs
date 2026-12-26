@@ -67,7 +67,7 @@ fn state_payload(
 
 /// The fields a lifecycle test varies; the rest take their
 /// `create_escrow` defaults (no acceptance gate, no callback, no fee, no
-/// attester, one 10,000-bps share to `payee`).
+/// attester, no spender, one 10,000-bps share to `payee`).
 struct Snapshot<'a> {
     payer: &'a Address,
     payee: &'a Address,
@@ -102,6 +102,7 @@ fn snapshot_v2(env: &Env, s: Snapshot<'_>) -> Val {
         Vec::<(Address, u32)>::new(env),
         (Option::<Address>::None, Option::<u32>::None),
         Option::<soroban_sdk::BytesN<32>>::None,
+        Option::<Address>::None,
     )
         .into_val(env)
 }
@@ -1057,6 +1058,7 @@ type SnapshotV2 = (
     Vec<(Address, u32)>,
     (Option<Address>, Option<u32>),
     Option<soroban_sdk::BytesN<32>>,
+    Option<Address>,
 );
 
 /// Every `EscrowData` field can be recovered from the `created` event alone,
@@ -1112,7 +1114,7 @@ fn created_snapshot_carries_every_escrow_data_field() {
     let snap = SnapshotV2::try_from_val(&env, &data).expect("schema-2 layout");
     let stored = client.get_escrow(&escrow_id);
 
-    let (version, parties, auth, refund, release, payees, fee, attester) = snap;
+    let (version, parties, auth, refund, release, payees, fee, attester, spender) = snap;
     assert_eq!(version, docforum_escrow::EVENT_SCHEMA_VERSION);
     assert_eq!(version, 2);
     let (s_payer, s_payee, s_token, s_amount, s_ref, s_status) = parties;
@@ -1145,10 +1147,12 @@ fn created_snapshot_carries_every_escrow_data_field() {
     assert_eq!(fee, (stored.fee_recipient.clone(), stored.fee_bps));
     assert_eq!(fee, (Some(fee_recipient), Some(250)));
     assert_eq!(attester, stored.attester);
+    assert_eq!(spender, stored.spender);
+    assert_eq!(spender, None);
 }
 
 /// A schema-1 decoder (the flat 13-value tuple led by the payer's address)
-/// must not mis-read a schema-2 payload: it has 8 values, not 12 or 13, and
+/// must not mis-read a schema-2 payload: it has 9 values, not 12 or 13, and
 /// slot 0 is the `u32` version where schema 1 had the payer's address.
 #[test]
 fn schema_2_payload_is_distinguishable_from_schema_1() {
@@ -1160,7 +1164,7 @@ fn schema_2_payload_is_distinguishable_from_schema_1() {
     let (_, data) = only_event(&env, &f.contract_id);
 
     let values = Vec::<Val>::try_from_val(&env, &data).unwrap();
-    assert_eq!(values.len(), 8);
+    assert_eq!(values.len(), 9);
     assert_ne!(values.len(), 12);
     assert_ne!(values.len(), 13);
     let slot0 = values.get_unchecked(0);
@@ -1224,4 +1228,44 @@ fn split_snapshot_publishes_every_payee_share() {
         snap.5,
         vec![&env, (first.clone(), 6_000u32), (second.clone(), 4_000u32)]
     );
+}
+
+/// An allowance-funded escrow publishes its `spender` (issue #116), so the
+/// third party that moved the funds is recoverable from the event alone.
+#[test]
+fn allowance_snapshot_publishes_the_spender() {
+    use soroban_sdk::TryFromVal;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, token, asset) = setup_token(&env);
+    let payer = Address::generate(&env);
+    let spender = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    token.approve(&payer, &spender, &500, &200);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let escrow_id = client.create_escrow_from(
+        &spender,
+        &payer,
+        &Address::generate(&env),
+        &token_id,
+        &300,
+        &String::from_str(&env, "allowance-ref"),
+        &Address::generate(&env),
+        &None,
+        &false,
+        &None,
+        &None,
+    );
+
+    let (_, data) = only_event(&env, &contract_id);
+    let snap = SnapshotV2::try_from_val(&env, &data).expect("schema-2 layout");
+    assert_eq!(snap.8, Some(spender));
+    assert_eq!(snap.8, client.get_escrow(&escrow_id).spender);
+    assert_eq!(snap.1 .0, payer);
 }

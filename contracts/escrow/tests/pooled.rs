@@ -913,6 +913,7 @@ fn claim_refund_emits_an_event() {
                     soroban_sdk::Vec::<(Address, u32)>::new(&env),
                     (Option::<Address>::None, Option::<u32>::None),
                     Option::<soroban_sdk::BytesN<32>>::None,
+                    Option::<Address>::None,
                 )
                     .into_val(&env),
             ),

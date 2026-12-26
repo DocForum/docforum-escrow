@@ -96,9 +96,14 @@ func decodeAddressVec(v xdr.ScVal) ([]string, error) {
 	return out, nil
 }
 
+// eventSchemaV2 is the version a schema-2 ESCROW snapshot leads with
+// (issue #291, docs/adr/0016).
+const eventSchemaV2 = 2
+
 // decodeEventSnapshot decodes an ESCROW lifecycle event's data payload (the
-// full-state snapshot) into an Escrow. It accepts both the 12-field layout
-// (payer ... status) and the 13-field layout (with the trailing fee pair).
+// full-state snapshot) into an Escrow. It accepts schema 2, which leads with
+// its u32 version, and the older unversioned 12-field layout (payer ...
+// status) or 13-field layout (with the trailing fee pair).
 func decodeEventSnapshot(data *xdr.ScVal) (*Escrow, error) {
 	if data == nil {
 		return nil, fmt.Errorf("escrow: event data is nil")
@@ -106,6 +111,9 @@ func decodeEventSnapshot(data *xdr.ScVal) (*Escrow, error) {
 	vals, err := decodeVec(*data)
 	if err != nil {
 		return nil, err
+	}
+	if len(vals) > 0 && vals[0].Type == xdr.ScValTypeScvU32 {
+		return decodeEventSnapshotV2(vals)
 	}
 	if len(vals) < 12 {
 		return nil, fmt.Errorf("escrow: event snapshot has %d fields, need at least 12", len(vals))
@@ -169,6 +177,151 @@ func decodeEventSnapshot(data *xdr.ScVal) (*Escrow, error) {
 		}
 	}
 	return e, nil
+}
+
+// decodeEventSnapshotV2 decodes the schema-2 layout: (2, (payer, payee,
+// token, amount, condition_ref, status), (releasers, threshold),
+// (refund_after, refund_to), (release_not_before, requires_acceptance,
+// accepted_at, notify_payee), payees, (fee_recipient, fee_bps), attester,
+// spender). An empty payees list is the single 10,000-bps share to payee.
+// Values a later contract appends are ignored; another version is rejected.
+func decodeEventSnapshotV2(vals []xdr.ScVal) (*Escrow, error) {
+	version, err := decodeU32(vals[0])
+	if err != nil {
+		return nil, err
+	}
+	if version != eventSchemaV2 {
+		return nil, fmt.Errorf("escrow: unsupported event snapshot schema %d", version)
+	}
+	if len(vals) < 8 {
+		return nil, fmt.Errorf("escrow: schema-2 snapshot has %d values, need at least 8", len(vals))
+	}
+	group := func(i, n int) ([]xdr.ScVal, error) {
+		g, err := decodeVec(vals[i])
+		if err != nil {
+			return nil, err
+		}
+		if len(g) < n {
+			return nil, fmt.Errorf("escrow: snapshot group %d has %d values, need %d", i, len(g), n)
+		}
+		return g, nil
+	}
+	parties, err := group(1, 6)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := group(2, 2)
+	if err != nil {
+		return nil, err
+	}
+	refund, err := group(3, 2)
+	if err != nil {
+		return nil, err
+	}
+	release, err := group(4, 4)
+	if err != nil {
+		return nil, err
+	}
+	fee, err := group(6, 2)
+	if err != nil {
+		return nil, err
+	}
+
+	e := &Escrow{}
+	if e.Payer, err = decodeAddress(parties[0]); err != nil {
+		return nil, err
+	}
+	if e.Payee, err = decodeAddress(parties[1]); err != nil {
+		return nil, err
+	}
+	if e.Token, err = decodeAddress(parties[2]); err != nil {
+		return nil, err
+	}
+	if e.Amount, err = decodeI128(parties[3]); err != nil {
+		return nil, err
+	}
+	if e.ConditionRef, err = decodeString(parties[4]); err != nil {
+		return nil, err
+	}
+	if e.Status, err = decodeEventStatus(parties[5]); err != nil {
+		return nil, err
+	}
+	if e.Releasers, err = decodeAddressVec(auth[0]); err != nil {
+		return nil, err
+	}
+	if e.Threshold, err = decodeU32(auth[1]); err != nil {
+		return nil, err
+	}
+	if e.RefundAfter, err = decodeOptionU64(refund[0]); err != nil {
+		return nil, err
+	}
+	refundTo, err := decodeAddress(refund[1])
+	if err != nil {
+		return nil, err
+	}
+	e.RefundTo = &refundTo
+	if e.ReleaseNotBefore, err = decodeOptionU64(release[0]); err != nil {
+		return nil, err
+	}
+	if e.RequiresAcceptance, err = decodeBool(release[1]); err != nil {
+		return nil, err
+	}
+	if e.AcceptedAt, err = decodeOptionU64(release[2]); err != nil {
+		return nil, err
+	}
+	if e.NotifyPayee, err = decodeBool(release[3]); err != nil {
+		return nil, err
+	}
+	shares, err := decodeVec(vals[5])
+	if err != nil {
+		return nil, err
+	}
+	for i, share := range shares {
+		pair, err := decodeVec(share)
+		if err != nil || len(pair) < 2 {
+			return nil, fmt.Errorf("escrow: malformed payee share %d", i)
+		}
+		payee, err := decodeAddress(pair[0])
+		if err != nil {
+			return nil, err
+		}
+		bps, err := decodeU32(pair[1])
+		if err != nil {
+			return nil, err
+		}
+		e.Payees = append(e.Payees, PayeeShare{Payee: payee, BasisPoints: bps})
+	}
+	if len(e.Payees) == 0 {
+		e.Payees = []PayeeShare{{Payee: e.Payee, BasisPoints: 10_000}}
+	}
+	if e.FeeRecipient, err = decodeOptionAddress(fee[0]); err != nil {
+		return nil, err
+	}
+	if fee[1].Type != xdr.ScValTypeScvVoid {
+		feeBps, err := decodeU32(fee[1])
+		if err != nil {
+			return nil, err
+		}
+		e.FeeBps = &feeBps
+	}
+	if e.Attester, err = decodeOptionBytes32(vals[7]); err != nil {
+		return nil, err
+	}
+	if len(vals) > 8 {
+		if e.Spender, err = decodeOptionAddress(vals[8]); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
+}
+
+// decodeEventStatus reads a snapshot's status, which the contract publishes
+// as a bare Symbol rather than the enum's one-element Vec.
+func decodeEventStatus(v xdr.ScVal) (EscrowStatus, error) {
+	if v.Type == xdr.ScValTypeScvSymbol {
+		return decodeStatus(scvVec([]xdr.ScVal{v}))
+	}
+	return decodeStatus(v)
 }
 
 // decodeContractEvent decodes a single RPC contract event. Events whose topic
