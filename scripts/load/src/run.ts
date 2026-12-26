@@ -17,7 +17,8 @@
 // Single-channel runs (`--channels 1`) are the baseline: they show the
 // sequence-number contention the issue asks about. Compare against
 // multi-channel runs to quantify it.
-import { ChannelAccountPool, EscrowClient, Keypair } from "../../../sdk/dist/esm/index.js";
+import { ChannelAccountPool, EscrowClient, Keypair, SimulationFailure } from "../../../sdk/dist/esm/index.js";
+import { isConfirmedFootprintFailure, retryFootprintFailure } from "./retry.js";
 import { parseConfig } from "./config.js";
 import { FailureCounter, LatencyRecorder, phaseResult } from "./metrics.js";
 import { createFundedKeypairs, makeServer, waitForAccounts, waitForRpc } from "./network.js";
@@ -36,6 +37,28 @@ function log(message: string): void {
   process.stdout.write(`[load +${elapsed}s] ${message}\n`);
 }
 
+// A full RPC preflight queue rejects simulation before any transaction is
+// signed or submitted. Retry only that explicit refusal, never submission
+// or confirmation failures, and count the wait in measured latency.
+let preflightRetries = 0;
+async function withPreflightRetry<T>(operation: () => Promise<T>): Promise<T> {
+  const maxRetries = 8;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!(error instanceof SimulationFailure) ||
+          !/preflight queue full; retry later/i.test(error.message) ||
+          attempt >= maxRetries) {
+        throw error;
+      }
+      preflightRetries += 1;
+      const delay = Math.min(250 * 2 ** attempt, 4_000) + Math.random() * 250;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const config = parseConfig(process.argv.slice(2));
   log(
@@ -47,10 +70,25 @@ async function main(): Promise<void> {
   await waitForRpc(server);
   log("local RPC is ready");
 
+  const submittedHashes = new Map<string, string>();
+  let diagnosedFailures = 0;
+  let footprintRetries = 0;
   const client = new EscrowClient({
     contractId: config.contractId,
     rpcUrl: config.rpcUrl,
     networkPassphrase: config.networkPassphrase,
+    // parseConfig has already restricted the RPC URL to loopback hosts.
+    allowHttp: new URL(config.rpcUrl).protocol === "http:",
+    instrumentation: {
+      includeAddresses: true,
+      onEvent: (event) => {
+        const address = event.attributes["account.address"];
+        const hash = event.attributes["tx.hash"];
+        if (event.name === "confirm" && event.attributes["contract.function"] === "create_escrow" && address && hash) {
+          submittedHashes.set(address, hash);
+        }
+      },
+    },
   });
 
   log(`funding ${config.channels} channel account(s) and ${config.payees} payee(s) via Friendbot`);
@@ -74,15 +112,34 @@ async function main(): Promise<void> {
     Array.from({ length: config.escrows }, (_, index) =>
       pool.run(async (channel) => {
         const operationStart = performance.now();
+        submittedHashes.delete(channel.publicKey());
         try {
-          const { escrowId } = await client.createEscrow({
-            payer: channel,
-            payee: payees[index % payees.length]!.publicKey(),
-            token: config.token,
-            amount: config.amount,
-            conditionRef: `load-${runId}-${index}`,
-            releaser: channel.publicKey(),
-          });
+          const { escrowId } = await retryFootprintFailure(
+            () => {
+              // Each attempt must track a fresh hash; a previous FAILED
+              // transaction is not evidence that this attempt failed.
+              submittedHashes.delete(channel.publicKey());
+              return withPreflightRetry(() => client.createEscrow({
+                payer: channel,
+                payee: payees[index % payees.length]!.publicKey(),
+                token: config.token,
+                amount: config.amount,
+                conditionRef: `load-${runId}-${index}`,
+                releaser: channel.publicKey(),
+              }));
+            },
+            async () => {
+              const hash = submittedHashes.get(channel.publicKey());
+              if (!hash) return false;
+              try {
+                const result = await server.getTransaction(hash);
+                return isConfirmedFootprintFailure(result);
+              } catch {
+                return false;
+              }
+            },
+            () => { footprintRetries += 1; },
+          );
           createLatency.record(performance.now() - operationStart);
           created.push({
             escrowId,
@@ -91,6 +148,22 @@ async function main(): Promise<void> {
           });
         } catch (error) {
           failures.record("create", error);
+          // Record terminal RPC evidence before attempting any recovery. The
+          // SDK result decoder can mask an actual failure as a TypeError.
+          const hash = submittedHashes.get(channel.publicKey());
+          if (hash && diagnosedFailures < 5) {
+            diagnosedFailures += 1;
+            try {
+              const response = await server.getTransaction(hash);
+              log(`transaction diagnosis ${hash}: status=${response.status}`);
+              if (response.status !== "NOT_FOUND") {
+                log(`transaction result XDR: ${response.resultXdr?.toXDR("base64")}`);
+                log(`transaction metadata XDR: ${response.resultMetaXdr?.toXDR("base64")}`);
+              }
+            } catch (diagnosticError) {
+              log(`transaction diagnosis failed: ${String(diagnosticError)}`);
+            }
+          }
         }
       }),
     ),
@@ -109,6 +182,8 @@ async function main(): Promise<void> {
     else byChannel.set(publicKey, [escrow]);
   }
 
+  log(`create-phase preflight retries: ${preflightRetries}; confirmed footprint retries: ${footprintRetries}`);
+  const createRetries = preflightRetries;
   log("settle phase starting");
   const settleStart = performance.now();
   await Promise.all(
@@ -117,9 +192,9 @@ async function main(): Promise<void> {
         const operationStart = performance.now();
         try {
           if (escrow.expectedFinalStatus === "Released") {
-            await client.release({ escrowId: escrow.escrowId, caller: channel });
+            await withPreflightRetry(() => client.release({ escrowId: escrow.escrowId, caller: channel }));
           } else {
-            await client.refund({ escrowId: escrow.escrowId, caller: channel });
+            await withPreflightRetry(() => client.refund({ escrowId: escrow.escrowId, caller: channel }));
           }
           settleLatency.record(performance.now() - operationStart);
         } catch (error) {
@@ -132,6 +207,7 @@ async function main(): Promise<void> {
   log(`settle phase done: ${settleLatency.count}/${created.length} settled`);
 
   // --- verification -----------------------------------------------------
+  log(`settle-phase preflight retries: ${preflightRetries - createRetries}`);
   log("verifying every created escrow's final state");
   const duplicateIds = findDuplicateIds(created);
   const verification = await verifyFinalState(client, created, config.verifyConcurrency);
@@ -145,7 +221,9 @@ async function main(): Promise<void> {
     phaseResult("settle", created.length, settleLatency, settleDurationMs),
   ];
   const passed =
-    failures.count <= config.maxFailures && verification.passed && duplicateIds.length === 0;
+    failures.count <= config.maxFailures && verification.passed && duplicateIds.length === 0 &&
+    created.length === config.escrows && settleLatency.count === config.escrows &&
+    verification.checked === config.escrows;
 
   const report: RunReport = {
     startedAt: startedAt.toISOString(),
@@ -153,6 +231,7 @@ async function main(): Promise<void> {
     durationMs: performance.now() - startedMonotonic,
     config: { ...config, amount: config.amount.toString() },
     phases,
+    retries: { createPreflight: createRetries, settlePreflight: preflightRetries - createRetries, createFootprint: footprintRetries },
     failures: {
       total: failures.count,
       byClass: failures.asObject(),
