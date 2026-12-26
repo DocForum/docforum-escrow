@@ -30,6 +30,48 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::PauseAdmin, &pause_admin);
         env.storage().instance().set(&DataKey::Paused, &false);
+        env.storage().instance().set(
+            &DataKey::TrustedMigrationSources,
+            &Vec::<Address>::new(&env),
+        );
+        env.storage()
+            .instance()
+            .set(&DataKey::MigrationSourcesConfigured, &false);
+    }
+
+    /// One-time configuration for a new deployment's trusted migration
+    /// sources. It is separate from `__constructor` to preserve the existing
+    /// constructor ABI on Soroban, and becomes immutable after this call.
+    pub fn configure_migration_sources(
+        env: Env,
+        admin: Address,
+        sources: Vec<Address>,
+    ) -> Result<(), Error> {
+        let configured: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::MigrationSourcesConfigured)
+            .unwrap_or(false);
+        if configured {
+            return Err(Error::Unauthorized);
+        }
+        let pause_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PauseAdmin)
+            .ok_or(Error::Unauthorized)?;
+        if admin != pause_admin {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedMigrationSources, &sources);
+        env.storage()
+            .instance()
+            .set(&DataKey::MigrationSourcesConfigured, &true);
+        Self::extend_instance_ttl(&env);
+        Ok(())
     }
 
     /// Read-only: the immutable token allowlist fixed at deployment
