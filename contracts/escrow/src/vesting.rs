@@ -88,6 +88,13 @@ impl EscrowContract {
             .set(&DataKey::Withdrawn(escrow_id), &updated_withdrawn);
         Self::sub_liability(&env, &data.token, claimable)?;
         token_client.transfer(&contract_address, &payee, &claimable);
+        Withdrawn {
+            escrow_id,
+            payee,
+            amount: claimable,
+            withdrawn_total: updated_withdrawn,
+        }
+        .publish(&env);
         Ok(claimable)
     }
 }

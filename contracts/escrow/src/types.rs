@@ -249,6 +249,18 @@ pub struct MilestoneReleased {
     pub remaining: i128,
 }
 
+// Emitted after a streamed escrow pays its payee (issue #512).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Withdrawn {
+    #[topic]
+    pub escrow_id: u64,
+    #[topic]
+    pub payee: Address,
+    pub amount: i128,
+    pub withdrawn_total: i128,
+}
+
 #[contracttype(export = false)]
 pub enum DataKey {
     Escrow(u64),
