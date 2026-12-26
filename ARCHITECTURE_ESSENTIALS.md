@@ -101,6 +101,7 @@ Other emitted events (not lifecycle):
 - `contrib`  — topic `("contrib", escrow_id)`,  payload `(payer, amount, funded)`
 - `claimed`  — topic `("claimed", escrow_id)`,  payload `(contributor, refund_amount)`
 - `PayeeRefunded` — topic `("payee_refunded", escrow_id, payer, payee)`, payload `{ amount }`
+- `Withdrawn` — topic `("withdrawn", escrow_id, payee)`, payload `{ amount, withdrawn_total }`
 - `Paused`/`Unpaused` — topic `("paused", admin)` / `("unpaused", admin)`, payload `{}`
 
 No new contract-level role came in with the M-of-N work: `releasers` is

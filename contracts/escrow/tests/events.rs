@@ -19,7 +19,7 @@
 // contract call made in a test, not a cumulative log. Each test
 // therefore ends on the call whose events it wants to assert.
 
-use docforum_escrow::{EscrowContract, EscrowContractClient};
+use docforum_escrow::{EscrowContract, EscrowContractClient, VestingSchedule, Withdrawn};
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Events as _, Ledger as _},
@@ -103,6 +103,47 @@ fn funded_escrow(env: &Env, amount: i128) -> Fixture<'_> {
         &None,
         &None,
         &None,
+    );
+
+    Fixture {
+        client,
+        contract_id,
+        token_id,
+        payer,
+        payee,
+        releaser,
+        escrow_id,
+    }
+}
+
+fn funded_stream(env: &Env, amount: i128) -> Fixture<'_> {
+    env.ledger().set_timestamp(100);
+    env.mock_all_auths();
+
+    let (token_id, _token, asset) = setup_token(env);
+    let payer = Address::generate(env);
+    let payee = Address::generate(env);
+    let releaser = Address::generate(env);
+    asset.mint(&payer, &1_000);
+
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(env), Address::generate(env)),
+    );
+    let client = EscrowContractClient::new(env, &contract_id);
+    let escrow_id = client.create_streamed_escrow(
+        &payer,
+        &payee,
+        &token_id,
+        &amount,
+        &String::from_str(env, "linear-stream"),
+        &releaser,
+        &None,
+        &VestingSchedule {
+            start: 100,
+            end: 200,
+            cliff: None,
+        },
     );
 
     Fixture {
@@ -238,6 +279,64 @@ fn release_emits_event_with_correct_topic_and_payload() {
                 ),
             ),
         ]
+    );
+}
+
+/// A successful streamed withdrawal emits the exact amount paid and the
+/// running withdrawn total, after the token transfer succeeds.
+#[test]
+fn golden_withdrawn_event() {
+    let env = Env::default();
+    let f = funded_stream(&env, 100);
+    env.ledger().set_timestamp(150);
+
+    assert_eq!(f.client.withdraw(&f.escrow_id, &f.payee), 50);
+    assert_eq!(
+        env.events()
+            .all()
+            .filter_by_contract(&f.contract_id)
+            .events()[0],
+        Withdrawn {
+            escrow_id: f.escrow_id,
+            payee: f.payee.clone(),
+            amount: 50,
+            withdrawn_total: 50,
+        }
+        .to_xdr(&env, &f.contract_id)
+    );
+}
+
+/// Unauthorized and no-op withdrawals must not emit events.
+#[test]
+fn withdrawn_error_paths_emit_no_event() {
+    let env = Env::default();
+    let f = funded_stream(&env, 100);
+
+    assert_eq!(
+        f.client.try_withdraw(&f.escrow_id, &f.payee),
+        Err(Ok(docforum_escrow::Error::NothingToWithdraw))
+    );
+    assert_eq!(
+        env.events()
+            .all()
+            .filter_by_contract(&f.contract_id)
+            .events()
+            .len(),
+        0
+    );
+
+    let intruder = Address::generate(&env);
+    assert_eq!(
+        f.client.try_withdraw(&f.escrow_id, &intruder),
+        Err(Ok(docforum_escrow::Error::Unauthorized))
+    );
+    assert_eq!(
+        env.events()
+            .all()
+            .filter_by_contract(&f.contract_id)
+            .events()
+            .len(),
+        0
     );
 }
 
