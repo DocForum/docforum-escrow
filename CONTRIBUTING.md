@@ -242,16 +242,42 @@ The release workflow (`.github/workflows/release-sdk.yml`) then
    long-lived token in secrets), and
 4. attaches the `npm pack` tarball to the GitHub Release for existing consumers.
 
-Version bumps and changelogs are managed with [changesets](https://github.com/changesets/changesets). Add a changeset file
-with every SDK change:
+Version bumps and changelogs are managed with [changesets](https://github.com/changesets/changesets).
+The tooling lives in the repository root: `package.json` is a minimal private
+package that pins `@changesets/cli` and declares `sdk` as its only workspace
+(that is how changesets finds `sdk/package.json`), and the config is
+`.changeset/config.json` (`baseBranch: main`, SDK only). Nothing is published
+from the root. Install it once, from the repository root:
+
+```bash
+npm ci
+```
+
+Add a changeset file with every SDK change, also from the repository root:
 
 ```bash
 npx changeset add
 ```
 
 Commit the generated `.changeset/*.md` file with your PR. Release managers
-run `npx changeset version` to bump `sdk/package.json` and update
-`sdk/CHANGELOG.md`, then tag the resulting commit.
+run, from the repository root:
+
+```bash
+npx changeset version   # bumps sdk/package.json and writes sdk/CHANGELOG.md
+git tag sdk-v<version>  # then push the tag to trigger the release workflow
+```
+
+Don't commit the `changeset version` output as part of a feature PR — that is
+the release manager's step. `packages/escrow-react` is versioned by hand (see
+below); changesets cover the SDK only. CI runs
+`npx --no-install changeset version` on every PR, so a pending changeset that
+does not parse fails before merge. This only checks that the pending files
+parse: it edits files in the throwaway CI checkout and does not require a
+changeset for every PR.
+
+The root `package-lock.json` also records the SDK's dependency set, because
+`sdk/` is an npm workspace of the root. Run `npm install` in the repository
+root in the same PR that changes `sdk/package.json` dependencies.
 
 ### One-time human setup (npm org)
 

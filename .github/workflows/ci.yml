@@ -33,6 +33,34 @@ jobs:
           node --test scripts/check-surface-docs.test.mjs
           node scripts/check-surface-docs.mjs
 
+  # Issue #549: the documented release step needs a changeset config and a
+  # CLI. Run `changeset version` so a pending .changeset/*.md file that no
+  # longer parses fails the PR instead of the release. `changeset status`
+  # needs a local `main` branch, which a PR checkout does not have, and fails
+  # any PR that touches `sdk/` without a changeset. `changeset version` edits
+  # files, but only in this throwaway checkout.
+  changesets:
+    name: Changesets (pending files parse)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # The root package.json is private and only holds the pinned
+      # @changesets/cli plus the `sdk` workspace entry changesets uses to find
+      # sdk/package.json. Lifecycle scripts are skipped: building the SDK is
+      # irrelevant to parsing changesets.
+      - name: Install the pinned changesets CLI
+        run: npm ci --ignore-scripts
+
+      - name: Pending changesets parse
+        run: npx --no-install changeset version
+
   # Issue #581: typecheck, test and bundle the GitHub Action when its
   # implementation or the SDK source it imports changes.
   action:
@@ -130,6 +158,10 @@ jobs:
         run: python3 -m pytest scripts/test_contract_interface_guards.py
       - name: Require immutable GitHub Actions pins
         run: python3 scripts/check_github_action_pins.py
+      # Issue #549: the SDK release workflow must trigger on the `sdk-v*` tags
+      # that CONTRIBUTING.md, README.md and the compatibility matrix use.
+      - name: SDK release tag pattern matches the documented sdk-v* tags
+        run: node --test scripts/release-sdk-tag.test.mjs
       - name: Check Markdown relative links and heading anchors
         run: |
           node --test scripts/check-markdown-links.test.mjs
