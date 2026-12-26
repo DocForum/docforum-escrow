@@ -1,13 +1,14 @@
 import { Address, xdr } from "@stellar/stellar-sdk";
 import { EscrowError } from "./errors.js";
+import type { EscrowSigner } from "./signers/types.js";
 
 // ---------------------------------------------------------------------------
-// Two-party releaser rotation (issue #326)
+// Releaser rotation (issues #326 and #536)
 //
-// `rotate_releaser` needs auth from both the current releaser and the payer,
-// usually on different machines. The flow is prepare → sign (each party, its
-// own entry only) → submit (by an account that holds neither key).
-// ---------------------------------------------------------------------------
+// Single-releaser and M-of-N rotations use prepare → sign → submit. Each
+// required releaser and, unless already an approver, the payer signs only
+// their own auth entry. A separate account submits the completed transaction.
+// ----------------------------------------------------------------------------
 
 /** Default lifetime of rotation auth entries, in ledgers (about an hour). */
 export const ROTATION_AUTH_TTL_LEDGERS = 720;
@@ -27,8 +28,23 @@ export interface PrepareRotateReleaserParams {
   authValidForLedgers?: number;
 }
 
+/** Parameters for {@link EscrowClient.prepareRotateReleaserWithApprovals}. */
+export interface PrepareRotateReleaserWithApprovalsParams {
+  escrowId: bigint;
+  /** Distinct current releasers approving the rotation; must meet the escrow threshold. */
+  approvers: EscrowSigner[];
+  /** The current releaser to replace. */
+  oldReleaser: string;
+  /** The replacement releaser; must not already be a member, payee or contract. */
+  newReleaser: string;
+  /** A separate account that will submit and pay for the transaction. */
+  source: string;
+  /** How many ledgers the auth entries stay valid. Defaults to {@link ROTATION_AUTH_TTL_LEDGERS}. */
+  authValidForLedgers?: number;
+}
+
 /**
- * A simulated `rotate_releaser` transaction travelling between the parties.
+ * A simulated single-releaser or M-of-N rotation transaction travelling between the parties.
  * `transaction` is the JSON form produced by `AssembledTransaction.toJSON()`.
  * Pass it to {@link EscrowClient.signRotationAuth} on each signer's machine,
  * then hand every signed copy to {@link EscrowClient.submitRotation}.
@@ -51,7 +67,13 @@ export type RotationPreconditionCode =
   | "NotSingleReleaser"
   | "NewReleaserIsPayee"
   | "NewReleaserIsContract"
-  | "NewReleaserUnchanged";
+  | "NewReleaserUnchanged"
+  | "NotQuorum"
+  | "OldReleaserNotMember"
+  | "NewReleaserAlreadyMember"
+  | "InsufficientApprovers"
+  | "DuplicateApprovers"
+  | "ApproverNotMember";
 
 /** A client-side check failed before the rotation was simulated. */
 export class RotationPreconditionError extends EscrowError {
@@ -63,13 +85,13 @@ export class RotationPreconditionError extends EscrowError {
 }
 
 /**
- * The rotation authorization is malformed, signs more than one
- * `rotate_releaser` invocation, is missing a party's signature, or its signed
- * copies do not describe the same transaction.
+ * The rotation authorization is malformed, signs an unsupported
+ * invocation, is missing a required signature, or its signed copies do not
+ * describe the same transaction.
  */
 export class RotationAuthorizationError extends EscrowError {}
 
-/** The `rotate_releaser` auth entries in `entries` addressed to `address`. */
+/** The releaser-rotation auth entries in `entries` addressed to `address`. */
 function entriesFor(entries: xdr.SorobanAuthorizationEntry[], address: string): xdr.SorobanAuthorizationEntry[] {
   return entries.filter((entry) => {
     const credentials = entry.credentials();
@@ -80,7 +102,7 @@ function entriesFor(entries: xdr.SorobanAuthorizationEntry[], address: string): 
 
 /**
  * Checks that every auth entry addressed to `address` authorizes exactly one
- * `rotate_releaser` call on `contractId` and nothing beneath it, so a
+ * supported releaser-rotation call on `contractId` and nothing beneath it, so a
  * signature over it cannot be reused for any other invocation. Throws
  * {@link RotationAuthorizationError} otherwise.
  */
@@ -102,14 +124,14 @@ export function assertRotationAuthScope(
     const args = fn.contractFn();
     const target = Address.fromScAddress(args.contractAddress()).toString();
     const name = args.functionName().toString();
-    if (target !== contractId || name !== "rotate_releaser") {
+    if (target !== contractId || !["rotate_releaser", "rotate_releaser_with_approvals"].includes(name)) {
       throw new RotationAuthorizationError(
-        `The auth entry for ${address} authorizes ${target}.${name}, not rotate_releaser on ${contractId}.`,
+        `The auth entry for ${address} authorizes ${target}.${name}, not a releaser rotation on ${contractId}.`,
       );
     }
     if (invocation.subInvocations().length > 0) {
       throw new RotationAuthorizationError(
-        `The auth entry for ${address} covers sub-invocations beyond rotate_releaser.`,
+        `The auth entry for ${address} covers sub-invocations beyond the releaser rotation.`,
       );
     }
   }
@@ -150,7 +172,7 @@ export interface RotationTransactionJson {
   [key: string]: unknown;
 }
 
-/** Parses a rotation authorization's `transaction` and checks it is a `rotate_releaser`. */
+/** Parses a rotation authorization and checks it uses a supported releaser rotation method. */
 export function parseRotationTransaction(authorization: RotationAuthorization): RotationTransactionJson {
   let parsed: RotationTransactionJson;
   try {
@@ -160,9 +182,9 @@ export function parseRotationTransaction(authorization: RotationAuthorization): 
       `Rotation authorization is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (parsed.method !== "rotate_releaser") {
+  if (parsed.method !== "rotate_releaser" && parsed.method !== "rotate_releaser_with_approvals") {
     throw new RotationAuthorizationError(
-      `Rotation authorization is for ${String(parsed.method ?? "an unknown method")}, not rotate_releaser.`,
+      `Rotation authorization is for ${String(parsed.method ?? "an unknown method")}, not a supported releaser rotation.`,
     );
   }
   if (typeof parsed.tx !== "string") {

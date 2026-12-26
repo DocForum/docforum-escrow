@@ -55,6 +55,36 @@ entirely.
 const { data: escrow, isPending, error } = useEscrow(escrowId);
 ```
 
+## `useEscrows(ids)`
+
+Fetches many escrows in one batched `client.getEscrows(ids)` call (backed by
+Soroban RPC `getLedgerEntries`) and shares the results with the per-escrow
+cache.
+
+```tsx
+const { data: escrows, statuses, isPending, error } = useEscrows(escrowIds);
+```
+
+- **Order-independent cache key, input-ordered result:** `ids` are
+  deduplicated and numerically sorted for `escrowKeys.batch(clientKey, ids)`,
+  so `[2n, 1n]` and `[1n, 2n]` hit the same cache entry while each caller's
+  returned `Map<bigint, Escrow | undefined>` preserves its own input order.
+- **Shared detail cache:** every defined escrow is seeded into
+  `escrowKeys.detail(clientKey, id)`. A `useEscrow(id)` mounted elsewhere on
+  the page reads from that cache and defers polling while `useEscrows` is
+  actively polling the same id, keeping the page to one RPC call per interval.
+- **Polling and reclaimed escrows:** polls only while at least one escrow in
+  the set is non-terminal (`Funded`). Entries that come back `undefined` from
+  `getEscrows` are resolved via `client.getStatus(id)` so settled escrows
+  reclaimed on-chain (ADR 0013) expose their terminal status in `statuses`,
+  update any previously seeded detail cache entry, and stop polling once the
+  whole set is terminal. Unknown ids (`NotFoundError`) resolve to `undefined`
+  status without failing the batch.
+- **Empty lists and batch size limit:** an empty `ids` list returns an empty
+  `Map` without calling `getEscrows` or polling. Lists longer than
+  `MAX_ESCROWS_BATCH_SIZE` (`200`, matching `@docforum/escrow-sdk`'s
+  `getLedgerEntries` per-call limit) are chunked automatically.
+
 ## `useEscrowActions(signer)`
 
 ```tsx
@@ -195,6 +225,81 @@ localStorage.setItem("escrow-cursor", cursor ?? "");
 - `subscribed` reflects whether a subscription is running; `clear()` empties
   the buffer without touching the subscription.
 
+## `useSettlementCheck(escrowId, { action, caller })`
+
+Explains whether `release` or `refund` would succeed before signing, using the
+SDK's `canRelease`/`canRefund` preflight and fresh escrow state.
+
+```tsx
+const release = useSettlementCheck(escrowId, { action: "release", caller });
+const refund = useSettlementCheck(escrowId, { action: "refund", caller });
+
+<button disabled={!release.data?.ok}>Release</button>
+{!release.data?.ok && release.data?.reason && <span>{release.data.reason}</span>}
+```
+
+- The check is advisory: the contract still decides.
+- The query is held when `caller` is missing and polls while the escrow is
+  `Funded`, stopping once the escrow reaches a terminal status.
+- It refetches when the escrow query updates (for example after acceptance).
+
+## `useSchedule(scheduleId)` and `useScheduleActions(signer)`
+
+Recurring schedules (`createSchedule`, `fundNext`, `cancelSchedule`,
+`approveScheduleAllowance` in the SDK) get a query hook and an actions hook.
+
+```tsx
+const { schedule, remainingPeriods, nextDueInMs, state } = useSchedule(scheduleId);
+// "3 of 12 periods funded, next due in 2 days"
+```
+
+`useSchedule` returns the React Query result plus the stored `RecurringSchedule`
+and three derived fields:
+
+- `remainingPeriods`: periods not yet funded (`0` once cancelled or complete);
+- `nextDueInMs`: milliseconds until the next period is due, floored at `0`
+  (`0` means due now; `undefined` once cancelled or complete);
+- `state`: `due`, `waiting`, `complete` or `cancelled` (the SDK's
+  `scheduleState`), and `isFinished` for the last two.
+
+The countdown uses **ledger time**, the clock `fund_next` compares against, not
+the browser clock: each poll reads `getLedgerTime()` with the schedule and the
+countdown between polls advances from that reading. It is advisory; the contract
+decides, and a due period can still fail on the payer's allowance or balance.
+The hook polls every `pollIntervalMs` (the provider's default, `0` disables) and
+**stops once the schedule is cancelled or complete**.
+
+```tsx
+const { createSchedule, approveScheduleAllowance, fundNext, cancelSchedule } =
+  useScheduleActions(signer);
+
+await approveScheduleAllowance({ token, amount, expirationLedger }); // its own step
+await createSchedule({ payee, token, amount, conditionRef, releaser, periodSeconds, totalPeriods, firstDue });
+
+// Keeper screen: permissionless, the signer only pays the fee.
+const result = await fundNext(scheduleId);
+if (result.status === "precondition" && result.error.code === "ScheduleTooEarly") {
+  // not due yet: show nextDueInMs instead of an error
+}
+```
+
+- `createSchedule` and `cancelSchedule` sign as the payer (the hook signer);
+  `fundNext` uses the signer as the fee `source`.
+- `approveScheduleAllowance` is a token call and stays a separate action so a UI
+  can show it as its own step; it changes no schedule state.
+- The contract refusing `fund_next` or `cancel_schedule` with `ScheduleTooEarly`,
+  `ScheduleComplete` or `ScheduleCancelled` resolves as
+  `{ status: "precondition", error }` with that `code` (like the escrow
+  preconditions); a rejected wallet prompt resolves as `{ status: "rejected" }`.
+- On success the schedule query is invalidated (`createSchedule` invalidates
+  every schedule; `fundNext` also refreshes escrow queries because it creates a
+  period escrow). Schedule keys (`escrowKeys.schedule` / `escrowKeys.schedules`)
+  live in their own namespace, so escrow invalidations never touch them.
+
+`EscrowClientLike` now also requires `getSchedule`, `getLedgerTime`,
+`createSchedule`, `fundNext`, `cancelSchedule` and `approveScheduleAllowance`
+(all on `EscrowClient`); a hand-written client needs them to type-check.
+
 ## `useEscrowTimeline(escrow)`
 
 ```tsx
@@ -229,9 +334,13 @@ The timer stops when the deadline passes or the escrow becomes terminal
   `queryClient.invalidateQueries` / `setQueryData` if you need manual control.
   Keys for one escrow share the `detail` prefix (`detail`, `pooled`,
   `contribution`, `contributions`), so invalidating `detail` refreshes every
-  view of that escrow.
+  view of that escrow; batch queries use `escrowKeys.batch` under the
+  `escrowKeys.batches` prefix.
 - `EscrowClientLike.subscribe` is optional: the query and action hooks work
   with any partial client, and only `useEscrowEvents` needs `subscribe`.
+- `0.2.0` adds `useEscrows(ids, options)`, `MAX_ESCROWS_BATCH_SIZE`,
+  `escrowKeys.batch` / `escrowKeys.batches`, `isNotFoundError`, and requires
+  `getEscrows` on `EscrowClientLike`.
 - Testnet only, consistent with the SDK and `ARCHITECTURE_ESSENTIALS.md`.
 - Version 0.2.0 adds `transferPayee`, `extendRefundAfter` and the prepared
   `extendRefundAfter` flow (`prepareExtendRefundAfter`, `signExtendRefundAfter`,

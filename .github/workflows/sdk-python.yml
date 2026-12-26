@@ -6,13 +6,17 @@ on:
     paths:
       - 'sdk-python/**'
       - 'contract-spec.json'
-      - 'contracts/escrow/src/errors.rs'
+      - 'contracts/escrow/src/**'
+      - 'scripts/stellar-cli-version'
+      - 'scripts/deploy-local-integration.sh'
       - '.github/workflows/sdk-python.yml'
   pull_request:
     paths:
       - 'sdk-python/**'
       - 'contract-spec.json'
-      - 'contracts/escrow/src/errors.rs'
+      - 'contracts/escrow/src/**'
+      - 'scripts/stellar-cli-version'
+      - 'scripts/deploy-local-integration.sh'
       - '.github/workflows/sdk-python.yml'
   workflow_dispatch:
 
@@ -21,8 +25,7 @@ permissions:
 
 jobs:
   unit:
-    # Offline only. The testnet integration tests (sdk-python/tests/
-    # test_integration.py) stay out of CI, like the TypeScript SDK's.
+    # Offline only. The integration job below talks to a local quickstart.
     name: Python SDK unit tests (offline, ${{ matrix.python }})
     runs-on: ubuntu-latest
     strategy:
@@ -54,3 +57,64 @@ jobs:
 
       - name: pytest (offline)
         run: pytest
+
+  integration:
+    name: Python SDK integration (local quickstart)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      stellar:
+        # Same digest as the Go SDK's integration job. Quickstart's local
+        # mode is an ephemeral single-node network with Soroban RPC;
+        # NETWORK=local is the documented env-var equivalent of
+        # `stellar/quickstart --local`, and RPC is exposed at /rpc on 8000.
+        # Bump this together with scripts/stellar-cli-version.
+        image: stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+        env:
+          NETWORK: local
+          ENABLE_SOROBAN_RPC: "true"
+        ports:
+          - 8000:8000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: sdk-python/pyproject.toml
+
+      - name: Install Rust toolchain (wasm target)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: wasm32v1-none
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/escrow/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
+
+      - name: Build escrow contract WASM
+        working-directory: contracts/escrow
+        run: cargo build --target wasm32v1-none --release
+
+      # Installs the pinned CLI, waits for RPC health, funds the accounts and
+      # deploys the native SAC + escrow. The variables the tests read land in
+      # $GITHUB_ENV.
+      - name: Deploy to local quickstart
+        run: bash scripts/deploy-local-integration.sh
+
+      - name: Install Python SDK
+        working-directory: sdk-python
+        run: python -m pip install -e ".[dev]"
+
+      - name: pytest (integration)
+        working-directory: sdk-python
+        env:
+          ESCROW_INTEGRATION: '1'
+        run: pytest -m integration -v

@@ -7,7 +7,14 @@ export {
   type EscrowProviderProps,
   type EscrowClientContextValue,
 } from "./context.js";
-export { useEscrow, type UseEscrowOptions } from "./useEscrow.js";
+export {
+  useEscrow,
+  useEscrows,
+  MAX_ESCROWS_BATCH_SIZE,
+  type UseEscrowOptions,
+  type UseEscrowsOptions,
+  type UseEscrowsResult,
+} from "./useEscrow.js";
 export {
   useEscrowActions,
   type CreateEscrowActionParams,
@@ -35,15 +42,41 @@ export {
   type EscrowEventsState,
   type UseEscrowEventsOptions,
 } from "./useEscrowEvents.js";
+export {
+  useSettlementCheck,
+  type UseSettlementCheckOptions,
+} from "./useSettlementCheck.js";
+export {
+  useSchedule,
+  isScheduleFinished,
+  type ScheduleSnapshot,
+  type UseScheduleOptions,
+  type UseScheduleResult,
+} from "./useSchedule.js";
+export {
+  useScheduleActions,
+  type ApproveScheduleAllowanceActionParams,
+  type CreateScheduleActionParams,
+} from "./useScheduleActions.js";
 export { escrowKeys } from "./queryKeys.js";
 export {
   asError,
   isEscrowPreconditionError,
   isEventCursorExpiredError,
+  isNotFoundError,
   isTerminalStatus,
   isUserRejection,
+  scheduleErrorCode,
 } from "./errors.js";
 export type {
+  ApproveScheduleAllowanceParams,
+  CancelScheduleParams,
+  CreateScheduleParams,
+  CreateScheduleResult,
+  FundNextResult,
+  RecurringSchedule,
+  SchedulePreconditionCode,
+  ScheduleState,
   ContributionRecord,
   CreateEscrowParams,
   CreateQuorumEscrowParams,
@@ -61,5 +94,6 @@ export type {
   PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
   TxResult,
 } from "./types.js";

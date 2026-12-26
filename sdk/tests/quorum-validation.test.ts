@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
-import { EscrowClient, MAX_RELEASERS } from "../src/index.js";
+import { ContractError, EscrowClient, MAX_RELEASERS } from "../src/index.js";
 
 const client = new EscrowClient({
   // Never contacted: validation fails before the client is built.
@@ -30,11 +30,29 @@ function createParams(overrides: Record<string, unknown>) {
   } as never;
 }
 
+function pooledQuorumParams(overrides: Record<string, unknown> = {}) {
+  return {
+    creator: payer,
+    payee: Keypair.random().publicKey(),
+    token: Keypair.random().publicKey(),
+    fundingTarget: 1_000_000n,
+    conditionRef: "pooled-quorum-validation",
+    releasers: [Keypair.random().publicKey(), Keypair.random().publicKey()],
+    threshold: 2,
+    fundingDeadline: 1_900_000_000n,
+    ...overrides,
+  } as never;
+}
+
 describe("createQuorumEscrow validation", () => {
   it("rejects an empty releaser set", async () => {
-    await expect(
-      client.createQuorumEscrow(createParams({ releasers: [] }))
-    ).rejects.toThrow(/at least one address/);
+    const error = await client.createQuorumEscrow(createParams({ releasers: [] })).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ContractError);
+    expect((error as Error).message).toBe("releasers must contain at least one address");
   });
 
   it("rejects more releasers than the contract allows", async () => {
@@ -78,6 +96,34 @@ describe("createQuorumEscrow validation", () => {
     await expect(
       client.createQuorumEscrow(createParams({ releasers, threshold: 1 }))
     ).rejects.not.toThrow(/releasers must|threshold must|conditionRef must/);
+  });
+});
+
+describe("createPooledQuorumEscrow releaser validation", () => {
+  it("maps an empty set and invalid thresholds to InvalidThreshold (13)", async () => {
+    for (const overrides of [
+      { releasers: [] },
+      { threshold: 0 },
+      { threshold: 3 },
+      { threshold: 1.5 },
+    ]) {
+      await expect(client.createPooledQuorumEscrow(pooledQuorumParams(overrides)))
+        .rejects.toMatchObject({ code: 13 });
+    }
+  });
+
+  it("maps an oversized releaser set to TooManyReleasers (14)", async () => {
+    const releasers = Array.from({ length: MAX_RELEASERS + 1 }, () => Keypair.random().publicKey());
+    await expect(
+      client.createPooledQuorumEscrow(pooledQuorumParams({ releasers, threshold: 1 })),
+    ).rejects.toMatchObject({ code: 14 });
+  });
+
+  it("maps duplicate releasers to DuplicateReleaser (17)", async () => {
+    const releaser = Keypair.random().publicKey();
+    await expect(
+      client.createPooledQuorumEscrow(pooledQuorumParams({ releasers: [releaser, releaser] })),
+    ).rejects.toMatchObject({ code: 17 });
   });
 });
 

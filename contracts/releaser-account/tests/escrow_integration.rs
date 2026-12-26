@@ -9,7 +9,7 @@ use soroban_sdk::{
     crypto::Hash,
 };
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Deployer as _, Ledger as _, MockAuth, MockAuthInvoke},
     token,
     xdr::{
         Hash as XdrHash, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs,
@@ -60,7 +60,7 @@ fn custom_account_can_be_configured_as_escrow_releaser() {
     let rotate = MockAuthInvoke {
         contract: &escrow_id,
         fn_name: "rotate_releaser",
-        args: (id.clone(), releaser_id.clone(), replacement.clone()).into_val(&env),
+        args: (id, releaser_id.clone(), replacement.clone()).into_val(&env),
         sub_invokes: &[],
     };
     // Rotation requires both the custom releaser account and the payer.
@@ -559,4 +559,37 @@ fn account_refuses_to_authorize_a_call_on_a_different_escrow_contract() {
         f.escrow.get_status(&configured_escrow),
         EscrowStatus::Released
     );
+}
+
+#[test]
+fn real_release_renews_releaser_instance_ttl_and_reports_budget() {
+    let mut f = Fixture::new(10, 10, false);
+    f.env.set_config(soroban_sdk::testutils::EnvTestConfig {
+        capture_snapshot_at_drop: false,
+    });
+    let id = f.fund(&f.escrow_id.clone(), 250);
+    let initial_ttl = f.env.deployer().get_contract_instance_ttl(&f.account);
+    assert!(initial_ttl > 1);
+    f.env
+        .ledger()
+        .set_sequence_number(f.env.ledger().sequence() + initial_ttl - 1);
+    let before = f.env.deployer().get_contract_instance_ttl(&f.account);
+    assert_eq!(before, 1);
+
+    let entry = f.account_entry(&f.escrow_id.clone(), "release", id);
+    f.env.set_auths(&[entry]);
+    f.env.cost_estimate().budget().reset_default();
+    f.escrow.release(&id, &f.account);
+    let budget = f.env.cost_estimate().budget();
+    println!(
+        "Near-expiry signed release: CPU instructions={}, memory bytes={}",
+        budget.cpu_instruction_cost(),
+        budget.memory_bytes_cost()
+    );
+
+    let after = f.env.deployer().get_contract_instance_ttl(&f.account);
+    let target = docforum_escrow::INSTANCE_EXTEND_TO.min(f.env.storage().max_ttl());
+    assert_eq!(after, target);
+    assert_eq!(f.escrow.get_status(&id), EscrowStatus::Released);
+    assert_eq!(f.balance(&f.payee), 250);
 }

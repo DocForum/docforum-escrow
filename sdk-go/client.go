@@ -39,6 +39,17 @@ const (
 	// measured limit set by the same events budget. SettleMany chunks larger
 	// inputs automatically.
 	MaxSettleOps = 12
+	// MaxGetEscrows is the largest number of escrow ids one `get_escrows`
+	// simulation may read. It mirrors MAX_GET_ESCROWS in
+	// contracts/escrow/src/constants.rs: 24 ids, measured against the
+	// read-only simulation budget with the full EscrowData shape.
+	// GetEscrows chunks larger inputs automatically.
+	MaxGetEscrows = 24
+
+	// maxConcurrentGetEscrowChunks bounds how many chunked `get_escrows`
+	// simulations GetEscrows runs in parallel. Four keeps RPC load modest
+	// while still speeding up larger dashboard queries.
+	maxConcurrentGetEscrowChunks = 4
 )
 
 // ContractVersionCheck selects how the client checks the deployment's
@@ -339,6 +350,22 @@ func (c *Client) GetStatus(ctx context.Context, escrowID uint64) (EscrowStatus, 
 	return decodeStatus(value)
 }
 
+// GetUniqueEscrow returns the escrow id indexed for a uniqueness-enabled
+// (payer, conditionRef) pair. The result is nil when no such escrow exists.
+// Use this after a retry returns ErrDuplicateConditionRef to recover the id
+// when the original create response was lost.
+func (c *Client) GetUniqueEscrow(ctx context.Context, payer, conditionRef string) (*uint64, error) {
+	payerValue, err := scvAddress(payer)
+	if err != nil {
+		return nil, err
+	}
+	value, err := c.readInvoke(ctx, "get_unique_escrow", []xdr.ScVal{payerValue, scvString(conditionRef)})
+	if err != nil {
+		return nil, err
+	}
+	return decodeOptionU64(value)
+}
+
 // GetEscrow returns the full stored record for escrowID.
 func (c *Client) GetEscrow(ctx context.Context, escrowID uint64) (Escrow, error) {
 	value, err := c.readInvoke(ctx, "get_escrow", []xdr.ScVal{scvU64(escrowID)})
@@ -346,6 +373,161 @@ func (c *Client) GetEscrow(ctx context.Context, escrowID uint64) (Escrow, error)
 		return Escrow{}, err
 	}
 	return decodeEscrow(value)
+}
+
+// GetEscrows reads many funded escrow records in chunked `get_escrows`
+// simulations of at most MaxGetEscrows (24) ids each. Duplicate ids in the
+// input are deduplicated before chunking so each id is queried at most once.
+// An empty input returns an empty map without making any network call.
+//
+// Every requested id appears as a key in the returned map. Unknown ids and
+// settled ids whose full records were reclaimed (docs/adr/0013) both map to
+// nil; use GetStatus to distinguish an unknown id (ErrNotFound) from a settled
+// one (EscrowStatusReleased, EscrowStatusRefunded, or EscrowStatusCancelled).
+//
+// Chunks run with bounded concurrency (maxConcurrentGetEscrowChunks) and merge
+// into the result map by id, so the output never depends on chunk timing or
+// completion order. On the first chunk error or context cancellation,
+// remaining work is cancelled and the error is returned.
+func (c *Client) GetEscrows(ctx context.Context, ids []uint64) (map[uint64]*Escrow, error) {
+	if len(ids) == 0 {
+		return map[uint64]*Escrow{}, nil
+	}
+	if _, err := c.requireSigner(); err != nil {
+		return nil, err
+	}
+
+	unique := make([]uint64, 0, len(ids))
+	seen := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+
+	chunks := make([][]uint64, 0, (len(unique)+MaxGetEscrows-1)/MaxGetEscrows)
+	for start := 0; start < len(unique); start += MaxGetEscrows {
+		end := start + MaxGetEscrows
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunks = append(chunks, unique[start:end])
+	}
+
+	if len(chunks) == 1 {
+		records, err := c.getEscrowsChunk(ctx, chunks[0])
+		if err != nil {
+			return nil, err
+		}
+		result := make(map[uint64]*Escrow, len(unique))
+		for i, id := range chunks[0] {
+			result[id] = records[i]
+		}
+		return result, nil
+	}
+
+	chunkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	result := make(map[uint64]*Escrow, len(unique))
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+
+	workers := maxConcurrentGetEscrowChunks
+	if len(chunks) < workers {
+		workers = len(chunks)
+	}
+	jobs := make(chan []uint64)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for chunk := range jobs {
+				if chunkCtx.Err() != nil {
+					return
+				}
+				records, err := c.getEscrowsChunk(chunkCtx, chunk)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				mu.Lock()
+				for idx, id := range chunk {
+					result[id] = records[idx]
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+
+enqueue:
+	for _, chunk := range chunks {
+		select {
+		case <-chunkCtx.Done():
+			break enqueue
+		case jobs <- chunk:
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (c *Client) getEscrowsChunk(ctx context.Context, chunk []uint64) ([]*Escrow, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	value, err := c.readInvoke(ctx, "get_escrows", []xdr.ScVal{scvU64Vec(chunk)})
+	if err != nil {
+		return nil, err
+	}
+	records, err := decodeOptionEscrowVec(value)
+	if err != nil {
+		return nil, err
+	}
+	if len(records) != len(chunk) {
+		return nil, fmt.Errorf("%w: get_escrows returned %d records for %d ids", ErrSimulationFailed, len(records), len(chunk))
+	}
+	return records, nil
+}
+
+// NextEscrowID returns the next escrow id that a creation entry point will
+// assign (`next_escrow_id`). It is a read-only view of the contract's instance
+// counter and returns 0 on an untouched contract.
+func (c *Client) NextEscrowID(ctx context.Context) (uint64, error) {
+	value, err := c.readInvoke(ctx, "next_escrow_id", nil)
+	if err != nil {
+		return 0, err
+	}
+	return decodeU64(value)
+}
+
+// GetAllowedTokens returns the immutable deploy-time token allowlist
+// (`get_allowed_tokens`). An empty slice means any token is accepted.
+func (c *Client) GetAllowedTokens(ctx context.Context) ([]string, error) {
+	value, err := c.readInvoke(ctx, "get_allowed_tokens", nil)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAddressVec(value)
 }
 
 // GetEvents returns a page of decoded contract events for the client's
@@ -429,7 +611,18 @@ func (c *Client) CreateEscrow(ctx context.Context, params CreateEscrowParams) (C
 	if err != nil {
 		return CreateEscrowResult{}, err
 	}
-	return c.executeCreate(ctx, "create_escrow", args)
+	method, args := selectCreateEscrowMethod(params.UniqueRef, args)
+	return c.executeCreate(ctx, method, args)
+}
+
+// selectCreateEscrowMethod preserves the original contract call unless the
+// caller explicitly opts into uniqueness. The uniqueness entry point takes
+// the same create arguments plus a final unique_ref flag.
+func selectCreateEscrowMethod(uniqueRef bool, args []xdr.ScVal) (string, []xdr.ScVal) {
+	if !uniqueRef {
+		return "create_escrow", args
+	}
+	return "create_escrow_with_uniqueness", append(args, scvBool(true))
 }
 
 // CreateEscrowWithReleasers creates an M-of-N escrow (1..10 distinct releasers,

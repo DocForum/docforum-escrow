@@ -1,0 +1,1 @@
+Issue #534 (Phase E7): the resource baseline checker now verifies that every public contract function from the committed `contract-spec.json` has a measured baseline or an explicit temporary allowlist entry. CI runs coverage validation and its regression tests before installing Rust or building the contract. No contract or SDK changes.
