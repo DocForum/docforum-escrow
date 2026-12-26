@@ -113,6 +113,12 @@ export interface TxResult {
   txHash: string;
 }
 
+/** Result of withdrawing vested funds from a streamed escrow. */
+export interface WithdrawResult {
+  amount: bigint;
+  txHash: string;
+}
+
 /** Result of creating an escrow. */
 export interface CreateResult {
   escrowId: bigint;

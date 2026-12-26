@@ -96,4 +96,8 @@ export type {
   SettlementApprovalsParams,
   SettlementCheck,
   TxResult,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
+  WithdrawResult,
 } from "./types.js";

@@ -1,6 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEscrowContext } from "./context.js";
-import { isEscrowPreconditionError, isUserRejection, preconditionFailure } from "./errors.js";
+import {
+  isEscrowPreconditionError,
+  isNothingToWithdrawError,
+  isUserRejection,
+  preconditionFailure,
+} from "./errors.js";
 import { escrowKeys } from "./queryKeys.js";
 import type {
   CreateEscrowParams,
@@ -10,6 +15,7 @@ import type {
   EscrowSigner,
   PreparedLifecycleCall,
   TxResult,
+  WithdrawResult,
 } from "./types.js";
 
 export type CreateEscrowActionParams = Omit<CreateEscrowParams, "payer">;
@@ -217,6 +223,17 @@ export function useEscrowActions(signer?: EscrowSigner) {
         if (isUserRejection(error)) return { status: "rejected" };
         if (isEscrowPreconditionError(error)) {
           return { status: "precondition", error: preconditionFailure(error) };
+        }
+        if (action.kind === "withdraw" && isNothingToWithdrawError(error)) {
+          return {
+            status: "precondition",
+            error: {
+              name: "EscrowPreconditionError",
+              code: "NothingToWithdraw",
+              method: "withdraw",
+              message: error instanceof Error ? error.message : "Nothing to withdraw",
+            },
+          };
         }
         throw error;
       }
