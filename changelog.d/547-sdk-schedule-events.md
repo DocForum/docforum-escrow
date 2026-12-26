@@ -1,0 +1,1 @@
+Issue #547 (Phase E6): the SDK decodes the three recurring-schedule events (`("schedule", "created" | "funded" | "cancel", schedule_id)`) into typed `scheduleCreated`, `scheduleFunded` and `scheduleCancelled` variants, filterable in `getEvents` and `subscribe`. Fixtures are encoded from the exact `publish` shapes in `recurring.rs`. No contract change.

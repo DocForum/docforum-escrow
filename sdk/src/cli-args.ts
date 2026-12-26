@@ -7,7 +7,7 @@ export interface Options {
   flags: Set<string>;
 }
 
-const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events"]);
+const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events", "version"]);
 const VALUE_OPTIONS = new Set([
   "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
   "payee", "token", "tokens", "amount", "units", "condition-ref", "releaser", "refund-after",

@@ -16,7 +16,10 @@ export type EscrowEventType =
   | "settled"
   | "refundDeadlineExtended"
   | "paused"
-  | "unpaused";
+  | "unpaused"
+  | "scheduleCreated"
+  | "scheduleFunded"
+  | "scheduleCancelled";
 
 interface EscrowEventBase {
   ledger: number;
@@ -52,6 +55,36 @@ export interface RefundDeadlineExtendedEvent extends EscrowEventBase { type: "re
 export interface PauseEvent extends EscrowEventBase { type: "paused" | "unpaused"; escrowId?: undefined; admin: string }
 
 /**
+ * `("schedule", "created", schedule_id)`: a recurring schedule was created.
+ * Schedule events carry a `scheduleId`, never an `escrowId`.
+ */
+export interface ScheduleCreatedEvent extends EscrowEventBase {
+  type: "scheduleCreated"; escrowId?: undefined; scheduleId: bigint;
+  payer: string; payee: string; token: string;
+  /** Amount pulled for each period. */
+  amount: bigint;
+  periodSeconds: bigint; totalPeriods: number;
+  /** Ledger timestamp (unix seconds) the first period is due. */
+  firstDue: bigint;
+}
+/**
+ * `("schedule", "funded", schedule_id)`: `fund_next` created the period escrow
+ * `fundedEscrowId`. Named `fundedEscrowId`, not `escrowId`, so an `escrowId`
+ * filter never mistakes it for an event about that escrow.
+ */
+export interface ScheduleFundedEvent extends EscrowEventBase {
+  type: "scheduleFunded"; escrowId?: undefined; scheduleId: bigint;
+  fundedEscrowId: bigint; periodsFunded: number;
+  /** Ledger timestamp (unix seconds) the next period is due. */
+  nextDue: bigint;
+}
+/** `("schedule", "cancel", schedule_id)`: `payer` cancelled after `periodsFunded` periods. */
+export interface ScheduleCancelledEvent extends EscrowEventBase {
+  type: "scheduleCancelled"; escrowId?: undefined; scheduleId: bigint;
+  payer: string; periodsFunded: number;
+}
+
+/**
  * A decoded contract event, discriminated on `type`.
  *
  * Unknown variants are retained with decoded topics so newer contract event
@@ -74,6 +107,9 @@ export type EscrowEvent =
   | SettledEvent
   | RefundDeadlineExtendedEvent
   | PauseEvent
+  | ScheduleCreatedEvent
+  | ScheduleFundedEvent
+  | ScheduleCancelledEvent
   | (EscrowEventBase & {
       type: "unknown";
       eventName?: string;
@@ -86,6 +122,13 @@ export type EscrowEvent =
  * Begin either from a ledger number (`fromLedger`) or from an opaque RPC
  * `cursor` returned by a prior page — never both — and optionally narrow to
  * specific event `types` and/or one `escrowId`.
+ *
+ * How the filters combine: an event must pass every filter you set. `types`
+ * keeps only those variants. `escrowId` keeps only events about that escrow,
+ * so contract-wide events (`paused`, `unpaused`) and recurring-schedule events
+ * (`scheduleCreated`, `scheduleFunded`, `scheduleCancelled`, which carry a
+ * schedule id, not an escrow id) never match when it is set. To follow
+ * schedules, leave `escrowId` unset and filter on the schedule `types`.
  */
 export type GetEventsParams = {
   types?: EscrowEventType[];
