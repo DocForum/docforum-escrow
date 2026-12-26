@@ -7,6 +7,21 @@ export interface Options {
   flags: Set<string>;
 }
 
+export type ContractIdSource = "flag" | "record" | "env";
+
+export interface ResolvedNetworkConfig {
+  contractId: string;
+  contractIdSource: ContractIdSource;
+  rpcUrl: string;
+  networkPassphrase: string;
+  network?: string;
+}
+
+const TESTNET_RPC = networks.testnet.rpcUrl;
+const TESTNET_PASSPHRASE = networks.testnet.networkPassphrase;
+const MAINNET_RPC = "https://soroban.stellar.org";
+const VALID_NETWORKS = Object.keys(networks);
+
 const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events"]);
 const VALUE_OPTIONS = new Set([
   "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
@@ -58,4 +73,109 @@ export function parseArgs(args: string[]): Options {
     values[rawName!] = value;
   }
   return { command, values, flags };
+}
+
+/**
+ * Resolve contractId, rpcUrl, and networkPassphrase from `--network` presets,
+ * the bundled deployment record (latest verified deployment), `DOCFORUM_LOCAL_*`
+ * environment variables, and explicit CLI flag overrides.
+ */
+export function resolveNetworkConfig(
+  options: Options,
+  env: Record<string, string | undefined> = process.env,
+  deployments: DeploymentsDocument = KNOWN_DEPLOYMENTS,
+): ResolvedNetworkConfig {
+  const network = options.values.network;
+  const flagContractId = options.values["contract-id"];
+  const flagRpcUrl = options.values["rpc-url"];
+  const flagPassphrase = options.values["network-passphrase"];
+  const allowMainnet = options.flags.has("allow-mainnet");
+
+  let contractId: string | undefined;
+  let contractIdSource: ContractIdSource | undefined;
+  let rpcUrl: string;
+  let networkPassphrase: string;
+
+  if (network === "mainnet" || network === "public" || network === "pubnet") {
+    if (!allowMainnet) {
+      throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
+    }
+    if (!flagContractId) {
+      throw new Error(
+        "No mainnet deployment record exists; pass --contract-id explicitly",
+      );
+    }
+    contractId = flagContractId;
+    contractIdSource = "flag";
+    rpcUrl = flagRpcUrl ?? MAINNET_RPC;
+    networkPassphrase = flagPassphrase ?? MAINNET_NETWORK_PASSPHRASE;
+  } else if (network === "local") {
+    rpcUrl = flagRpcUrl ?? env.DOCFORUM_LOCAL_RPC_URL ?? networks.local.rpcUrl;
+    networkPassphrase =
+      flagPassphrase ?? env.DOCFORUM_LOCAL_NETWORK_PASSPHRASE ?? networks.local.networkPassphrase;
+    if (flagContractId) {
+      contractId = flagContractId;
+      contractIdSource = "flag";
+    } else if (env.DOCFORUM_LOCAL_CONTRACT_ID) {
+      contractId = env.DOCFORUM_LOCAL_CONTRACT_ID;
+      contractIdSource = "env";
+    } else {
+      throw new Error(
+        "Missing required option --contract-id (or set DOCFORUM_LOCAL_CONTRACT_ID for --network local)",
+      );
+    }
+  } else if (network !== undefined) {
+    if (!Object.prototype.hasOwnProperty.call(networks, network)) {
+      throw new Error(
+        `Unknown network "${network}". Valid networks: ${VALID_NETWORKS.join(", ")}`,
+      );
+    }
+    const preset = networks[network as keyof typeof networks];
+    let recordConfig: { contractId: string; rpcUrl: string; networkPassphrase: string } | undefined;
+    try {
+      recordConfig = knownNetworkConfig(network, deployments);
+    } catch (err) {
+      if (!(err instanceof UnknownDeploymentError)) throw err;
+    }
+
+    rpcUrl = flagRpcUrl ?? recordConfig?.rpcUrl ?? preset.rpcUrl;
+    networkPassphrase =
+      flagPassphrase ?? recordConfig?.networkPassphrase ?? preset.networkPassphrase;
+
+    if (flagContractId) {
+      contractId = flagContractId;
+      contractIdSource = "flag";
+    } else if (recordConfig) {
+      contractId = recordConfig.contractId;
+      contractIdSource = "record";
+    } else {
+      throw new Error(
+        `No verified deployment record for network "${network}"; pass --contract-id explicitly`,
+      );
+    }
+  } else {
+    if (!flagContractId) {
+      throw new Error("Missing required option --contract-id");
+    }
+    contractId = flagContractId;
+    contractIdSource = "flag";
+    rpcUrl = flagRpcUrl ?? TESTNET_RPC;
+    const rpcHost = new URL(rpcUrl).hostname.toLowerCase();
+    const mainnetRpc = rpcHost === "soroban.stellar.org" || /mainnet|pubnet/.test(rpcHost);
+    networkPassphrase = flagPassphrase ?? (mainnetRpc ? MAINNET_NETWORK_PASSPHRASE : TESTNET_PASSPHRASE);
+  }
+
+  const rpcHost = new URL(rpcUrl).hostname.toLowerCase();
+  const mainnetRpc = rpcHost === "soroban.stellar.org" || /mainnet|pubnet/.test(rpcHost);
+  if ((mainnetRpc || networkPassphrase === MAINNET_NETWORK_PASSPHRASE) && !allowMainnet) {
+    throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
+  }
+
+  return {
+    contractId,
+    contractIdSource,
+    rpcUrl,
+    networkPassphrase,
+    ...(network ? { network } : {}),
+  };
 }
