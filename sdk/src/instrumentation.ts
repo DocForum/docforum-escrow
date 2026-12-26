@@ -91,10 +91,13 @@ export interface EscrowMeter {
   createCounter(name: string, options?: { unit?: string; description?: string }): EscrowCounter;
 }
 
-/** A completed instrumentation event, for integrators who don't use OTel. */
+/** Names delivered through the SDK instrumentation event hook. */
+export type EscrowInstrumentationEventName = EscrowSpanName | "rpc.health" | "rpc.failover";
+
+/** A completed phase or RPC-provider event, for integrators who don't use OTel. */
 export interface EscrowInstrumentationEvent {
   /** Which phase finished. */
-  name: EscrowSpanName;
+  name: EscrowInstrumentationEventName;
   /** Full OTel span name, e.g. `"escrow.simulate"`. */
   spanName: string;
   /** Wall-clock duration of the phase, in milliseconds. */
@@ -103,10 +106,27 @@ export interface EscrowInstrumentationEvent {
    * Attributes captured for the span. Addresses appear here only when
    * `includeAddresses` is enabled.
    */
-  attributes: EscrowSpanAttributes;
+  attributes: Record<string, string | number | boolean | undefined>;
   /** Set when the phase failed. */
   error?: unknown;
 }
+
+/** A provider-health or read-failover event emitted by {@link RpcProviderPool}. */
+export interface RpcInstrumentationEvent extends EscrowInstrumentationEvent {
+  /** `rpc.health` for a health observation or `rpc.failover` for a read retry. */
+  name: "rpc.health" | "rpc.failover";
+  /** The full OTel-style event name. */
+  spanName: string;
+  /** Zero for instantaneous provider events. */
+  durationMs: 0;
+  /** Provider details, with query strings removed from endpoint URLs. */
+  attributes: Record<string, string | number | boolean | undefined>;
+  /** The error that caused an unhealthy result or failover, when applicable. */
+  error?: unknown;
+}
+
+/** All events delivered to an SDK instrumentation `onEvent` hook. */
+export type EscrowInstrumentationEventOrRpcEvent = EscrowInstrumentationEvent;
 
 /** Optional instrumentation for an {@link EscrowClient}: an OTel tracer, an OTel meter and/or a per-phase event hook. */
 export interface InstrumentationOptions {
@@ -123,10 +143,11 @@ export interface InstrumentationOptions {
    */
   meter?: EscrowMeter;
   /**
-   * Hook for integrators who want timing without pulling in OTel. Called once
-   * per completed (or failed) phase.
+   * Hook for integrators who want timing and provider visibility without
+   * pulling in OTel. Called once per completed (or failed) phase, and for
+   * provider health changes or read failovers when a provider pool is used.
    */
-  onEvent?: (event: EscrowInstrumentationEvent) => void;
+  onEvent?: (event: EscrowInstrumentationEventOrRpcEvent) => void;
   /**
    * Include account addresses in span attributes. Default `false` — see
    * threat model T9. Only enable this when your trace backend is cleared for
