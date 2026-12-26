@@ -30,12 +30,13 @@ const MIRRORED = [
 
 /**
  * Contract constant → the Python SDK constant that must carry the same value.
- * The Python SDK mirrors MAX_RELEASERS (client.py) and MAX_CONDITION_REF_LEN
- * (scval.py). The Go SDK's limits are covered by a separate Go-side test, so
- * they are intentionally not listed here.
+ * The Python SDK mirrors MAX_RELEASERS and MAX_GET_ESCROWS (client.py) and
+ * MAX_CONDITION_REF_LEN (scval.py). The Go SDK's limits are covered by a
+ * separate Go-side test, so they are intentionally not listed here.
  */
 const MIRRORED_PYTHON = [
   { contract: "MAX_RELEASERS", name: "MAX_RELEASERS" },
+  { contract: "MAX_GET_ESCROWS", name: "MAX_GET_ESCROWS" },
   { contract: "MAX_CONDITION_REF_LEN", name: "MAX_CONDITION_REF_LEN" },
 ];
 

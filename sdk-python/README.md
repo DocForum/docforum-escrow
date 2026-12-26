@@ -61,7 +61,7 @@ except NotFundedError as err:
     print(err.code, err.contract_error)      # 4 NotFunded
 ```
 
-Reads (`get_status`, `get_escrow`) work without a signer; they only simulate.
+Reads (`get_status`, `get_escrow`, `get_escrows`, `next_escrow_id`) work without a signer; they only simulate.
 
 ## Public API
 
@@ -80,6 +80,9 @@ client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
 client.get_status(escrow_id) -> EscrowStatus
 client.get_escrow(escrow_id) -> Escrow
 client.get_unique_escrow(payer, condition_ref) -> int | None
+client.next_escrow_id() -> int               # next id a creation call will assign (0 on untouched contract)
+client.get_escrows(ids, *, with_status=False)
+    -> dict[int, Escrow | None]              # or dict[int, Escrow | EscrowStatus | None] with with_status=True
 
 # Integrator checks: simulation-only and signer-free, like get_status.
 client.version() -> str                      # e.g. "3.1.0"; VersionUnavailableError on old deployments
@@ -264,6 +267,33 @@ Differences from the TypeScript SDK:
 - `WithdrawResult` includes `ledger` alongside `amount` and `tx_hash`.
 - Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
   included; read on-chain state with `get_vesting`.
+
+### Bulk reads
+
+`next_escrow_id()` reads the contract's monotonic id counter (0 on an untouched
+contract), and `get_escrows(ids)` reads funded escrow records in chunks of
+`MAX_GET_ESCROWS` (24, mirroring `contracts/escrow/src/constants.rs`):
+
+```python
+latest = client.next_escrow_id()
+records = client.get_escrows(range(latest))
+
+# Fill in terminal statuses (Released / Refunded / Cancelled) for reclaimed ids:
+with_statuses = client.get_escrows(range(latest), with_status=True)
+```
+
+- Keys in the returned `dict` follow first-seen input order, with duplicate ids
+  deduplicated before sending. An empty iterable returns `{}` with no RPC call.
+- Funded escrows map to their `Escrow` record; settled (reclaimed) and unknown
+  ids map to `None`.
+- Passing `with_status=True` follows up each `None` entry with `get_status(id)`
+  so settled ids map to their terminal `EscrowStatus` while unknown ids
+  (`NotFoundError`) stay `None`.
+- **Difference from the TypeScript SDK:** the TypeScript SDK's `getEscrows`
+  reads contract ledger entries directly via `getLedgerEntries` (up to 200 keys
+  per RPC call) and returns a `Map<bigint, Escrow | undefined>`. The Python SDK
+  calls the contract's `get_escrows(ids)` entry point via simulation in chunks
+  of 24, and adds `next_escrow_id()` and `with_status=True`.
 
 Argument order and types follow `contract-spec.json`; an offline test fails if
 the client and the spec disagree.
