@@ -702,6 +702,12 @@ def test_every_wrapped_write_is_in_the_spec() -> None:
         "refund",
         "release_with_approvals",
         "refund_with_approvals",
+        "create_pooled_escrow",
+        "create_pooled_release_deadline",
+        "create_pooled_quorum_escrow",
+        "contribute",
+        "claim_refund",
+        "close_failed_round",
     ):
         assert function in SPEC, function
 
