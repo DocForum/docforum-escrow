@@ -3,10 +3,16 @@ import {
   useEscrow,
   useEscrowActions,
   useEscrowTimeline,
+  useSettlementCheck,
   type Escrow,
   type EscrowSigner,
 } from "@docforum/escrow-react";
-import { parseAmount, signerAddress } from "@docforum/escrow-sdk";
+import {
+  getTokenInfo,
+  parseAmount,
+  rpcTokenInfoSource,
+  signerAddress,
+} from "@docforum/escrow-sdk";
 import {
   LOCALES,
   LOCALE_NAMES,
@@ -20,18 +26,30 @@ import {
   type Locale,
   type Translate,
 } from "./i18n/index.js";
+import {
+  TOKEN_METADATA_DEBOUNCE_MS,
+  canSubmitCreate,
+  createTokenMetadataController,
+  formatEscrowAmount,
+  initialTokenMetadataState,
+  validateCreateAmount,
+  type AmountValidationResult,
+  type TokenMetadataState,
+} from "./token-metadata.js";
 import { connectWallet } from "./wallet.js";
 
 const configured = Boolean(import.meta.env.VITE_ESCROW_CONTRACT_ID);
+const tokenInfoSource = rpcTokenInfoSource(
+  import.meta.env.VITE_RPC_URL ? { rpcUrl: import.meta.env.VITE_RPC_URL } : {},
+);
 
-// The demo treats every amount as a 7-decimal token, which is what the native
-// XLM Stellar Asset Contract uses on testnet. Change both when demoing another
-// token.
-const XLM_DECIMALS = 7;
+// Default to the native XLM Stellar Asset Contract on testnet; decimals and
+// symbol are read from the token contract via `getTokenInfo`.
 const TESTNET_XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
 const code = { fontFamily: "ui-monospace, monospace", overflowWrap: "anywhere" } as const;
 const muted = { color: "#555" } as const;
+const errorText = { color: "#b91c1c" } as const;
 const row = { display: "grid", gridTemplateColumns: "11rem 1fr", gap: "0.25rem 1rem", margin: 0 } as const;
 const cell = { margin: 0 } as const;
 const notice = {
@@ -68,12 +86,71 @@ function refusal(t: Translate, error: { code: string; message: string }): string
   return `${t("refusedBeforeSigning", { code: error.code, explanation: explainError(t, error.code) })} (${t("originalMessage", { message: error.message })})`;
 }
 
+function useTokenMetadata(rawToken: string | undefined, debounceMs: number): TokenMetadataState {
+  const [state, setState] = useState<TokenMetadataState>(() => initialTokenMetadataState(rawToken ?? ""));
+
+  useEffect(() => {
+    const controller = createTokenMetadataController({
+      loadTokenInfo: (address) => getTokenInfo(address, tokenInfoSource),
+      onStateChange: setState,
+      debounceMs,
+    });
+    controller.setToken(rawToken ?? "");
+    return () => controller.dispose();
+  }, [rawToken, debounceMs]);
+
+  return state;
+}
+
+function renderEscrowAmount(
+  amount: bigint,
+  tokenState: TokenMetadataState,
+  t: Translate,
+  locale: Locale,
+): string {
+  return formatEscrowAmount(
+    amount,
+    tokenState,
+    (value, decimals) => formatLocalAmount(value, decimals, locale),
+    {
+      readyWithSymbol: (formatted, symbol, raw) =>
+        t("amountReadyWithSymbol", { amount: formatted, symbol, raw }),
+      ready: (formatted, raw) => t("amountReady", { amount: formatted, raw }),
+      loading: (raw) => t("amountLoading", { raw }),
+      error: (raw, message) => t("amountError", { raw, message }),
+      invalid: (raw) => t("amountInvalidToken", { raw }),
+      idle: (raw) => t("amountNotLoaded", { raw }),
+    },
+  );
+}
+
+function renderValidationMessage(
+  validation: Extract<AmountValidationResult, { status: "invalid" }>,
+  t: Translate,
+): string {
+  if (validation.code === "empty") return t("amountRequired");
+  if (validation.code === "nonPositive") return t("amountMustBePositive");
+  return validation.message;
+}
+
 /**
  * Everything a payee should read before trusting a `Funded` escrow, mirroring
  * threat model T8 (releasers/threshold, refundAfter, refundTo) plus the fee
  * from ADR 0010 and the remaining `Escrow` fields.
  */
-function PayeeReview({ escrow, viewer, t, locale }: { escrow: Escrow; viewer?: string; t: Translate; locale: Locale }) {
+function PayeeReview({
+  escrow,
+  tokenState,
+  viewer,
+  t,
+  locale,
+}: {
+  escrow: Escrow;
+  tokenState: TokenMetadataState;
+  viewer?: string;
+  t: Translate;
+  locale: Locale;
+}) {
   const time = (value: bigint) => formatDateTime(value, locale);
   const payerIsReleaser = escrow.releasers.includes(escrow.payer);
   const refundsElsewhere = escrow.refundTo !== escrow.payer;
@@ -108,12 +185,7 @@ function PayeeReview({ escrow, viewer, t, locale }: { escrow: Escrow; viewer?: s
         </dd>
 
         <dt>{t("rowAmount")}</dt>
-        <dd style={cell}>
-          {t("rowAmountValue", {
-            amount: formatLocalAmount(escrow.amount, XLM_DECIMALS, locale),
-            stroops: escrow.amount.toString(),
-          })}
-        </dd>
+        <dd style={cell}>{renderEscrowAmount(escrow.amount, tokenState, t, locale)}</dd>
 
         <dt>{t("rowToken")}</dt>
         <dd style={cell}>
@@ -215,20 +287,48 @@ export function App() {
   const [refundTo, setRefundTo] = useState("");
   const [requiresAcceptance, setRequiresAcceptance] = useState(true);
 
-  const escrowId = useMemo(() => {
+  const escrowId = useMemo<bigint | undefined>(() => {
+    const trimmed = escrowIdText.trim();
+    if (trimmed === "") return undefined;
     try {
-      return BigInt(escrowIdText);
+      const parsed = BigInt(trimmed);
+      return parsed >= 0n ? parsed : undefined;
     } catch {
-      return 0n;
+      return undefined;
     }
   }, [escrowIdText]);
 
   const viewer = signer ? signerAddress(signer) : undefined;
-  const { data: escrow, isPending, error, refetch } = useEscrow(escrowId, {
-    enabled: configured,
+  const { data: escrow, isPending, error, refetch } = useEscrow(escrowId ?? 0n, {
+    enabled: configured && escrowId !== undefined,
   });
   const timeline = useEscrowTimeline(escrow);
   const actions = useEscrowActions(signer);
+  const releaseCheck = useSettlementCheck(escrowId ?? 0n, {
+    action: "release",
+    caller: viewer,
+    enabled: configured && escrowId !== undefined,
+  });
+  const refundCheck = useSettlementCheck(escrowId ?? 0n, {
+    action: "refund",
+    caller: viewer,
+    enabled: configured && escrowId !== undefined,
+  });
+  const releaseCheckResult = releaseCheck.data;
+  const refundCheckResult = refundCheck.data;
+
+  const createTokenState = useTokenMetadata(token, TOKEN_METADATA_DEBOUNCE_MS);
+  const escrowTokenState = useTokenMetadata(escrow?.token, 0);
+  const amountValidation = useMemo(
+    () => validateCreateAmount(amountText, createTokenState, parseAmount),
+    [amountText, createTokenState],
+  );
+  const canCreate = canSubmitCreate({
+    configured,
+    hasSigner: Boolean(signer),
+    tokenState: createTokenState,
+    amountValidation,
+  });
 
   // Both actions exist only while the escrow is Funded, configured for
   // acceptance, and not yet accepted — exactly the window the contract allows.
@@ -240,7 +340,6 @@ export function App() {
   const isPayee = viewer !== undefined && viewer === escrow?.payee;
   const isPayer = viewer !== undefined && viewer === escrow?.payer;
   const acceptanceSatisfied = escrow !== undefined && (!escrow.requiresAcceptance || escrow.acceptedAt !== undefined);
-  const canSettle = Boolean(signer) && escrow?.status === "Funded" && acceptanceSatisfied;
 
   async function onConnect() {
     try {
@@ -256,6 +355,10 @@ export function App() {
   async function act(kind: "release" | "refund" | "accept" | "cancel") {
     setLastAction(undefined);
     try {
+      if (escrowId === undefined) {
+        setLastAction((tr) => tr("invalidEscrowId"));
+        return;
+      }
       const result =
         kind === "release"
           ? await actions.release(escrowId)
@@ -286,8 +389,21 @@ export function App() {
       setLastAction((tr) => tr("connectFirst"));
       return;
     }
+    if (createTokenState.status !== "ready") {
+      setLastAction((tr) => tr("waitTokenMetadata"));
+      return;
+    }
+    if (amountValidation.status !== "valid") {
+      if (amountValidation.status === "invalid") {
+        const invalid = amountValidation;
+        setLastAction((tr) => renderValidationMessage(invalid, tr));
+      } else {
+        setLastAction((tr) => tr("waitTokenMetadata"));
+      }
+      return;
+    }
     try {
-      const amount = parseAmount(amountText, XLM_DECIMALS);
+      const amount = amountValidation.baseUnits;
       const refundAfter =
         refundAfterText === ""
           ? undefined
@@ -320,6 +436,20 @@ export function App() {
       const message = cause instanceof Error ? cause.message : String(cause);
       setLastAction(() => message);
     }
+  }
+
+  function renderCreateTokenSummary(state: Extract<TokenMetadataState, { status: "ready" }>): string {
+    const name = state.info.name.trim();
+    const symbol = state.info.symbol.trim();
+    const decimals = state.info.decimals;
+    if (name && symbol && name !== symbol) {
+      return t("tokenReadyNamed", { name, symbol, decimals });
+    }
+    const label = name || symbol;
+    if (label) {
+      return t("tokenReady", { label, decimals });
+    }
+    return t("tokenReadyNoLabel", { decimals });
   }
 
   return (
@@ -370,12 +500,53 @@ export function App() {
             <label>
               {t("tokenContract")} <input size={58} value={token} onChange={(event) => setToken(event.target.value)} />
             </label>
+            <br />
+            {createTokenState.status === "idle" && (
+              <small style={muted}>{t("tokenIdle")}</small>
+            )}
+            {createTokenState.status === "loading" && (
+              <small style={muted}>{t("tokenLoading")}</small>
+            )}
+            {createTokenState.status === "ready" && (
+              <small style={muted}>{renderCreateTokenSummary(createTokenState)}</small>
+            )}
+            {createTokenState.status === "invalid" && (
+              <small role="alert" style={errorText}>
+                {t("tokenInvalidAddress")}
+              </small>
+            )}
+            {createTokenState.status === "error" && (
+              <small role="alert" style={errorText}>
+                {t("tokenLoadError", { message: createTokenState.message })}
+              </small>
+            )}
           </p>
           <p>
             <label>
-              {t("amountLabel", { decimals: XLM_DECIMALS })}{" "}
+              {createTokenState.status === "ready"
+                ? createTokenState.info.symbol.trim()
+                  ? t("amountLabelWithSymbol", {
+                      symbol: createTokenState.info.symbol.trim(),
+                      decimals: createTokenState.info.decimals,
+                    })
+                  : t("amountLabel", { decimals: createTokenState.info.decimals })
+                : t("amountLabelPending")}{" "}
               <input value={amountText} onChange={(event) => setAmountText(event.target.value)} />
             </label>
+            <br />
+            {amountValidation.status === "valid" && (
+              <small style={muted}>
+                {t("amountBaseUnits", { raw: amountValidation.baseUnits.toString() })}
+              </small>
+            )}
+            {amountValidation.status === "invalid" && (
+              <small role="alert" style={errorText}>
+                {renderValidationMessage(amountValidation, t)}
+              </small>
+            )}
+            {amountValidation.status === "waiting" && (
+              <small style={muted}>{t("amountWaitingMetadata")}</small>
+            )}
           </p>
           <p>
             <label>
@@ -426,7 +597,7 @@ export function App() {
               {t("acceptanceFeeNote")}
             </small>
           </p>
-          <button type="submit" disabled={!configured || !signer}>
+          <button type="submit" disabled={!canCreate}>
             {t("createButton")}
           </button>
         </form>
@@ -435,20 +606,31 @@ export function App() {
       <section>
         <h2>{t("escrowHeading")}</h2>
         <label>
-          {t("escrowId")} <input value={escrowIdText} onChange={(event) => setEscrowIdText(event.target.value)} />
+          {t("escrowId")}{" "}
+          <input
+            inputMode="numeric"
+            value={escrowIdText}
+            onChange={(event) => setEscrowIdText(event.target.value)}
+            aria-invalid={escrowId === undefined}
+            aria-describedby="escrow-id-validation"
+          />
         </label>
-        <button onClick={() => void refetch()}>{t("refresh")}</button>
+        <p id="escrow-id-validation" role={escrowId === undefined ? "alert" : undefined}>
+          {escrowId === undefined ? t("invalidEscrowId") : ""}
+        </p>
+        <button disabled={escrowId === undefined || !configured} onClick={() => void refetch()}>
+          {t("refresh")}
+        </button>
 
-        {isPending && <p>{t("loading")}</p>}
-        {error && <p role="alert">{error.message}</p>}
-        {escrow && (
+        {configured && escrowId !== undefined && isPending && <p>{t("loading")}</p>}
+        {escrowId !== undefined && error && <p role="alert">{error.message}</p>}
+        {escrowId !== undefined && escrow && (
           <>
             <p>{t("statusLine", { status: escrow.status })}</p>
             <p>{t("payeeLine", { payee: escrow.payee })}</p>
             <p>
               {t("amountLine", {
-                amount: formatLocalAmount(escrow.amount, XLM_DECIMALS, locale),
-                stroops: escrow.amount.toString(),
+                value: renderEscrowAmount(escrow.amount, escrowTokenState, t, locale),
               })}
             </p>
             <p>
@@ -461,20 +643,28 @@ export function App() {
                     })
                 : t("deadlineNone")}
             </p>
-            {escrow.acceptedAt !== undefined && <p>{t("payeeAcceptedAt", { time: formatDateTime(escrow.acceptedAt, locale) })}</p>}
+            {escrow.acceptedAt !== undefined && (
+              <p>{t("payeeAcceptedAt", { time: formatDateTime(escrow.acceptedAt, locale) })}</p>
+            )}
 
-            {acceptancePending && <PayeeReview escrow={escrow} viewer={viewer} t={t} locale={locale} />}
+            {acceptancePending && (
+              <PayeeReview
+                escrow={escrow}
+                tokenState={escrowTokenState}
+                viewer={viewer}
+                t={t}
+                locale={locale}
+              />
+            )}
 
             <h3>{t("actionsHeading")}</h3>
             {escrow.requiresAcceptance && escrow.status === "Funded" && escrow.acceptedAt !== undefined && (
-              <p style={muted}>
-                {t("cancelUnavailable")}
-              </p>
+              <p style={muted}>{t("cancelUnavailable")}</p>
             )}
-            <button disabled={!canSettle} onClick={() => void act("release")}>
+            <button disabled={!releaseCheckResult?.ok} onClick={() => void act("release")}>
               {t("release")}
             </button>{" "}
-            <button disabled={!signer || escrow.status !== "Funded"} onClick={() => void act("refund")}>
+            <button disabled={!refundCheckResult?.ok} onClick={() => void act("refund")}>
               {t("refund")}
             </button>{" "}
             {acceptancePending && (
@@ -487,14 +677,26 @@ export function App() {
                 </button>
               </>
             )}
-            {acceptancePending && !isPayee && (
-              <p style={muted}>{t("acceptOnlyPayee")}</p>
+            {acceptancePending && !isPayee && <p style={muted}>{t("acceptOnlyPayee")}</p>}
+            {acceptancePending && !isPayer && <p style={muted}>{t("cancelOnlyPayer")}</p>}
+            {!acceptanceSatisfied && <p style={muted}>{t("releaseWaitsAcceptance")}</p>}
+            {releaseCheckResult?.reason && (
+              <p style={muted}>
+                {t("settlementBlocked", {
+                  action: t("release"),
+                  code: releaseCheckResult.reason,
+                  explanation: explainError(t, releaseCheckResult.reason),
+                })}
+              </p>
             )}
-            {acceptancePending && !isPayer && (
-              <p style={muted}>{t("cancelOnlyPayer")}</p>
-            )}
-            {!acceptanceSatisfied && (
-              <p style={muted}>{t("releaseWaitsAcceptance")}</p>
+            {refundCheckResult?.reason && (
+              <p style={muted}>
+                {t("settlementBlocked", {
+                  action: t("refund"),
+                  code: refundCheckResult.reason,
+                  explanation: explainError(t, refundCheckResult.reason),
+                })}
+              </p>
             )}
             {actions.isPending && <p>{t("waitingWallet")}</p>}
             {lastAction && <p>{lastAction(t)}</p>}

@@ -1,4 +1,5 @@
 export type OutputFormat = "text" | "json" | "prometheus";
+export type AmountUnits = "base" | "token";
 
 export interface Options {
   command?: string;
@@ -9,7 +10,7 @@ export interface Options {
 const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events", "version"]);
 const VALUE_OPTIONS = new Set([
   "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
-  "payee", "token", "tokens", "amount", "condition-ref", "releaser", "refund-after",
+  "payee", "token", "tokens", "amount", "units", "condition-ref", "releaser", "refund-after",
   "escrow-id", "from-ledger", "start-ledger", "limit", "format",
 ]);
 
@@ -25,6 +26,13 @@ export function parseOutputFormat(options: Options): OutputFormat {
     throw new Error(`Cannot combine --json with --format ${raw}`);
   }
   return raw;
+}
+
+/** Validate the `--units` CLI option (defaults to `"base"`). */
+export function parseUnitsOption(raw?: string): AmountUnits {
+  if (raw === undefined) return "base";
+  if (raw === "base" || raw === "token") return raw;
+  throw new Error(`Invalid --units value ${JSON.stringify(raw)}; expected "base" or "token"`);
 }
 
 /** Parse long options. Secrets are never accepted as option values. */

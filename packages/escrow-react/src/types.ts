@@ -2,7 +2,10 @@
 // package honest without forcing a runtime dependency on the SDK build; any
 // object that implements these methods works (including `EscrowClient`).
 import type {
+  ApproveScheduleAllowanceParams,
+  CancelScheduleParams,
   ContributionRecord,
+  CreateScheduleParams,
   CreateEscrowParams,
   CreateQuorumEscrowParams,
   Escrow,
@@ -14,13 +17,21 @@ import type {
   EscrowStatus,
   PooledEscrow,
   PreparedLifecycleCall,
+  RecurringSchedule,
   ReleaseOrRefundParams,
+  ScheduleState,
   SettlementApprovalsParams,
+  SettlementCheck,
 } from "@docforum/escrow-sdk";
 
 export type { Escrow, EscrowSigner, EscrowStatus };
 export type {
+  ApproveScheduleAllowanceParams,
+  CancelScheduleParams,
   ContributionRecord,
+  CreateScheduleParams,
+  RecurringSchedule,
+  ScheduleState,
   CreateEscrowParams,
   CreateQuorumEscrowParams,
   EscrowEvent,
@@ -30,6 +41,7 @@ export type {
   PreparedLifecycleCall,
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
+  SettlementCheck,
 };
 
 /**
@@ -62,9 +74,39 @@ export type EscrowClientLike = Pick<
   | "submitLifecycleCall"
   | "getPooled"
   | "getContribution"
+  | "canRelease"
+  | "canRefund"
+  | "getSchedule"
+  | "getLedgerTime"
+  | "createSchedule"
+  | "fundNext"
+  | "cancelSchedule"
+  | "approveScheduleAllowance"
 > & {
   subscribe?: EscrowClient["subscribe"];
 };
+
+/**
+ * A recurring-schedule call the contract refused for a reason the UI can
+ * explain and retry, resolved as a `precondition` result:
+ *
+ * - `ScheduleTooEarly`: the next period is not due yet (`fund_next`);
+ * - `ScheduleComplete`: every period is already funded (`fund_next`);
+ * - `ScheduleCancelled`: the payer cancelled the schedule (`fund_next`, `cancel_schedule`).
+ */
+export type SchedulePreconditionCode = "ScheduleTooEarly" | "ScheduleComplete" | "ScheduleCancelled";
+
+/** Result of creating a recurring schedule. */
+export interface CreateScheduleResult {
+  scheduleId: bigint;
+  txHash: string;
+}
+
+/** Result of funding a schedule's next period: the period escrow it created. */
+export interface FundNextResult {
+  escrowId: bigint;
+  txHash: string;
+}
 
 /** A single escrow's settlement transaction hash. */
 export interface TxResult {
@@ -84,8 +126,12 @@ export interface CreateResult {
  */
 export interface EscrowPreconditionErrorInfo {
   readonly name: "EscrowPreconditionError";
-  /** Which rule refused the call, e.g. `AlreadyAccepted`, `InvalidNewPayee` or `InvalidRefundExtension`. */
-  readonly code: EscrowPreconditionCode;
+  /**
+   * Which rule refused the call, e.g. `AlreadyAccepted`, `InvalidNewPayee` or
+   * `InvalidRefundExtension`, or, for a schedule action, the contract refusing
+   * `fund_next` / `cancel_schedule` (see {@link SchedulePreconditionCode}).
+   */
+  readonly code: EscrowPreconditionCode | SchedulePreconditionCode;
   /** The contract function the call would have invoked. */
   readonly method: string;
   readonly message: string;

@@ -59,4 +59,9 @@ export const CONTRACT_ERROR_NAMES = {
   59: "InvalidSchedule",
   60: "DuplicateConditionRef",
   61: "InvalidReleaseDeadline",
+  2100: "NotMilestone",
+  2101: "InvalidMilestoneSchedule",
+  2102: "InvalidMilestoneIndex",
+  2103: "MilestoneAlreadyReleased",
+  2104: "MilestoneTopUpUnsupported",
 } as const;

@@ -3,73 +3,137 @@ package escrow
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
+// contractSourcePath resolves a path relative to the sdk-go directory, so the
+// tests can read the contract's Rust sources (which live one level up, in the
+// repo root). In a vendored copy of the SDK those files are absent; the tests
+// skip in that case unless CI is set, where they must fail loudly.
+func contractSourcePath(elem ...string) string {
+	parts := append([]string{".."}, elem...)
+	return filepath.Join(parts...)
+}
+
+// parseContractErrors reads contracts/escrow/src/errors.rs and returns the
+// code -> name map the contract's Error enum defines.
+func parseContractErrors(path string) (map[uint32]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uint32]string{}
+	// A variant line looks like `    NotFound = 1,` (doc comments live on
+	// their own lines and are skipped). The closing brace of the enum and any
+	// other line do not match.
+	re := regexp.MustCompile(`^\s*([A-Z][A-Za-z0-9_]*)\s*=\s*(\d+)\s*,?\s*$`)
+	for _, line := range strings.Split(string(data), "\n") {
+		m := re.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		code, err := strconv.ParseUint(m[2], 10, 32)
+		if err != nil {
+			continue
+		}
+		out[uint32(code)] = m[1]
+	}
+	return out, nil
+}
+
+// parseContractConstants reads contracts/escrow/src/constants.rs and returns
+// the name -> value map for `pub const NAME: u32 = value;` definitions.
+func parseContractConstants(path string) (map[string]uint32, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]uint32{}
+	re := regexp.MustCompile(`pub const ([A-Z][A-Z0-9_]*)\s*:\s*u32\s*=\s*([0-9][0-9_]*)\s*;`)
+	for _, m := range re.FindAllStringSubmatch(string(data), -1) {
+		raw := strings.ReplaceAll(m[2], "_", "")
+		v, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil {
+			continue
+		}
+		out[m[1]] = uint32(v)
+	}
+	return out, nil
+}
+
 func TestContractErrorCodeMapping(t *testing.T) {
 	want := map[uint32]string{
-		1:  "NotFound",
-		2:  "InvalidAmount",
-		3:  "Unauthorized",
-		4:  "NotFunded",
-		5:  "InvalidRefundAfter",
-		6:  "BalanceMismatch",
-		7:  "ConditionRefTooLong",
-		8:  "DisallowedToken",
-		9:  "CallbackFailed",
-		12: "Overflow",
-		13: "InvalidThreshold",
-		14: "TooManyReleasers",
-		15: "ThresholdNotMet",
-		16: "DuplicateApprover",
-		17: "DuplicateReleaser",
-		18: "AcceptanceRequired",
-		19: "AcceptanceNotConfigured",
-		20: "AlreadyAccepted",
-		21: "InvalidRefundTo",
-		22: "InvalidReleaseNotBefore",
-		23: "ReleaseTooEarly",
-		24: "InvalidReleaser",
-		25: "BatchTooLarge",
-		26: "NotPooled",
-		27: "FundingDeadlinePassed",
-		28: "FundingTargetReached",
-		29: "FundingIncomplete",
-		30: "RefundNotOpen",
-		31: "AlreadyRefunded",
-		32: "NoContribution",
-		33: "NotSupportedForPooled",
-		34: "InvalidFundingDeadline",
-		35: "InvalidFee",
-		36: "Undeliverable",
-		37: "InvalidNewPayee",
-		38: "Paused",
-		39: "AlreadyPaused",
-		40: "NotPaused",
-		41: "InvalidPayeeList",
-		42: "TooManyPayees",
-		43: "DuplicatePayee",
-		44: "InvalidBasisPoints",
-		45: "SplitAmountOverflow",
-		46: "InvalidRefundExtension",
-		47: "PoolInsufficient",
-		48: "NotStreamed",
-		49: "InvalidVestingSchedule",
-		50: "NothingToWithdraw",
-		51: "StreamTopUpUnsupported",
-		52: "InvalidSettlementAmount",
-		53: "SettlementNotSupported",
-		54: "AttesterNotConfigured",
-		55: "ScheduleTooEarly",
-		56: "ScheduleComplete",
-		57: "ScheduleCancelled",
-		58: "AllowanceExhausted",
-		59: "InvalidSchedule",
-		60: "DuplicateConditionRef",
-		61: "InvalidReleaseDeadline",
+		1:    "NotFound",
+		2:    "InvalidAmount",
+		3:    "Unauthorized",
+		4:    "NotFunded",
+		5:    "InvalidRefundAfter",
+		6:    "BalanceMismatch",
+		7:    "ConditionRefTooLong",
+		8:    "DisallowedToken",
+		9:    "CallbackFailed",
+		12:   "Overflow",
+		13:   "InvalidThreshold",
+		14:   "TooManyReleasers",
+		15:   "ThresholdNotMet",
+		16:   "DuplicateApprover",
+		17:   "DuplicateReleaser",
+		18:   "AcceptanceRequired",
+		19:   "AcceptanceNotConfigured",
+		20:   "AlreadyAccepted",
+		21:   "InvalidRefundTo",
+		22:   "InvalidReleaseNotBefore",
+		23:   "ReleaseTooEarly",
+		24:   "InvalidReleaser",
+		25:   "BatchTooLarge",
+		26:   "NotPooled",
+		27:   "FundingDeadlinePassed",
+		28:   "FundingTargetReached",
+		29:   "FundingIncomplete",
+		30:   "RefundNotOpen",
+		31:   "AlreadyRefunded",
+		32:   "NoContribution",
+		33:   "NotSupportedForPooled",
+		34:   "InvalidFundingDeadline",
+		35:   "InvalidFee",
+		36:   "Undeliverable",
+		37:   "InvalidNewPayee",
+		38:   "Paused",
+		39:   "AlreadyPaused",
+		40:   "NotPaused",
+		41:   "InvalidPayeeList",
+		42:   "TooManyPayees",
+		43:   "DuplicatePayee",
+		44:   "InvalidBasisPoints",
+		45:   "SplitAmountOverflow",
+		46:   "InvalidRefundExtension",
+		47:   "PoolInsufficient",
+		48:   "NotStreamed",
+		49:   "InvalidVestingSchedule",
+		50:   "NothingToWithdraw",
+		51:   "StreamTopUpUnsupported",
+		52:   "InvalidSettlementAmount",
+		53:   "SettlementNotSupported",
+		54:   "AttesterNotConfigured",
+		55:   "ScheduleTooEarly",
+		56:   "ScheduleComplete",
+		57:   "ScheduleCancelled",
+		58:   "AllowanceExhausted",
+		59:   "InvalidSchedule",
+		60:   "DuplicateConditionRef",
+		61:   "InvalidReleaseDeadline",
+		2100: "NotMilestone",
+		2101: "InvalidMilestoneSchedule",
+		2102: "InvalidMilestoneIndex",
+		2103: "MilestoneAlreadyReleased",
+		2104: "MilestoneTopUpUnsupported",
 	}
 	for code, name := range want {
 		err := NewContractError(code)
@@ -267,5 +331,55 @@ func TestStatusDecoding(t *testing.T) {
 	}
 	if EscrowStatusFunded.String() != "Funded" || !EscrowStatusRefunded.IsValid() {
 		t.Fatal("status String/IsValid failed")
+	}
+}
+
+// TestContractErrorMapMatchesContract (issue #580) fails when the hand-maintained
+// contractErrorNames map drifts from the contract's Error enum. It reads the
+// canonical source (contracts/escrow/src/errors.rs) and asserts the two maps
+// have exactly the same code -> name pairs in both directions.
+func TestContractErrorMapMatchesContract(t *testing.T) {
+	path := contractSourcePath("contracts", "escrow", "src", "errors.rs")
+	contract, err := parseContractErrors(path)
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("CI: cannot read %s: %v", path, err)
+		}
+		t.Skipf("skipping: contract error source not available at %s: %v", path, err)
+	}
+	for code, name := range contract {
+		got, ok := contractErrorNames[code]
+		if !ok {
+			t.Errorf("contract error %d (%q) is missing from sdk-go contractErrorNames", code, name)
+			continue
+		}
+		if got != name {
+			t.Errorf("contract error %d: contract name %q, sdk-go name %q", code, name, got)
+		}
+	}
+	for code, name := range contractErrorNames {
+		if _, ok := contract[code]; !ok {
+			t.Errorf("sdk-go contractErrorNames has %d (%q) which is not in the contract", code, name)
+		}
+	}
+}
+
+// TestSdkLimitsMatchContract (issue #580) fails when MaxBatchSize or
+// MaxSettleOps drift from the contract's MAX_BATCH_SIZE / MAX_SETTLE_OPS in
+// contracts/escrow/src/constants.rs.
+func TestSdkLimitsMatchContract(t *testing.T) {
+	path := contractSourcePath("contracts", "escrow", "src", "constants.rs")
+	contract, err := parseContractConstants(path)
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("CI: cannot read %s: %v", path, err)
+		}
+		t.Skipf("skipping: contract constants source not available at %s: %v", path, err)
+	}
+	if got, want := uint32(MaxBatchSize), contract["MAX_BATCH_SIZE"]; got != want {
+		t.Errorf("MaxBatchSize = %d, contract MAX_BATCH_SIZE = %d", got, want)
+	}
+	if got, want := uint32(MaxSettleOps), contract["MAX_SETTLE_OPS"]; got != want {
+		t.Errorf("MaxSettleOps = %d, contract MAX_SETTLE_OPS = %d", got, want)
 	}
 }
