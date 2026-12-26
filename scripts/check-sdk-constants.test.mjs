@@ -69,10 +69,12 @@ export const LABEL = "text";
 test('checkMirrored passes when values match', () => {
   const contract = map([
     c('MAX_RELEASERS', 10),
+    c('MAX_GET_ESCROWS', 24),
     c('MAX_CONDITION_REF_LEN', 64),
   ]);
   const parsed = map([
     ['MAX_RELEASERS', { value: 10, raw: '10', file: 'client.py' }],
+    ['MAX_GET_ESCROWS', { value: 24, raw: '24', file: 'client.py' }],
     ['MAX_CONDITION_REF_LEN', { value: 64, raw: '64', file: 'scval.py' }],
   ]);
   const failures = checkMirrored({
@@ -85,9 +87,14 @@ test('checkMirrored passes when values match', () => {
 });
 
 test('checkMirrored fails on drift', () => {
-  const contract = map([c('MAX_RELEASERS', 10), c('MAX_CONDITION_REF_LEN', 64)]);
+  const contract = map([
+    c('MAX_RELEASERS', 10),
+    c('MAX_GET_ESCROWS', 24),
+    c('MAX_CONDITION_REF_LEN', 64),
+  ]);
   const parsed = map([
     ['MAX_RELEASERS', { value: 11, raw: '11', file: 'client.py' }],
+    ['MAX_GET_ESCROWS', { value: 24, raw: '24', file: 'client.py' }],
     ['MAX_CONDITION_REF_LEN', { value: 64, raw: '64', file: 'scval.py' }],
   ]);
   const failures = checkMirrored({
@@ -101,8 +108,15 @@ test('checkMirrored fails on drift', () => {
 });
 
 test('checkMirrored fails when the mirrored constant disappears', () => {
-  const contract = map([c('MAX_RELEASERS', 10), c('MAX_CONDITION_REF_LEN', 64)]);
-  const parsed = map([['MAX_RELEASERS', { value: 10, raw: '10', file: 'client.py' }]]);
+  const contract = map([
+    c('MAX_RELEASERS', 10),
+    c('MAX_GET_ESCROWS', 24),
+    c('MAX_CONDITION_REF_LEN', 64),
+  ]);
+  const parsed = map([
+    ['MAX_RELEASERS', { value: 10, raw: '10', file: 'client.py' }],
+    ['MAX_GET_ESCROWS', { value: 24, raw: '24', file: 'client.py' }],
+  ]);
   const failures = checkMirrored({
     mirrored: MIRRORED_PYTHON,
     contract,
@@ -122,7 +136,7 @@ test('checkMirrored fails when the contract constant is missing', () => {
     parsed,
     kind: 'sdk-python',
   });
-  assert.equal(failures.length, 2);
+  assert.equal(failures.length, 3);
   assert.match(failures[0], /contract constant MAX_RELEASERS is missing/);
 });
 
@@ -166,7 +180,7 @@ test('shadowingFailures ignores constants that are not contract names or are alr
 test('MIRRORED and MIRRORED_PYTHON tables cover the expected limits', () => {
   assert.deepEqual(
     MIRRORED_PYTHON.map((e) => e.contract).sort(),
-    ['MAX_CONDITION_REF_LEN', 'MAX_RELEASERS'],
+    ['MAX_CONDITION_REF_LEN', 'MAX_GET_ESCROWS', 'MAX_RELEASERS'],
   );
   // Go SDK limits are intentionally not in the Python table.
   assert.equal(

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,6 +28,7 @@ RUST_TO_SCV = {
     "String": xdr.SCValType.SCV_STRING,
     "Vec<Address>": xdr.SCValType.SCV_VEC,
     "VestingSchedule": xdr.SCValType.SCV_MAP,
+    "Vec<u64>": xdr.SCValType.SCV_VEC,
 }
 
 
@@ -1069,3 +1072,214 @@ def test_withdraw_nothing_to_withdraw_maps_to_typed_error(keypair: Keypair) -> N
         client(server, keypair).withdraw(12)
     assert info.value.code == 50
     assert "send" not in [kind for kind, _ in server.calls]
+
+
+# ── bulk reads: next_escrow_id and get_escrows (issue #570) ──
+
+
+class DispatchServer(FakeServer):
+    """FakeServer that routes ``simulate_transaction`` by invoked function."""
+
+    def __init__(self, handler: Any) -> None:
+        super().__init__()
+        self._handler = handler
+
+    def simulate_transaction(self, tx: Any) -> Any:
+        self.calls.append(("simulate", tx))
+        invoke = tx.transaction.operations[0].host_function.invoke_contract
+        fn = invoke.function_name.sc_symbol.decode()
+        args = list(invoke.args)
+        result, error = self._handler(fn, args)
+        results = [SimpleNamespace(xdr=result.to_xdr())] if result is not None else None
+        return SimpleNamespace(error=error, results=results)
+
+
+def _funded_record(escrow_id: int, payer: Keypair) -> xdr.SCVal:
+    return scval.to_map(
+        {
+            scval.to_symbol("payer"): scval.to_address(payer.public_key),
+            scval.to_symbol("payee"): scval.to_address(RELEASERS[0].public_key),
+            scval.to_symbol("token"): scval.to_address(TOKEN_ID),
+            scval.to_symbol("amount"): scval.to_int128(100 + escrow_id),
+            scval.to_symbol("condition_ref"): scval.to_string(f"order-{escrow_id}"),
+            scval.to_symbol("status"): scval.to_vec([scval.to_symbol("Funded")]),
+            scval.to_symbol("releasers"): scval.to_vec([scval.to_address(payer.public_key)]),
+            scval.to_symbol("threshold"): scval.to_uint32(1),
+        }
+    )
+
+
+def test_max_get_escrows_matches_contract_constant() -> None:
+    constants_rs = (REPO / "contracts" / "escrow" / "src" / "constants.rs").read_text()
+    match = re.search(r"pub const MAX_GET_ESCROWS:\s*u32\s*=\s*(\d+);", constants_rs)
+    assert match is not None
+    assert escrow.MAX_GET_ESCROWS == int(match.group(1)) == 24
+
+
+@pytest.mark.parametrize("counter", [0, 42])
+def test_next_escrow_id_without_a_signer(counter: int) -> None:
+    server = FakeServer(read_result=scval.to_uint64(counter))
+    assert client(server).next_escrow_id() == counter
+    name, args = invoked(server, "simulate")
+    assert name == "next_escrow_id"
+    assert_matches_spec("next_escrow_id", args)
+    assert args == []
+    tx = server.calls[0][1]
+    assert tx.transaction.source.account_id.startswith("GAAAA")
+    assert tx.signatures == []
+
+
+def test_get_escrows_empty_makes_no_rpc_calls() -> None:
+    server = FakeServer()
+    assert client(server).get_escrows([]) == {}
+    assert client(server).get_escrows(iter([]), with_status=True) == {}
+    assert server.calls == []
+
+
+@pytest.mark.parametrize(
+    ("ids", "with_status"),
+    [
+        ("123", False),
+        (b"123", False),
+        (42, False),
+        ([1, -1], False),
+        ([True], False),
+        ([2**64], False),
+        (["1"], False),
+        ([1], "yes"),
+    ],
+)
+def test_get_escrows_validates_inputs_before_any_request(ids: Any, with_status: Any) -> None:
+    server = FakeServer()
+    with pytest.raises(escrow.InvalidArgumentError):
+        client(server).get_escrows(ids, with_status=with_status)
+    assert server.calls == []
+
+
+@pytest.mark.parametrize(
+    ("count", "expected_chunks"),
+    [
+        (1, [1]),
+        (24, [24]),
+        (25, [24, 1]),
+        (48, [24, 24]),
+        (50, [24, 24, 2]),
+    ],
+)
+def test_get_escrows_chunks_at_max_get_escrows_boundaries(
+    keypair: Keypair, count: int, expected_chunks: list[int]
+) -> None:
+    seen_chunks: list[list[int]] = []
+
+    def handle(fn: str, args: list[xdr.SCVal]) -> tuple[xdr.SCVal | None, str | None]:
+        assert fn == "get_escrows"
+        assert_matches_spec("get_escrows", args)
+        chunk_ids = [scval.from_uint64(item) for item in args[0].vec.sc_vec]
+        assert len(chunk_ids) <= escrow.MAX_GET_ESCROWS
+        seen_chunks.append(chunk_ids)
+        return scval.to_vec([_funded_record(i, keypair) for i in chunk_ids]), None
+
+    server = DispatchServer(handle)
+    ids = list(range(100, 100 + count))
+    result = client(server).get_escrows(ids)
+
+    assert [len(chunk) for chunk in seen_chunks] == expected_chunks
+    assert list(result.keys()) == ids
+    for escrow_id in ids:
+        record = result[escrow_id]
+        assert record is not None
+        assert record.amount == 100 + escrow_id
+        assert record.condition_ref == f"order-{escrow_id}"
+
+
+def test_get_escrows_preserves_order_and_deduplicates(keypair: Keypair) -> None:
+    sent_ids: list[int] = []
+
+    def handle(fn: str, args: list[xdr.SCVal]) -> tuple[xdr.SCVal | None, str | None]:
+        assert fn == "get_escrows"
+        chunk_ids = [scval.from_uint64(item) for item in args[0].vec.sc_vec]
+        sent_ids.extend(chunk_ids)
+        return scval.to_vec([_funded_record(i, keypair) for i in chunk_ids]), None
+
+    server = DispatchServer(handle)
+    result = client(server).get_escrows([10, 3, 10, 7, 3])
+    assert sent_ids == [10, 3, 7]
+    assert list(result.keys()) == [10, 3, 7]
+    assert [result[i].amount for i in (10, 3, 7) if result[i] is not None] == [110, 103, 107]
+
+
+def test_get_escrows_none_handling_without_status(keypair: Keypair) -> None:
+    called_functions: list[str] = []
+
+    def handle(fn: str, args: list[xdr.SCVal]) -> tuple[xdr.SCVal | None, str | None]:
+        called_functions.append(fn)
+        assert fn == "get_escrows"
+        chunk_ids = [scval.from_uint64(item) for item in args[0].vec.sc_vec]
+        items = [_funded_record(i, keypair) if i == 2 else scval.to_void() for i in chunk_ids]
+        return scval.to_vec(items), None
+
+    server = DispatchServer(handle)
+    result = client(server).get_escrows([5, 2, 99])
+    assert called_functions == ["get_escrows"]
+    assert list(result.keys()) == [5, 2, 99]
+    assert result[5] is None
+    assert result[2] is not None and result[2].amount == 102
+    assert result[99] is None
+
+
+def test_get_escrows_with_status_fills_terminal_status_and_keeps_unknown_none(
+    keypair: Keypair,
+) -> None:
+    status_lookups: list[int] = []
+    terminal_statuses = {
+        1: "Released",
+        3: "Refunded",
+        4: "Cancelled",
+    }
+
+    def handle(fn: str, args: list[xdr.SCVal]) -> tuple[xdr.SCVal | None, str | None]:
+        if fn == "get_escrows":
+            chunk_ids = [scval.from_uint64(item) for item in args[0].vec.sc_vec]
+            items = [_funded_record(i, keypair) if i == 2 else scval.to_void() for i in chunk_ids]
+            return scval.to_vec(items), None
+        if fn == "get_status":
+            assert_matches_spec("get_status", args)
+            escrow_id = scval.from_uint64(args[0])
+            status_lookups.append(escrow_id)
+            if escrow_id in terminal_statuses:
+                return scval.to_vec([scval.to_symbol(terminal_statuses[escrow_id])]), None
+            return None, "HostError: Error(Contract, #1)"
+        raise AssertionError(f"unexpected function {fn}")
+
+    server = DispatchServer(handle)
+    result = client(server).get_escrows([4, 2, 99, 1, 3], with_status=True)
+
+    assert list(result.keys()) == [4, 2, 99, 1, 3]
+    assert status_lookups == [4, 99, 1, 3]  # funded id 2 is not re-queried
+    assert result[4] is EscrowStatus.CANCELLED
+    assert isinstance(result[2], escrow.Escrow) and result[2].amount == 102
+    assert result[99] is None
+    assert result[1] is EscrowStatus.RELEASED
+    assert result[3] is EscrowStatus.REFUNDED
+
+
+def test_get_escrows_with_status_propagates_non_not_found_errors() -> None:
+    def handle(fn: str, args: list[xdr.SCVal]) -> tuple[xdr.SCVal | None, str | None]:
+        if fn == "get_escrows":
+            return scval.to_vec([scval.to_void()]), None
+        return None, "HostError: Error(WasmVm, InvalidAction)"
+
+    with pytest.raises(escrow.SimulationFailure):
+        client(DispatchServer(handle)).get_escrows([1], with_status=True)
+
+
+def test_get_escrows_length_mismatch_is_simulation_failure() -> None:
+    server = FakeServer(read_result=scval.to_vec([scval.to_void()]))
+    with pytest.raises(escrow.SimulationFailure, match="expected 2 results, got 1"):
+        client(server).get_escrows([1, 2])
+
+
+def test_get_escrows_contract_error_propagates() -> None:
+    server = FakeServer(read_error="HostError: Error(Contract, #25)")
+    with pytest.raises(escrow.BatchTooLargeError):
+        client(server).get_escrows([1, 2])
