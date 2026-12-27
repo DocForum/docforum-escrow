@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { rpc } from "@stellar/stellar-sdk";
-import { isConfirmedFootprintFailure, retryFootprintFailure } from "./retry.js";
+import { isConfirmedFootprintFailure, retryFootprintFailure } from "../src/retry.js";
 
 const diagnostic = "trying to access contract data key outside of the footprint";
 const result = (status: string, content: string) => ({
