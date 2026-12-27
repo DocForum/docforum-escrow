@@ -3,8 +3,8 @@
   "threshold_percent": 20,
   "profile_method": "Soroban native budget; one successful call per fresh environment; setup excluded; every run must match",
   "last_update": {
-    "date": "2026-12-22",
-    "note": "Issue #532: baseline streamed, recurring and attestation entry points"
+    "date": "2026-12-27",
+    "note": "Issues #532 and #292: baseline streamed, recurring and attestation entry points and create_escrow_with_options"
   },
   "functions": {
     "accept": {
@@ -46,6 +46,10 @@
     "create_escrow_with_attester": {
       "cpu_instructions": 606422,
       "memory_bytes": 208599
+    },
+    "create_escrow_with_options": {
+      "cpu_instructions": 604392,
+      "memory_bytes": 207519
     },
     "create_escrow_with_releasers": {
       "cpu_instructions": 603447,
