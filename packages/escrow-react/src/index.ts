@@ -58,6 +58,7 @@ export {
   type ApproveScheduleAllowanceActionParams,
   type CreateScheduleActionParams,
 } from "./useScheduleActions.js";
+export { useVesting, type UseVestingOptions } from "./useVesting.js";
 export { escrowKeys } from "./queryKeys.js";
 export {
   asError,
@@ -97,4 +98,8 @@ export type {
   SettlementApprovalsParams,
   SettlementCheck,
   TxResult,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
+  WithdrawResult,
 } from "./types.js";
