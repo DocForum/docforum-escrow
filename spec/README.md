@@ -14,6 +14,9 @@ This directory contains a finite TLA+ model of the escrow contract's actual beha
 - Current-payee authorization and payee conservation for `transfer_payee`
 - `extend_refund_after`: payer and the single releaser move an active, not-yet-reached deadline strictly later (ADR 0004)
 - `rotate_releaser` and `rotate_releaser_with_approvals`: the releaser changes while `Funded`; the quorum variant replaces one member and keeps set size and threshold
+- `top_up` by the original payer while `Funded`, tracked in `totalFunded` (created amount plus all top-ups)
+- Split settlement via `settle` for single-releaser, single-payee escrows: `payeeAmount` to the payee, the remainder to `refund_to`, under the same release-time and acceptance gates as `release`
+- Fund conservation across creation, top-ups and split payouts: paid to payee plus paid to refund plus still held equals created plus top-ups
 - Authorization checks for the releaser and timeout cases
 - Mutual exclusion of cancel and release eligibility
 - Same-ledger race windows where timeout refund and release can both become eligible at the same ledger time, and that exactly one of them settles
@@ -22,6 +25,8 @@ This directory contains a finite TLA+ model of the escrow contract's actual beha
 ## What it intentionally omits
 
 The current contract does not implement a general dispute system, milestone settlement, or arbitration roles. This model therefore does not invent those features. Any future contract change that adds a new lifecycle state or settlement path must update the TLA+ model and re-run TLC.
+
+Fees are out of scope for the model: `settle` amounts here are gross, so the protocol fee the contract takes from the payee share is not represented. The emergency pause is not modelled either, so `TopUp` has no pause guard even though `top_up` is pause-gated in the contract. The modelled escrow is a plain one: pooled and vesting (streamed) escrows, which reject both `top_up` and `settle` in the contract, are not represented.
 
 ## Model file and config
 
@@ -55,8 +60,8 @@ schedule.
 
 The model checked successfully with TLC (official release v1.7.4, the version CI pins):
 
-- 48156 states generated
-- 9726 distinct states found
+- 113802 states generated
+- 23334 distinct states found
 - 0 states left on queue
 - search depth 12, about 2 seconds on one core
 - model checking completed without invariants or properties failing
@@ -128,6 +133,8 @@ Do not weaken invariants to hide a real contract behavior difference.
 | `ExtendRefundAfter` | `extend_refund_after` | `contracts/escrow/src/refund_extension.rs` | Funded, an existing deadline not yet reached, strictly later new value, threshold 1; payer and the single releaser authorize |
 | `RotateReleaser` | `rotate_releaser` | `contracts/escrow/src/releasers.rs` | Single-releaser escrows; caller is the current releaser, payer consents, new releaser differs from the current one and from the stored payee |
 | `RotateReleaserWithApprovals` | `rotate_releaser_with_approvals` | `contracts/escrow/src/releasers.rs` | At least `threshold` current members approve (the outgoing one counts); replaces one member, size and threshold unchanged; new is not a member or the stored payee |
+| `TopUp` | `top_up` | `contracts/escrow/src/top_up.rs` | Original payer only, `Funded` only, positive delta; `totalFunded` tracks created plus top-ups |
+| `Settle` | `settle` | `contracts/escrow/src/settle.rs` | Single releaser and single payee, `0 <= payeeAmount <= amount`, remainder to `refund_to` only, release-time and acceptance gates honoured, terminal |
 | `AdvanceLedger` | Soroban ledger timestamp | `contracts/escrow/src/lib.rs` | Represents time progression; the contract itself uses the ledger timestamp |
 
 ## Updating the model
@@ -140,6 +147,7 @@ When the contract changes any of the following, update this spec and re-run TLC:
 - acceptance gating
 - release/refund eligibility
 - payout recipient safety for single and split payees
+- top-up guards and split-settlement amounts
 - quorum settlement
 | RefundDeadlineMonotonic | `extend_refund_after` | contracts/escrow/src/refund_extension.rs | The deadline only moves later, never earlier or to none |
 | TimeoutStaysEnabled | `extend_refund_after` | contracts/escrow/src/refund_extension.rs | A reached deadline cannot be extended away |

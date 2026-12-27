@@ -1,0 +1,1 @@
+Issue #569 (Phase E6): added paginated Python SDK event history with typed lifecycle snapshots, decoding for documented non-lifecycle topics, forward-compatible unknown-event retention, cursor iteration and retention errors.
