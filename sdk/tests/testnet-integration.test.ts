@@ -9,13 +9,10 @@
 // cancel, a pooled round (succeed and fail), a protocol-fee release, a
 // two-op `settleMany`, the pause reads and `transferPayee`.
 //
-// Deliberately NOT wired into `npm test`/CI (see package.json -- thit
-// runs via `npm run test:integration` only): it depends on testnet
-// liveness and Friendbot's funding rate limits, a materially different
-// reliability profile than this org's other "integration" tests (e.g.
-// docforum-core's booking test spins up its own throwaway Postgres --
-// self-contained, no external service). A flaky external network
-// shouldn't block every contributor's PR here.
+// `npm run test:integration` runs this file against live testnet by default;
+// CI runs the same suite against a local quickstart (issue #92) by setting
+// SDK_INTEGRATION_NETWORK=local and the deploy-local-integration.sh variables,
+// so it no longer depends on testnet liveness or Friendbot rate limits.
 //
 // Fresh keypairs are generated and Friendbot-funded per run -- never
 // commit a real secret key, even a testnet one, into a repo.
@@ -42,19 +39,28 @@ import {
   UniqueEscrowMismatchError,
   UnsupportedContractVersionError,
   isSupportedContractVersion,
-  knownContractId,
   predictInstanceAddress,
   scheduleAllowanceExpirationLedger,
   scheduleAllowanceNeeded,
   scheduleState,
 } from "../src/index.js";
 import { Server as RpcServer } from "@stellar/stellar-sdk/rpc";
+import {
+  ALLOW_HTTP,
+  CONTRACT_ID,
+  FRIENDBOT_URL,
+  IS_LOCAL,
+  NETWORK_PASSPHRASE,
+  RPC_URL,
+  TOKEN_ID,
+  integrationClient,
+} from "./integration-config.js";
 
-// Newest testnet deployment recorded by scripts/deploy (deployments.json), so
-// a redeploy needs no edit here. Overridable via env to test another instance.
-// Public contract addresses, not secrets.
-const CONTRACT_ID = process.env.TESTNET_CONTRACT_ID ?? knownContractId("testnet");
-const NATIVE_XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+// Network configuration is parameterised by tests/integration-config.ts
+// (issue #92): `npm run test:integration` runs against live testnet by default,
+// and SDK_INTEGRATION_NETWORK=local runs the same suite against a local
+// quickstart deployment. Public contract addresses, not secrets.
+//
 // Phase E6 factory contract deployed on testnet alongside the
 // instance contract above. Overridable via env for forks that deploy
 // their own factory. Public contract address, not a secret.
@@ -62,18 +68,20 @@ const NATIVE_XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
 // fallback is only a syntactically valid contract id so the file still loads.
 const FACTORY_ID = process.env.TESTNET_FACTORY_ID ?? "CBCYSOQ3HKYQDHLSHTFNIAA7X2NUGJVYOCN24DCVT46VG4YI6DMNARMD";
 // The repo ships no factory contract, so the live factory suites only run when
-// a factory is actually deployed and TESTNET_FACTORY_ID points at it.
-const describeFactory = process.env.TESTNET_FACTORY_ID ? describe : describe.skip;
-// Pooled quorum is opt-in so callers must explicitly select a deployment that
-// includes create_pooled_quorum_escrow (issue #290 / #535).
-const describePooledQuorum = process.env.TESTNET_POOLED_QUORUM === "1" ? describe : describe.skip;
+// a factory is actually deployed and TESTNET_FACTORY_ID points at it. The
+// local quickstart deploy has no factory contract.
+const describeFactory = !IS_LOCAL && process.env.TESTNET_FACTORY_ID ? describe : describe.skip;
+// Pooled quorum is opt-in on testnet so callers must explicitly select a
+// deployment that includes create_pooled_quorum_escrow (issue #290 / #535);
+// the local quickstart is built from this source, so it always includes it.
+const describePooledQuorum = process.env.TESTNET_POOLED_QUORUM === "1" || IS_LOCAL ? describe : describe.skip;
 
 // The 2026-10-24 testnet deployment, which predates `version()`.
 const LEGACY_CONTRACT_ID = "CDX2JEMA5SO7GZVXDNGDDB35GPV43J7BUTYYH77ALAT72S65GOW5KNEO";
 
 async function fundedKeypair(): Promise<Keypair> {
   const kp = Keypair.random();
-  const url = `https://friendbot.stellar.org?addr=${encodeURIComponent(kp.publicKey())}`;
+  const url = `${FRIENDBOT_URL}?addr=${encodeURIComponent(kp.publicKey())}`;
   // Friendbot is rate-limited independently of the test assertions. Retry
   // only transient funding/network failures; transaction and assertion
   // failures are never retried.
@@ -129,12 +137,12 @@ function soak(): Promise<SoakIdentities> {
 describe("EscrowClient against live testnet", () => {
   it("creates, funds, and releases an escrow end-to-end", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
 
     const { escrowId, txHash } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n, // 0.1 XLM
       conditionRef: "sdk-integration-test-release",
       releaser: releaser.publicKey(),
@@ -149,12 +157,12 @@ describe("EscrowClient against live testnet", () => {
   });
 
   it("reads a supported version from the live contract", async () => {
-    const client = new EscrowClient({ contractId: CONTRACT_ID, verifyContractVersion: true });
+    const client = integrationClient({ verifyContractVersion: true });
     expect(isSupportedContractVersion((await client.getContractVersion())!)).toBe(true);
     await expect(client.verifyContractVersion()).resolves.toBeUndefined();
   }, 60_000);
 
-  it("reports an older deployment with no version() as null", async () => {
+  it.skipIf(IS_LOCAL)("reports an older deployment with no version() as null", async () => {
     const client = new EscrowClient({ contractId: LEGACY_CONTRACT_ID });
     expect(await client.getContractVersion()).toBeNull();
     await expect(client.verifyContractVersion()).rejects.toBeInstanceOf(UnsupportedContractVersionError);
@@ -164,11 +172,11 @@ describe("EscrowClient against live testnet", () => {
     const [payer, payee, releaser, relayer] = await Promise.all([
       fundedKeypair(), fundedKeypair(), fundedKeypair(), fundedKeypair(),
     ]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const releaseEscrow = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-relayed-release",
       releaser: releaser.publicKey(),
@@ -185,7 +193,7 @@ describe("EscrowClient against live testnet", () => {
     const refundEscrow = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-relayed-refund",
       releaser: releaser.publicKey(),
@@ -203,13 +211,13 @@ describe("EscrowClient against live testnet", () => {
   // the nightly soak unconditionally (issue #353) on reused identities.
   it("settles a 2-of-3 quorum escrow with two approvers", async () => {
     const { payer, payee, releaser, secondPayee, contributor } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const releasers = [releaser.publicKey(), secondPayee.publicKey(), contributor.publicKey()];
 
     const { escrowId } = await client.createQuorumEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-quorum",
       releasers,
@@ -230,13 +238,13 @@ describe("EscrowClient against live testnet", () => {
   it("rotates a member of a 2-of-3 quorum and releases with the replacement", async () => {
     const { payer, payee, releaser, secondPayee, contributor } = await soak();
     const replacement = await fundedKeypair();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const releasers = [releaser.publicKey(), secondPayee.publicKey(), contributor.publicKey()];
 
     const { escrowId } = await client.createQuorumEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-quorum-rotation",
       releasers,
@@ -277,12 +285,12 @@ describe("EscrowClient against live testnet", () => {
 
   it("creates, funds, and refunds an escrow end-to-end", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
 
     const { escrowId, txHash } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-refund",
       releaser: releaser.publicKey(),
@@ -298,11 +306,11 @@ describe("EscrowClient against live testnet", () => {
   // Issue #84: lifecycle amendments.
   it("tops up a funded escrow and releases the new total", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-top-up",
       releaser: releaser.publicKey(),
@@ -318,11 +326,11 @@ describe("EscrowClient against live testnet", () => {
 
   it("records payee acceptance, after which the payer can no longer cancel", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-accept",
       releaser: releaser.publicKey(),
@@ -340,11 +348,11 @@ describe("EscrowClient against live testnet", () => {
   // in the nightly soak (issue #353).
   it("lets the payer cancel before the payee accepts", async () => {
     const { payer, payee, releaser } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-cancel",
       releaser: releaser.publicKey(),
@@ -360,28 +368,28 @@ describe("EscrowClient against live testnet", () => {
     const [payer, payee, releaser, relayer] = await Promise.all([
       fundedKeypair(), fundedKeypair(), fundedKeypair(), fundedKeypair(),
     ]);
-    const setup = new EscrowClient({ contractId: CONTRACT_ID });
+    const setup = integrationClient();
     const { escrowId } = await setup.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-two-party",
       releaser: releaser.publicKey(),
     });
 
     // Each step uses its own client and passes only JSON, as separate processes would.
-    const prepared = await new EscrowClient({ contractId: CONTRACT_ID }).prepareLifecycleCall({
+    const prepared = await integrationClient().prepareLifecycleCall({
       call: { method: "top_up", escrowId, payer: payer.publicKey(), amount: 250_000n },
       source: relayer.publicKey(),
     });
     expect(prepared.pendingSigners).toEqual([payer.publicKey()]);
-    const signed = await new EscrowClient({ contractId: CONTRACT_ID }).signLifecycleCall(
+    const signed = await integrationClient().signLifecycleCall(
       JSON.parse(JSON.stringify(prepared)),
       payer,
     );
     expect(signed.pendingSigners).toEqual([]);
-    await new EscrowClient({ contractId: CONTRACT_ID }).submitLifecycleCall(
+    await integrationClient().submitLifecycleCall(
       JSON.parse(JSON.stringify(signed)),
       relayer,
       "top_up",
@@ -391,12 +399,12 @@ describe("EscrowClient against live testnet", () => {
 
   it("rejects release from a caller that isn't the escrow's releaser", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
 
     const { escrowId, txHash } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-unauthorized",
       releaser: releaser.publicKey(),
@@ -408,14 +416,14 @@ describe("EscrowClient against live testnet", () => {
 
   it("surfaces refundAfter via getEscrow, and rejects a deadline already in the past", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
 
     // Far enough in the future to survive the round trip: 1 hour.
     const refundAfter = BigInt(Math.floor(Date.now() / 1000) + 3_600);
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-deadline",
       releaser: releaser.publicKey(),
@@ -436,7 +444,7 @@ describe("EscrowClient against live testnet", () => {
       client.createEscrow({
         payer,
         payee: payee.publicKey(),
-        token: NATIVE_XLM_SAC,
+        token: TOKEN_ID,
         amount: 1_000_000n,
         conditionRef: "sdk-integration-test-past-deadline",
         releaser: releaser.publicKey(),
@@ -447,12 +455,12 @@ describe("EscrowClient against live testnet", () => {
 
   it("reports no deadline for an escrow created without refundAfter", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
 
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-no-deadline",
       releaser: releaser.publicKey(),
@@ -467,11 +475,11 @@ describe("EscrowClient against live testnet", () => {
     const [payer, payee, releaser, sponsor] = await Promise.all([
       fundedKeypair(), fundedKeypair(), fundedKeypair(), fundedKeypair(),
     ]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-fees",
       releaser: releaser.publicKey(),
@@ -492,7 +500,7 @@ describe("EscrowClient against live testnet", () => {
     // the fee-bump helper still wraps it for an explicitly willing sponsor.
     const payment = new TransactionBuilder(new Account(payer.publicKey(), "1"), {
       fee: BASE_FEE,
-      networkPassphrase: "Test DFN Network ; September 2015",
+      networkPassphrase: NETWORK_PASSPHRASE,
     })
       .addOperation(
         Operation.payment({ destination: payee.publicKey(), asset: Asset.native(), amount: "1" }),
@@ -512,19 +520,19 @@ describe("Prepare / sign / submit against live testnet (issue #58)", () => {
   // ever sees the payer's public key and a signed XDR string, exactly as with a
   // browser wallet.
   function walletSign(unsignedXdr: string, wallet: Keypair): string {
-    const tx = TransactionBuilder.fromXDR(unsignedXdr, "Test SDF Network ; September 2015");
+    const tx = TransactionBuilder.fromXDR(unsignedXdr, NETWORK_PASSPHRASE);
     tx.sign(wallet);
     return tx.toXDR();
   }
 
   it("prepares for a public key, signs with a separate wallet, and submits", async () => {
     const [wallet, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
 
     const prepared = await client.prepareCreateEscrow({
       payer: wallet.publicKey(),
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-prepared-create",
       releaser: releaser.publicKey(),
@@ -545,11 +553,11 @@ describe("Prepare / sign / submit against live testnet (issue #58)", () => {
     const [wallet, payee, releaser, sponsor] = await Promise.all([
       fundedKeypair(), fundedKeypair(), fundedKeypair(), fundedKeypair(),
     ]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const prepared = await client.prepareCreateEscrow({
       payer: wallet.publicKey(),
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-prepared-sponsored",
       releaser: releaser.publicKey(),
@@ -567,11 +575,11 @@ describe("Prepare / sign / submit against live testnet (issue #58)", () => {
 
   it("rejects a different transaction than the one that was prepared", async () => {
     const [wallet, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const params = {
       payer: wallet.publicKey(),
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       releaser: releaser.publicKey(),
     };
@@ -585,11 +593,11 @@ describe("Prepare / sign / submit against live testnet (issue #58)", () => {
 
   it("reports an expired prepared transaction with a typed error", async () => {
     const [wallet, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const prepared = await client.prepareCreateEscrow({
       payer: wallet.publicKey(),
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-prepared-expiry",
       releaser: releaser.publicKey(),
@@ -605,11 +613,11 @@ describe("Prepare / sign / submit against live testnet (issue #58)", () => {
 });
 
 describe("Offline release and refund against live testnet (issue #59)", () => {
-  const PASSPHRASE = "Test SDF Network ; September 2015";
+  const PASSPHRASE = NETWORK_PASSPHRASE;
 
   /** A funded classic account whose three signers have weight 1 and thresholds of 2. */
   async function twoOfThree(): Promise<{ account: Keypair; signers: Keypair[] }> {
-    const rpc = new RpcServer("https://soroban-testnet.stellar.org");
+    const rpc = new RpcServer(RPC_URL, { allowHttp: ALLOW_HTTP });
     const account = await fundedKeypair();
     const signers = [Keypair.random(), Keypair.random(), Keypair.random()];
     let builder = new TransactionBuilder(await rpc.getAccount(account.publicKey()), {
@@ -639,11 +647,11 @@ describe("Offline release and refund against live testnet (issue #59)", () => {
   it("releases with a 2-of-3 multisig releaser: prepare, sign separately, merge, submit", async () => {
     const [payer, payee] = await Promise.all([fundedKeypair(), fundedKeypair()]);
     const { account: multisig, signers } = await twoOfThree();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-offline-release",
       releaser: multisig.publicKey(),
@@ -659,11 +667,11 @@ describe("Offline release and refund against live testnet (issue #59)", () => {
 
   it("refunds offline with a single cold key", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-offline-refund",
       releaser: releaser.publicKey(),
@@ -677,11 +685,11 @@ describe("Offline release and refund against live testnet (issue #59)", () => {
 
   it("detects that the source sequence moved while signing offline", async () => {
     const [payer, payee, releaser] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-offline-stale",
       releaser: releaser.publicKey(),
@@ -690,7 +698,7 @@ describe("Offline release and refund against live testnet (issue #59)", () => {
     const signedXdr = signCopy(prepared.xdr, releaser);
 
     // Any other transaction from the source account invalidates the prepared one.
-    const rpc = new RpcServer("https://soroban-testnet.stellar.org");
+    const rpc = new RpcServer(RPC_URL, { allowHttp: ALLOW_HTTP });
     const bump = new TransactionBuilder(await rpc.getAccount(releaser.publicKey()), {
       fee: BASE_FEE,
       networkPassphrase: PASSPHRASE,
@@ -755,7 +763,7 @@ describeFactory("FactoryClient against live testnet", () => {
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-factory-lifecycle",
       releaser: releaser.publicKey(),
@@ -772,12 +780,12 @@ describeFactory("FactoryClient against live testnet", () => {
 describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
   it("runs a pooled round from contributions to release", async () => {
     const { payer, payee, releaser, contributor } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const fundingDeadline = BigInt(Math.floor(Date.now() / 1000) + 3_600);
     const { escrowId } = await client.createPooledEscrow({
       creator: payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       fundingTarget: 1_000_000n,
       conditionRef: "sdk-integration-test-pooled-release",
       releaser: releaser.publicKey(),
@@ -800,14 +808,14 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
 
   it("refunds a failed pooled round contributor by contributor", async () => {
     const { payer, payee, releaser, contributor } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     // Short deadline so the round fails inside this test's timeout, measured
     // against the contract's own clock below.
     const fundingDeadline = BigInt(Math.floor(Date.now() / 1000) + 40);
     const { escrowId } = await client.createPooledEscrow({
       creator: payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       fundingTarget: 1_000_000n,
       conditionRef: "sdk-integration-test-pooled-failed",
       releaser: releaser.publicKey(),
@@ -834,11 +842,11 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
 
   it("applies a protocol fee on release", async () => {
     const { payer, payee, releaser, feeRecipient } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-protocol-fee",
       releaser: releaser.publicKey(),
@@ -857,11 +865,11 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
 
   it("settles two escrows in one settleMany call", async () => {
     const { payer, payee, releaser } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const create = (conditionRef: string) => client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef,
       releaser: releaser.publicKey(),
@@ -879,7 +887,7 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
   });
 
   it("reads the pause flag and the custodian that may flip it", async () => {
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     // Documented deployed custodian (ROADMAP.md, 3.0.0 redeploy). A contract
     // without the constructor would report no admin; this one always has one.
     expect(await client.getPauseAdmin()).toMatch(/^G[A-Z2-7]{55}$/);
@@ -890,11 +898,11 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
 
   it("transfers the payee and then releases to the new one", async () => {
     const { payer, payee, releaser, secondPayee } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { escrowId } = await client.createEscrow({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: "sdk-integration-test-transfer-payee",
       releaser: releaser.publicKey(),
@@ -915,18 +923,18 @@ describe("Phase E7 soak: pooled, fee, batch, pause and payee coverage", () => {
 // these cases skip by default. Opt in by pointing TESTNET_CONTRACT_ID at a
 // deployment built from main at or after those features and setting
 // TESTNET_E6_FEATURES=1.
-const describeE6 = process.env.TESTNET_E6_FEATURES === "1" ? describe : describe.skip;
+const describeE6 = process.env.TESTNET_E6_FEATURES === "1" || IS_LOCAL ? describe : describe.skip;
 
 describeE6("Phase E6 SDK: recurring, unique creation and pooled deadlines (opt-in)", () => {
   it("creates a schedule, approves the allowance, funds a period and cancels (#468)", async () => {
     const { payer, payee, releaser, contributor: keeper } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const latest = await client.getLedgerTime({ maxAgeMs: 0 });
 
     const { scheduleId } = await client.createSchedule({
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 100_000n,
       conditionRef: `sdk-integration-schedule-${Date.now()}`,
       releaser: releaser.publicKey(),
@@ -941,7 +949,7 @@ describeE6("Phase E6 SDK: recurring, unique creation and pooled deadlines (opt-i
 
     await client.approveScheduleAllowance({
       payer,
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: scheduleAllowanceNeeded(schedule),
       expirationLedger: scheduleAllowanceExpirationLedger(schedule, latest),
     });
@@ -964,11 +972,11 @@ describeE6("Phase E6 SDK: recurring, unique creation and pooled deadlines (opt-i
 
   it("returns the same escrow when the same unique creation runs twice (#469)", async () => {
     const { payer, payee, releaser } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const request = {
       payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       amount: 1_000_000n,
       conditionRef: `sdk-integration-unique-${Date.now()}`,
       releaser: releaser.publicKey(),
@@ -989,13 +997,13 @@ describeE6("Phase E6 SDK: recurring, unique creation and pooled deadlines (opt-i
 
   it("creates a pool with a release deadline, reads it, and closes an empty failed round (#470)", async () => {
     const { payer, payee, releaser, contributor } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const fundingDeadline = BigInt(Math.floor(Date.now() / 1000) + 40);
     const releaseDeadline = fundingDeadline + 3_600n;
     const { escrowId } = await client.createPooledEscrow({
       creator: payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       fundingTarget: 1_000_000n,
       conditionRef: "sdk-integration-test-pooled-release-deadline",
       releaser: releaser.publicKey(),
@@ -1017,7 +1025,7 @@ describeE6("Phase E6 SDK: recurring, unique creation and pooled deadlines (opt-i
 describePooledQuorum("Pooled quorum creation (opt-in; issue #535)", () => {
   it("creates, fully funds, and releases a pooled quorum escrow", async () => {
     const { payer, payee, releaser, secondPayee, contributor } = await soak();
-    const client = new EscrowClient({ contractId: CONTRACT_ID });
+    const client = integrationClient();
     const { closeTime } = await client.getLedgerTime({ maxAgeMs: 0 });
     const fundingDeadline = closeTime + 3_600n;
     const releasers = [releaser.publicKey(), secondPayee.publicKey(), contributor.publicKey()];
@@ -1025,7 +1033,7 @@ describePooledQuorum("Pooled quorum creation (opt-in; issue #535)", () => {
     const { escrowId, txHash } = await client.createPooledQuorumEscrow({
       creator: payer,
       payee: payee.publicKey(),
-      token: NATIVE_XLM_SAC,
+      token: TOKEN_ID,
       fundingTarget: 100_000n,
       conditionRef: "sdk-integration-test-pooled-quorum",
       releasers,

@@ -82,3 +82,44 @@ export const nonLifecycleEventFixtures = {
     expected: { type: "unpaused", admin: adminAddress },
   },
 } as const;
+
+// Recurring-schedule events (issue #547). The topics and data are encoded
+// (via the SDK's ScVal helpers) from exactly what `contracts/escrow/src/recurring.rs`
+// publishes: `("schedule", "created", id)` with
+// `(payer, payee, token, amount, period_seconds, total_periods, first_due)`,
+// `("schedule", "funded", id)` with `(escrow_id, periods_funded, next_due)` and
+// `("schedule", "cancel", id)` with `(payer, periods_funded)`.
+function scheduleEvent(n: number, topicXdr: string[], valueXdr: string) {
+  return { ...createdEventFixture, id: `ledger-60:tx-0:event-${n}`, ledger: 60, topicXdr, valueXdr };
+}
+
+/** Each schedule event fixture with the fields it must decode to. */
+export const scheduleEventFixtures = {
+  scheduleCreated: {
+    raw: scheduleEvent(
+      0,
+      ["AAAADwAAAAhzY2hlZHVsZQ==", "AAAADwAAAAdjcmVhdGVkAA==", "AAAABQAAAAAAAAAE"],
+      "AAAAEAAAAAEAAAAHAAAAEgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAASAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAEgAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAoAAAAAAAAAAAAAAAAAAAXcAAAABQAAAAAACTqAAAAAAwAAAAwAAAAFAAAAAGVT8QA=",
+    ),
+    expected: {
+      type: "scheduleCreated", scheduleId: 4n, payer: adminAddress, payee: snapshotContributor, token: otherAddress,
+      amount: 1500n, periodSeconds: 604800n, totalPeriods: 12, firstDue: 1700000000n,
+    },
+  },
+  scheduleFunded: {
+    raw: scheduleEvent(
+      1,
+      ["AAAADwAAAAhzY2hlZHVsZQ==", "AAAADwAAAAZmdW5kZWQAAA==", "AAAABQAAAAAAAAAE"],
+      "AAAAEAAAAAEAAAADAAAABQAAAAAAAAAJAAAAAwAAAAEAAAAFAAAAAGVdK4A=",
+    ),
+    expected: { type: "scheduleFunded", scheduleId: 4n, fundedEscrowId: 9n, periodsFunded: 1, nextDue: 1700604800n },
+  },
+  scheduleCancelled: {
+    raw: scheduleEvent(
+      2,
+      ["AAAADwAAAAhzY2hlZHVsZQ==", "AAAADwAAAAZjYW5jZWwAAA==", "AAAABQAAAAAAAAAE"],
+      "AAAAEAAAAAEAAAACAAAAEgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAADAAAAAw==",
+    ),
+    expected: { type: "scheduleCancelled", scheduleId: 4n, payer: adminAddress, periodsFunded: 3 },
+  },
+} as const;

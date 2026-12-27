@@ -363,6 +363,7 @@ impl EscrowContract {
         } else {
             Self::write_escrow(&env, escrow_id, &data);
         }
+        Self::check_pool_balance(&env, &data.token, refund_amount)?;
         // Issue #39: the pooled total just dropped by `refund_amount`.
         Self::sub_liability(&env, &data.token, refund_amount)?;
 
