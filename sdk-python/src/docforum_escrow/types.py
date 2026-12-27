@@ -11,8 +11,10 @@ __all__ = [
     "CreateScheduleResult",
     "Escrow",
     "EscrowStatus",
+    "Contribution",
     "FundNextResult",
     "PayeeShare",
+    "PooledData",
     "RecurringSchedule",
     "SolvencyReport",
     "TxResult",
@@ -88,6 +90,32 @@ class CreateEscrowResult:
     escrow_id: int
     tx_hash: str
     ledger: int | None = None
+
+
+@dataclass(frozen=True)
+class PooledData:
+    """A pooled escrow's immutable funding configuration, from ``get_pooled``.
+
+    ``funding_target`` and ``funding_deadline`` are always present.
+    ``release_deadline`` is ``None`` when the pool has no release deadline or
+    the deployment predates that field.
+    """
+
+    funding_target: int
+    funding_deadline: int
+    release_deadline: int | None = None
+
+
+@dataclass(frozen=True)
+class Contribution:
+    """One contributor's record on a pooled escrow, from ``get_contribution``.
+
+    ``amount`` accumulates every accepted contribution; ``refunded`` is true
+    once that contributor has claimed their refund.
+    """
+
+    amount: int
+    refunded: bool
 
 
 @dataclass(frozen=True)
