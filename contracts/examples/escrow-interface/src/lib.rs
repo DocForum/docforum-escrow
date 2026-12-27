@@ -1,7 +1,7 @@
 #![no_std]
 
 use docforum_escrow_interface::EscrowClient;
-use soroban_sdk::{contract, contractimpl, Address, Env, String};
+use soroban_sdk::{contract, contractimpl, vec, Address, Env, String};
 
 /// A minimal example of a contract using the published escrow interface.
 #[contract]
@@ -41,23 +41,25 @@ impl EscrowInterfaceExample {
         escrow_id
     }
 
-    /// Calls `version` on the escrow contract through the interface.
+    /// Reads the escrow contract's version through the interface.
     pub fn check_version(env: Env, escrow: Address) -> String {
-        let client = EscrowClient::new(&env, &escrow);
-        client.version(&env)
+        EscrowClient::new(&env, &escrow).version()
     }
 
-    /// Calls `top_up` on the escrow contract through the interface.
-    pub fn top_up_funds(
-        env: Env,
-        escrow: Address,
-        escrow_id: u64,
-        payer: Address,
-        amount: i128,
-    ) -> Result<(), Error> {
-        let client = EscrowClient::new(&env, &escrow);
-        client.top_up(&env, &escrow_id, &payer, &amount);
-        Ok(())
+    /// Reads an escrow's amount through the batch query. `None` means the id
+    /// is unknown or already settled.
+    pub fn escrow_amount(env: Env, escrow: Address, escrow_id: u64) -> Option<i128> {
+        EscrowClient::new(&env, &escrow)
+            .get_escrows(&vec![&env, escrow_id])
+            .get(0)
+            .flatten()
+            .map(|data| data.amount)
+    }
+
+    /// Adds funds to an escrow the payer opened earlier.
+    pub fn top_up_funds(env: Env, escrow: Address, escrow_id: u64, payer: Address, amount: i128) {
+        payer.require_auth();
+        EscrowClient::new(&env, &escrow).top_up(&escrow_id, &payer, &amount);
     }
 }
 
@@ -108,9 +110,10 @@ mod tests {
         let admin = Address::generate(&env);
         let token = env.register_stellar_asset_contract_v2(admin);
         let token_client = StellarAssetClient::new(&env, &token.address());
-        let caller = Address::generate(&env);
+        let payer = Address::generate(&env);
         let payee = Address::generate(&env);
-        token_client.mint(&caller, &100);
+        let releaser = Address::generate(&env);
+        token_client.mint(&payer, &110);
 
         let escrow = env.register(
             EscrowContract,
@@ -118,52 +121,41 @@ mod tests {
         );
         let example = env.register(EscrowInterfaceExample, ());
         let example_client = EscrowInterfaceExampleClient::new(&env, &example);
+        let interface = EscrowClient::new(&env, &escrow);
 
-        // Create and release an escrow
-        let escrow_id = example_client.create_and_release(
-            &escrow,
-            &caller,
+        assert_eq!(
+            example_client.check_version(&escrow),
+            EscrowContractClient::new(&env, &escrow).version()
+        );
+        assert!(!interface.is_paused());
+        assert!(interface.get_allowed_tokens().is_empty());
+        assert_eq!(interface.next_escrow_id(), 0);
+
+        let condition_ref = String::from_str(&env, "interface-top-up");
+        let escrow_id = interface.create_escrow(
+            &payer,
             &payee,
             &token.address(),
             &100,
-            &String::from_str(&env, "interface-example"),
+            &condition_ref,
+            &releaser,
+            &None,
+            &false,
+            &None,
+            &None,
+            &None,
         );
+        assert_eq!(interface.next_escrow_id(), escrow_id + 1);
+        assert_eq!(interface.get_unique_escrow(&payer, &condition_ref), None);
+        assert_eq!(example_client.escrow_amount(&escrow, &escrow_id), Some(100));
 
-        // Test version()
-        let ver = example_client.version(&escrow);
-        assert!(!ver.is_empty(), "version should return a non-empty string");
+        example_client.top_up_funds(&escrow, &escrow_id, &payer, &10);
+        assert_eq!(example_client.escrow_amount(&escrow, &escrow_id), Some(110));
+        assert_eq!(interface.solvency(&token.address()), (110, 110));
 
-        // Test get_escrows()
-        let escrows = example_client.get_escrows(&escrow, vec![&escrow_id]);
-        // Should return the escrow we just created
-        assert!(escrows.len() == 1, "get_escrows should return 1 result");
-        assert_eq!(escrows[0], Some(EscrowData {
-            payer: caller,
-            payee,
-            token: token.address(),
-            amount: 100,
-            condition_ref: String::from_str(&env, "interface-example"),
-            status: EscrowStatus::Released,
-            releasers: vec![],
-            threshold: 1,
-            refund_after: None,
-            payees: vec![],
-            notify_payee: false,
-            requires_acceptance: false,
-            accepted_at: None,
-            refund_to: caller,
-            release_not_before: None,
-            fee_recipient: None,
-            fee_bps: None,
-            attester: None,
-            spender: None,
-        }));
-
-        // Test top_up - top up the escrow we just created
-        // Note: top_up may be rejected by the contract state (e.g., on a released escrow),
-        // but the interface call itself should succeed without panic.
-        let top_up_result = example_client.top_up(&escrow, &escrow_id, &caller, &10);
-        // We just verify the call ran without panic; the contract may reject it state-wise.
-        // The important thing is the interface method exists and is callable.
+        interface.release_with_approvals(&escrow_id, &vec![&env, releaser]);
+        assert_eq!(token_client.balance(&payee), 110);
+        // Settled escrows are reclaimed, so the batch query no longer has them.
+        assert_eq!(example_client.escrow_amount(&escrow, &escrow_id), None);
     }
 }

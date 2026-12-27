@@ -241,26 +241,28 @@ pub trait Escrow {
     /// Read-only: returns the immutable token allowlist fixed at deployment
     /// (issue #299). An **empty** list means any token is accepted — the
     /// legacy behavior.
-    fn get_allowed_tokens(env: Env) -> Result<Vec<Address>, Error>;
+    fn get_allowed_tokens(env: Env) -> Vec<Address>;
 
     /// Semantic version of this contract interface and behavior.
-    fn version(env: Env) -> Result<String, Error>;
+    fn version(env: Env) -> String;
 
     /// Read-only: is the emergency pause currently blocking new deposits?
-    fn is_paused(env: Env) -> Result<bool, Error>;
+    fn is_paused(env: Env) -> bool;
 
-    /// Solvency check: returns (free, total) token balances for the given token.
-    fn solvency(env: Env, token: Address) -> Result<(i128, i128), Error>;
+    /// Read-only: returns `(balance, liabilities)` for the given token, the
+    /// contract's token balance and the total it owes across open escrows.
+    fn solvency(env: Env, token: Address) -> (i128, i128);
 
     /// Read-only: returns the next escrow ID that will be assigned.
-    fn next_escrow_id(env: Env) -> Result<u64, Error>;
+    fn next_escrow_id(env: Env) -> u64;
 
-    /// Read-only: returns the escrow data for the given IDs.
+    /// Read-only: returns the escrow data for the given IDs, in input order.
+    /// Unknown and settled (reclaimed) IDs return `None`.
     fn get_escrows(env: Env, ids: Vec<u64>) -> Result<Vec<Option<EscrowData>>, Error>;
 
     /// Read-only: given a payer and condition_ref, returns the unique escrow ID
     /// if one was created with uniqueness enforcement, otherwise None.
-    fn get_unique_escrow(env: Env, payer: Address, condition_ref: String) -> Result<Option<u64>, Error>;
+    fn get_unique_escrow(env: Env, payer: Address, condition_ref: String) -> Option<u64>;
 
     /// Quorum release: releases an escrow that was created with multiple releasers,
     /// requiring approvals from `approvers`.
