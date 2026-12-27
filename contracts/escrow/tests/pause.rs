@@ -53,6 +53,7 @@ const DEPOSIT_ENTRYPOINTS: &[&str] = &[
     "create_pooled_quorum_escrow",
     "create_pooled_release_deadline",
     "fund_next",
+    "import_from",
     "contribute",
     "top_up",
 ];
@@ -67,6 +68,9 @@ const NON_DEPOSIT_ENTRYPOINTS: &[&str] = &[
     "is_paused",
     "get_pause_admin",
     "transfer_payee",
+    "configure_migration_sources",
+    "export_to",
+    "export_to_with_approvals",
     "claim_refund",
     "solvency",
     "get_pooled",
