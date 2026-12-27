@@ -4,7 +4,7 @@
   "profile_method": "Soroban native budget; one successful call per fresh environment; setup excluded; every run must match",
   "last_update": {
     "date": "2026-12-27",
-    "note": "Issue #95: re-measured on soroban-sdk 30.1.0. Includes costs already merged on SDK 27 (payout balance check, schema-2 events); settle_many memory was +17.7% before the upgrade and is +20.6% after it, its CPU cost fell"
+    "note": "Issue #532: baseline streamed, recurring and attestation entry points; existing measurements unchanged"
   },
   "functions": {
     "accept": {
@@ -14,6 +14,10 @@
     "cancel": {
       "cpu_instructions": 539524,
       "memory_bytes": 179500
+    },
+    "cancel_schedule": {
+      "cpu_instructions": 148690,
+      "memory_bytes": 70769
     },
     "claim_refund": {
       "cpu_instructions": 537320,
@@ -38,6 +42,10 @@
     "create_escrow_with_acceptance": {
       "cpu_instructions": 559671,
       "memory_bytes": 214643
+    },
+    "create_escrow_with_attester": {
+      "cpu_instructions": 560976,
+      "memory_bytes": 215499
     },
     "create_escrow_with_options": {
       "cpu_instructions": 559191,
@@ -67,13 +75,25 @@
       "cpu_instructions": 259917,
       "memory_bytes": 124599
     },
+    "create_schedule": {
+      "cpu_instructions": 159840,
+      "memory_bytes": 72110
+    },
     "create_split_escrow": {
       "cpu_instructions": 697224,
       "memory_bytes": 271100
     },
+    "create_streamed_escrow": {
+      "cpu_instructions": 646503,
+      "memory_bytes": 257198
+    },
     "extend_refund_after": {
       "cpu_instructions": 219733,
       "memory_bytes": 111358
+    },
+    "fund_next": {
+      "cpu_instructions": 856335,
+      "memory_bytes": 295208
     },
     "get_allowed_tokens": {
       "cpu_instructions": 48060,
@@ -95,6 +115,10 @@
       "cpu_instructions": 70342,
       "memory_bytes": 37246
     },
+    "get_schedule": {
+      "cpu_instructions": 94037,
+      "memory_bytes": 53831
+    },
     "get_status": {
       "cpu_instructions": 58827,
       "memory_bytes": 33072
@@ -102,6 +126,10 @@
     "get_unique_escrow": {
       "cpu_instructions": 44382,
       "memory_bytes": 30092
+    },
+    "get_vesting": {
+      "cpu_instructions": 168365,
+      "memory_bytes": 100730
     },
     "next_escrow_id": {
       "cpu_instructions": 52372,
@@ -130,6 +158,10 @@
     "release_with_approvals": {
       "cpu_instructions": 551144,
       "memory_bytes": 187495
+    },
+    "release_with_attestation": {
+      "cpu_instructions": 1294908,
+      "memory_bytes": 177746
     },
     "rotate_releaser": {
       "cpu_instructions": 230441,
@@ -162,6 +194,10 @@
     "unpause": {
       "cpu_instructions": 78008,
       "memory_bytes": 28249
+    },
+    "withdraw": {
+      "cpu_instructions": 569976,
+      "memory_bytes": 228759
     }
   }
 }
