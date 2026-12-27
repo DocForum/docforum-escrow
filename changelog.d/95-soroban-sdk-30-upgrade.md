@@ -12,4 +12,12 @@ were resolved as part of the upgrade; `CONTRACT_VERSION` was left untouched
 per the fold process. The compiled contract differs byte-for-byte, so the
 maintainer testnet redeploy record (`scripts/deploy`) is the required
 follow-up before the deployment verifier matches again; resource costs were
-re-baselined and the before/after comparison is in the PR description.
+re-baselined. Against the previous baseline, settling one escrow costs about
+10-12% more CPU and memory and `settle_many` 14.7% more CPU and 20.6% more
+memory; most of that was already merged on SDK 27.
+Contracts must now be built with `stellar contract build` (or
+`scripts/build-wasm.sh`), not `cargo build`: the CLI removes spec entries that
+are not reachable from the interface, and without that step the escrow WASM is
+over the network size limit. `scripts/install-stellar-cli.sh` installs the
+pinned CLI for every CI job, with checksum verification and download retries,
+and the local quickstart image moved to its protocol 30 release.

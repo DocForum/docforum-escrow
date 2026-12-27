@@ -1,0 +1,1 @@
+Issue #517 (Phase E5): added the read-only `has_signer(key)` query and made the deployment script verify every configured public key, including a clear error for older deployed accounts without the query.

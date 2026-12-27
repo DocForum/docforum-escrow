@@ -2,17 +2,22 @@
 
 use crate::*;
 
-/// How an escrow's funds arrive (issue #115): a normal creation pulls
-/// them with `transfer` under the payer's signature; a recurring period
-/// pulls them with `transfer_from` under the payer's pre-granted
-/// allowance, so the keeper triggering it needs no signature.
+/// How an escrow's funds arrive: a normal creation pulls them with
+/// `transfer` under the payer's signature; a recurring period (issue #115)
+/// pulls them with `transfer_from` under the payer's allowance to this
+/// contract; `create_escrow_from` (issue #116) pulls them with
+/// `transfer_from` under the payer's allowance to a third-party `spender`.
 pub(crate) enum Funding {
     /// Pull with `token.transfer`, payer authorizes this invocation.
     Transfer,
-    /// Pull with `token.transfer_from` under an existing allowance.
-    /// The payer does not authorize this invocation; the allowance is
-    /// the authorization.
+    /// Pull with `token.transfer_from` under an existing allowance granted
+    /// to this contract (recurring schedules). The payer does not authorize
+    /// this invocation; the allowance is the authorization.
     Allowance,
+    /// Pull with `token.transfer_from` under an existing allowance granted
+    /// to `spender` (`create_escrow_from`). Only `spender` authorizes this
+    /// invocation; the payer does not sign it.
+    SpenderAllowance(Address),
 }
 
 impl EscrowContract {
@@ -191,17 +196,36 @@ impl EscrowContract {
         }
 
         // `require_auth` can only run once per address in a frame, so a batch
-        // authorizes up front instead of once per item.
-        if !payer_already_authorized {
-            payer.require_auth();
-        }
-        if notify_payee && payee != payer {
-            payee.require_auth();
-        }
+        // authorizes up front instead of once per item. For `SpenderAllowance`,
+        // only `spender` authorizes — never `payer`.
+        let spender = match &funding {
+            Funding::Transfer | Funding::Allowance => {
+                if !payer_already_authorized {
+                    payer.require_auth();
+                }
+                if notify_payee && payee != payer {
+                    payee.require_auth();
+                }
+                None
+            }
+            Funding::SpenderAllowance(spender) => {
+                spender.require_auth();
+                if notify_payee && &payee != spender {
+                    payee.require_auth();
+                }
+                Some(spender.clone())
+            }
+        };
 
-        match funding {
+        match &funding {
             Funding::Transfer => Self::transfer_in_exact(env, &token, &payer, amount)?,
-            Funding::Allowance => Self::transfer_from_exact(env, &token, &payer, amount)?,
+            Funding::Allowance => {
+                let contract_address = env.current_contract_address();
+                Self::transfer_from_exact(env, &token, &contract_address, &payer, amount)?;
+            }
+            Funding::SpenderAllowance(spender) => {
+                Self::transfer_from_exact(env, &token, spender, &payer, amount)?;
+            }
         }
 
         let id = Self::next_id(env)?;
@@ -224,6 +248,7 @@ impl EscrowContract {
             fee_recipient,
             fee_bps,
             attester,
+            spender,
         };
         Self::write_escrow(env, id, &data);
         env.storage()
@@ -358,7 +383,9 @@ impl EscrowContract {
             }
             (EscrowStatus::Released, None) => (data.amount, 0),
             (EscrowStatus::Refunded | EscrowStatus::Cancelled, None) => (0, data.amount),
-            (EscrowStatus::Funded, _) => return Err(Error::NotFunded),
+            (EscrowStatus::Funded | EscrowStatus::PartiallyReleased, _) => {
+                return Err(Error::NotFunded);
+            }
         };
         let notify_payee = data.notify_payee && settled == EscrowStatus::Released;
         if settled == EscrowStatus::Released
@@ -387,6 +414,8 @@ impl EscrowContract {
         // `fee` is non-zero only on release, where `payee_amount == amount`
         // and the fee floors to at most 10 % of it.
         let payout = payee_amount.checked_sub(fee).ok_or(Error::InvalidFee)?;
+
+        Self::check_pool_balance(env, &data.token, data.amount)?;
 
         // Effects before interactions: the state write lands before any
         // token call, so a re-entrant token cannot see a still-`Funded`
@@ -423,6 +452,26 @@ impl EscrowContract {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Escrow(escrow_id));
+        }
+        if let Some(tranches) = env
+            .storage()
+            .persistent()
+            .get::<_, Vec<MilestoneTranche>>(&DataKey::Milestones(escrow_id))
+        {
+            if settled == EscrowStatus::Released {
+                // Bounded at creation to `MAX_MILESTONES` (16) and never grown.
+                let mut updated: Vec<MilestoneTranche> = Vec::new(env);
+                for mut tranche in tranches.iter() {
+                    tranche.released = true;
+                    updated.push_back(tranche);
+                }
+                Self::write_milestones(env, escrow_id, &updated);
+            }
+            env.storage().persistent().extend_ttl(
+                &DataKey::Milestones(escrow_id),
+                SETTLED_ESCROW_TTL_THRESHOLD,
+                SETTLED_ESCROW_EXTEND_TO,
+            );
         }
         env.storage().persistent().extend_ttl(
             &DataKey::Status(escrow_id),
@@ -518,7 +567,7 @@ impl EscrowContract {
             }
         }
         let action = match &data.status {
-            EscrowStatus::Funded => symbol_short!("created"),
+            EscrowStatus::Funded | EscrowStatus::PartiallyReleased => symbol_short!("created"),
             EscrowStatus::Released => symbol_short!("released"),
             EscrowStatus::Refunded => symbol_short!("refunded"),
             EscrowStatus::Cancelled => symbol_short!("cancelled"),
@@ -527,8 +576,8 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Emits a complete state snapshot for indexers, with releaser sets
-    /// preserved for M-of-N escrows.
+    /// Emits a full-state snapshot for indexers: every `EscrowData` field in
+    /// the versioned grouped layout (docs/adr/0017 has the rationale).
     pub(crate) fn publish_state(
         env: &Env,
         action: soroban_sdk::Symbol,
@@ -540,27 +589,45 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("Released"),
             EscrowStatus::Refunded => symbol_short!("Refunded"),
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
+            EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
+        // `(payee, bps)` pairs; the ordinary single full share to `payee` is
+        // published empty to stay inside the batch budgets (docs/adr/0017).
+        let mut payees: soroban_sdk::Vec<(Address, u32)> = soroban_sdk::Vec::new(env);
+        let single_default = data.payees.len() == 1
+            && data
+                .payees
+                .first()
+                .is_some_and(|share| share.payee == data.payee && share.basis_points == 10_000);
+        if !single_default {
+            for share in data.payees.iter() {
+                payees.push_back((share.payee, share.basis_points));
+            }
+        }
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
             (
-                data.payer.clone(),
-                data.payee.clone(),
-                data.token.clone(),
-                data.amount,
-                data.condition_ref.clone(),
-                data.releasers.clone(),
-                data.threshold,
-                data.refund_after,
-                data.notify_payee,
-                data.requires_acceptance,
-                data.accepted_at,
-                status,
-                // The fee is one nested (recipient, bps) pair: soroban-sdk's
-                // event payloads support tuples of at most 13 values, and
-                // keeping the pair atomic matches how it is stored
-                // (docs/adr/0010).
+                EVENT_SCHEMA_VERSION,
+                (
+                    data.payer.clone(),
+                    data.payee.clone(),
+                    data.token.clone(),
+                    data.amount,
+                    data.condition_ref.clone(),
+                    status,
+                ),
+                (data.releasers.clone(), data.threshold),
+                (data.refund_after, data.refund_to.clone()),
+                (
+                    data.release_not_before,
+                    data.requires_acceptance,
+                    data.accepted_at,
+                    data.notify_payee,
+                ),
+                payees,
                 (data.fee_recipient.clone(), data.fee_bps),
+                data.attester.clone(),
+                data.spender.clone(),
             ),
         );
     }
@@ -575,7 +642,7 @@ impl EscrowContract {
     ) -> Result<EscrowData, Error> {
         let data = Self::load(env, escrow_id)?;
         Self::check_single_caller(&data, caller)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Self::check_pooled_fully_funded(env, escrow_id, &data)?;
         Ok(data)
     }
@@ -601,7 +668,7 @@ impl EscrowContract {
         if !timeout_passed {
             Self::check_single_caller(&data, caller)?;
         }
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         Ok(data)
     }
 
@@ -617,7 +684,7 @@ impl EscrowContract {
         let loaded = Self::load(env, escrow_id)?;
         if caller == &loaded.payee {
             Self::reject_pooled(env, escrow_id)?;
-            Self::check_funded(&loaded)?;
+            Self::check_active(&loaded)?;
             Ok((loaded, true))
         } else {
             Ok((Self::refund_checks(env, escrow_id, caller)?, false))
@@ -738,6 +805,18 @@ impl EscrowContract {
         Ok(())
     }
 
+    /// Active (non-terminal) status check: allows both `Funded` and
+    /// `PartiallyReleased` (milestone escrows with remaining unreleased
+    /// tranches). Terminal statuses return `NotFunded`.
+    pub(crate) fn check_active(data: &EscrowData) -> Result<(), Error> {
+        match data.status {
+            EscrowStatus::Funded | EscrowStatus::PartiallyReleased => Ok(()),
+            EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled => {
+                Err(Error::NotFunded)
+            }
+        }
+    }
+
     /// Loads a pooled escrow's immutable funding config, or errors
     /// `NotPooled` for any escrow without one (issue #113, ADR 0011).
     pub(crate) fn pooled_data(env: &Env, escrow_id: u64) -> Result<PooledData, Error> {
@@ -776,6 +855,23 @@ impl EscrowContract {
             if data.amount != pooled.funding_target {
                 return Err(Error::FundingIncomplete);
             }
+        }
+        Ok(())
+    }
+
+    /// Issue #38: every payout checks first that the contract still holds
+    /// `amount` of `token`. A clawback or a rebasing token can leave the
+    /// shared pool short after creation (threat model T5); without this the
+    /// payout fails with an opaque token error. On `PoolInsufficient` the
+    /// invocation rolls back and the escrow stays as it was.
+    pub(crate) fn check_pool_balance(
+        env: &Env,
+        token: &Address,
+        amount: i128,
+    ) -> Result<(), Error> {
+        let balance = token::Client::new(env, token).balance(&env.current_contract_address());
+        if balance < amount {
+            return Err(Error::PoolInsufficient);
         }
         Ok(())
     }

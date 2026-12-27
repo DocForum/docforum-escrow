@@ -261,7 +261,7 @@ cd docforum-escrow/contracts/escrow
 cargo test
 
 # Build the deployable contract
-cargo build --target wasm32v1-none --release
+stellar contract build --locked
 # → target/wasm32v1-none/release/docforum_escrow.wasm
 ```
 

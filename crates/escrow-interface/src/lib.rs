@@ -13,6 +13,7 @@ pub enum EscrowStatus {
     Released,
     Refunded,
     Cancelled,
+    PartiallyReleased,
 }
 
 /// A direct release recipient and its share in basis points.
@@ -45,6 +46,7 @@ pub struct EscrowData {
     pub fee_recipient: Option<Address>,
     pub fee_bps: Option<u32>,
     pub attester: Option<BytesN<32>>,
+    pub spender: Option<Address>,
 }
 
 /// Errors returned by the escrow contract.
@@ -194,6 +196,20 @@ pub enum Error {
     AllowanceExhausted = 58,
     /// A schedule with a zero period or zero total periods (issue #115).
     InvalidSchedule = 59,
+    /// A uniqueness-enabled creation reused a (payer, condition_ref) pair.
+    DuplicateConditionRef = 60,
+    /// The release deadline is not strictly after the funding deadline.
+    InvalidReleaseDeadline = 61,
+    /// `release_milestone` or `get_milestones` on an escrow without milestones.
+    NotMilestone = 2100,
+    /// Milestone schedule is empty, exceeds `MAX_MILESTONES`, has a non-positive tranche, overflows, or does not sum to `amount`.
+    InvalidMilestoneSchedule = 2101,
+    /// Milestone tranche index is out of bounds.
+    InvalidMilestoneIndex = 2102,
+    /// The requested milestone tranche was already released.
+    MilestoneAlreadyReleased = 2103,
+    /// Milestone escrows have a fixed schedule total; `top_up` is rejected.
+    MilestoneTopUpUnsupported = 2104,
 }
 
 /// The stable cross-contract surface for the escrow's core lifecycle.
@@ -221,4 +237,56 @@ pub trait Escrow {
     fn release(env: Env, escrow_id: u64, caller: Address) -> Result<(), Error>;
 
     fn refund(env: Env, escrow_id: u64, caller: Address) -> Result<(), Error>;
+
+    /// Read-only: returns the immutable token allowlist fixed at deployment
+    /// (issue #299). An **empty** list means any token is accepted — the
+    /// legacy behavior.
+    fn get_allowed_tokens(env: Env) -> Vec<Address>;
+
+    /// Semantic version of this contract interface and behavior.
+    fn version(env: Env) -> String;
+
+    /// Read-only: is the emergency pause currently blocking new deposits?
+    fn is_paused(env: Env) -> bool;
+
+    /// Read-only: returns `(balance, liabilities)` for the given token, the
+    /// contract's token balance and the total it owes across open escrows.
+    fn solvency(env: Env, token: Address) -> (i128, i128);
+
+    /// Read-only: returns the next escrow ID that will be assigned.
+    fn next_escrow_id(env: Env) -> u64;
+
+    /// Read-only: returns the escrow data for the given IDs, in input order.
+    /// Unknown and settled (reclaimed) IDs return `None`.
+    fn get_escrows(env: Env, ids: Vec<u64>) -> Result<Vec<Option<EscrowData>>, Error>;
+
+    /// Read-only: given a payer and condition_ref, returns the unique escrow ID
+    /// if one was created with uniqueness enforcement, otherwise None.
+    fn get_unique_escrow(env: Env, payer: Address, condition_ref: String) -> Option<u64>;
+
+    /// Quorum release: releases an escrow that was created with multiple releasers,
+    /// requiring approvals from `approvers`.
+    fn release_with_approvals(
+        env: Env,
+        escrow_id: u64,
+        approvers: Vec<Address>,
+    ) -> Result<(), Error>;
+
+    /// Quorum refund: refunds an escrow that was created with multiple releasers,
+    /// requiring approvals from `approvers`.
+    fn refund_with_approvals(
+        env: Env,
+        escrow_id: u64,
+        approvers: Vec<Address>,
+    ) -> Result<(), Error>;
+
+    /// Top up: add additional funds to an existing escrow.
+    fn top_up(env: Env, escrow_id: u64, payer: Address, amount: i128) -> Result<(), Error>;
+
+    /// Accept: accept the payee role on an escrow created with requires_acceptance.
+    fn accept(env: Env, escrow_id: u64, payee: Address) -> Result<(), Error>;
+
+    /// Cancel: cancel an escrow created with requires_acceptance, returning
+    /// funds to the payer.
+    fn cancel(env: Env, escrow_id: u64, payer: Address) -> Result<(), Error>;
 }

@@ -12,10 +12,13 @@ use docforum_escrow::{
 };
 use soroban_sdk::{
     contract, contracterror, contractimpl,
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, String, Vec,
+    Address, Env, IntoVal, String, Vec,
 };
+
+#[path = "common/auth.rs"]
+mod auth;
 
 const CREATED_AT: u64 = 1_000;
 
@@ -403,13 +406,26 @@ fn caller_authorizes_the_batch_exactly_once() {
     let f = fixture(&env);
     let a = f.create(1);
     let b = f.create(2);
-    let ops = f.ops(&[(a, SettleAction::Release), (b, SettleAction::Release)]);
+    // A mixed release/refund batch still records one tree for the whole call,
+    // with no per-op entries.
+    let ops = f.ops(&[(a, SettleAction::Release), (b, SettleAction::Refund)]);
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "settle_many",
+        args: (f.releaser.clone(), ops.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.releaser,
+        invoke: &invoke,
+    }]);
 
-    f.client.settle_many(&f.releaser, &ops);
+    let results = f.client.settle_many(&f.releaser, &ops);
 
-    let auths = env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, f.releaser);
+    auth::assert_auth_tree(&env, &f.releaser, &invoke);
+    assert_eq!(results, soroban_sdk::vec![&env, ok(), ok()]);
+    assert_eq!(f.status(a), EscrowStatus::Released);
+    assert_eq!(f.status(b), EscrowStatus::Refunded);
 }
 
 #[test]

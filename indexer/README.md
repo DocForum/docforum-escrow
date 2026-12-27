@@ -3,7 +3,8 @@
 This SubQuery project indexes the escrow contract's `created`, `released`,
 `refunded` and `cancelled` snapshots, plus the narrower events that change one
 field of a stored escrow without republishing a snapshot (`pay_xfer`, `rotate`,
-`top_up`, `accepted`, `contrib`, `claimed`) and the recurring schedule events
+`top_up`, `accepted`, `contrib`, `claimed`, `settled`,
+`refund_deadline_extended`) and the recurring schedule events
 (`schedule` `created`, `funded`, `cancel`). SubQuery owns its cursor and
 canonical-chain rollback behavior; unknown event topics are ignored. No endpoint
 is deployed or hardcoded for consumers: testnet is the default, and local
@@ -71,8 +72,26 @@ const mine = await indexer.listEscrows({ payer: address, first: 50 });
 
 Pass `payer` and/or `payee` to restrict a page to one address's escrows
 (ADR 0015). `EscrowIndexerClient.listEscrows` also accepts `status` and `token`
-filters. All four filter the `Escrow` entity's indexed fields; there is no
-on-chain `list_by_payer` / `list_by_payee`.
+filters. All four filter the `Escrow` entity's indexed fields and **combine with
+AND**; there is no on-chain `list_by_payer` / `list_by_payee`.
+
+`status` is one status or a non-empty list, mapped to the PostGraphile `equalTo`
+or `in` filter:
+
+```ts
+// "My open escrows in USDC"
+await indexer.listEscrows({ payer: address, status: "Funded", token: usdc });
+// Everything that has settled
+await indexer.listEscrows({ status: ["Released", "Refunded"] });
+```
+
+`listEscrowEvents(escrowId, { first, after })` returns an escrow's history from
+the `EscrowEvent` entity as `{ action, transactionHash, ledger }` nodes, oldest
+ledger first (ties broken by row id), for an escrow history page:
+
+```ts
+const history = await indexer.listEscrowEvents(7n, { first: 50 });
+```
 
 ## Indexes and schema changes
 
@@ -180,16 +199,24 @@ timestamp. Each non-lifecycle event updates only the field it carries:
 | `accepted` | `(payee, accepted_at)` | `acceptedAt` |
 | `contrib` | `(payer, amount, funded)` | `amount` (new funded total) |
 | `claimed` | `(contributor, refund_amount)` | `amount` (less the refund) |
+| `settled` | `(payee_amount, payer_amount)` | `status` → `Released`, plus `payeeAmount`/`payerAmount` |
+| `refund_deadline_extended` | map of `old_deadline`, `new_deadline` | `refundAfter` (`new_deadline`) |
 
 `EscrowEvent.timestamp` is the ledger close time (a `Date`), taken from
 SubQuery's `ledgerClosedAt` on the event; an event with a missing or invalid
 close time is not added to `EscrowEvent` history. `updatedLedger` records the
 ledger of the last applied change. An event older
 than that ledger (a replay or an out-of-order delivery) is recorded in
-`EscrowEvent` history but never overwrites newer fields. Events for an escrow
-created before the indexer's start ledger have no stored record, so they are
-skipped rather than creating a partial one: set the start ledger no later than
-the contract deployment.
+`EscrowEvent` history but never overwrites newer fields — including a replayed
+older `settled` event, which can neither reopen a settled escrow nor replace a
+newer recorded split. Events for an escrow created before the indexer's start
+ledger have no stored record, so they are skipped rather than creating a partial
+one: set the start ledger no later than the contract deployment.
+
+`Escrow` and `EscrowEvent` also carry nullable `payeeAmount`/`payerAmount`
+(added for issue #593): set only by a `settled` event, they make a split
+settlement visible on the latest record and in the event history without
+re-deriving it from the stored amount.
 
 ### Recurring schedules
 
@@ -234,7 +261,8 @@ npm test
 ```
 
 Vitest, fully offline: `tests/mappings.test.ts` covers both the 12- and 13-field
-snapshot layouts, every non-lifecycle handler, the ordering guard, the
+snapshot layouts, every non-lifecycle handler (including `settled` and
+`refund_deadline_extended`), the ordering guard, the
 missing-record skip and malformed payloads, and the three schedule events,
 including the period escrow link with the snapshot processed before and after
 `funded` in the same ledger, using in-memory fakes for the generated entities.

@@ -396,7 +396,7 @@
     []
   ],
   "ledger": {
-    "protocol_version": 27,
+    "protocol_version": 30,
     "sequence_number": 2073599,
     "timestamp": 1000,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -809,7 +809,7 @@
               "val": {
                 "vec": [
                   {
-                    "symbol": "V1"
+                    "symbol": "V2"
                   },
                   {
                     "map": [
@@ -948,6 +948,12 @@
                       },
                       {
                         "key": {
+                          "symbol": "spender"
+                        },
+                        "val": "void"
+                      },
+                      {
+                        "key": {
                           "symbol": "status"
                         },
                         "val": {
@@ -1054,7 +1060,7 @@
               "val": {
                 "contract_instance": {
                   "executable": {
-                    "wasm": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                    "wasm": "3e57d96c7943f1b120cc9683849e3964c4d8271f40b4f6df211ba2423f520ab7"
                   },
                   "storage": [
                     {
@@ -2105,8 +2111,8 @@
           "data": {
             "contract_code": {
               "ext": "v0",
-              "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-              "code": ""
+              "hash": "3e57d96c7943f1b120cc9683849e3964c4d8271f40b4f6df211ba2423f520ab7",
+              "code": "746573745f636f6e74726163745f666f725f636f6e74726163745f69645f4341414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414159524535"
             }
           },
           "ext": "v0"

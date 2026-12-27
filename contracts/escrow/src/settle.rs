@@ -23,7 +23,13 @@ impl EscrowContract {
         Self::check_single_caller(&data, &caller)?;
         Self::reject_pooled(&env, escrow_id)?;
         Self::check_funded(&data)?;
-        if data.payees.len() > 1 || env.storage().persistent().has(&DataKey::Vesting(escrow_id)) {
+        if data.payees.len() > 1
+            || env.storage().persistent().has(&DataKey::Vesting(escrow_id))
+            || env
+                .storage()
+                .persistent()
+                .has(&DataKey::Milestones(escrow_id))
+        {
             return Err(Error::SettlementNotSupported);
         }
         if payee_amount < 0 || payee_amount > data.amount {
@@ -59,6 +65,8 @@ impl EscrowContract {
         }
         let refund_to = data.refund_to.clone();
         let notify_payee = data.notify_payee && payee_amount > 0;
+
+        Self::check_pool_balance(&env, &data.token, data.amount)?;
 
         data.status = EscrowStatus::Released;
         // Reclaim storage like every other settlement (docs/adr/0013): only

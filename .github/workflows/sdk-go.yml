@@ -5,12 +5,18 @@ on:
     branches: [main]
     paths:
       - 'sdk-go/**'
+      - 'contracts/escrow/src/errors.rs'
+      - 'contracts/escrow/src/constants.rs'
+      - 'contract-spec.json'
       - 'scripts/stellar-cli-version'
       - 'scripts/deploy-local-integration.sh'
       - '.github/workflows/sdk-go.yml'
   pull_request:
     paths:
       - 'sdk-go/**'
+      - 'contracts/escrow/src/errors.rs'
+      - 'contracts/escrow/src/constants.rs'
+      - 'contract-spec.json'
       - 'scripts/stellar-cli-version'
       - 'scripts/deploy-local-integration.sh'
       - '.github/workflows/sdk-go.yml'
@@ -68,13 +74,11 @@ jobs:
         # Soroban RPC. NETWORK=local is the documented env-var equivalent of
         # `stellar/quickstart --local`; RPC is exposed at /rpc on port 8000.
         #
-        # Pinned by digest: the 2026-10-26 `latest` (core/RPC v30) makes the
-        # pinned Stellar CLI's very first simulation (`contract asset deploy
-        # --asset native`) fail with `HostError: Error(Context, InternalError)`
-        # on every PR, before the escrow contract is touched. This digest is
-        # the `latest` that main last passed with (run 39607326690). Bump it
+        # Pinned by digest because a moving `latest` has broken every PR before:
+        # the image and the pinned CLI must agree on the protocol. This is the
+        # 2026-12-17 `latest` (protocol 30, core v30.0.0, RPC v30.0.1). Bump it
         # together with scripts/stellar-cli-version.
-        image: stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+        image: stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
         env:
           NETWORK: local
           ENABLE_SOROBAN_RPC: "true"
@@ -107,11 +111,13 @@ jobs:
             contracts/escrow/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
 
+      - name: Install pinned Stellar CLI
+        working-directory: .
+        run: bash scripts/install-stellar-cli.sh
+
       - name: Build escrow contract WASM
-        working-directory: contracts/escrow
-        run: |
-          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
-          cargo build --target wasm32v1-none --release
+        working-directory: .
+        run: bash scripts/build-wasm.sh escrow
 
       # Shared with the Python integration job: installs the pinned CLI,
       # waits for RPC health, funds the accounts, deploys the native SAC +

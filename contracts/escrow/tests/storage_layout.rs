@@ -11,8 +11,8 @@
 // *and* a refund round trip (`legacy_entries_survive_release_and_refund_round_trip`).
 
 use docforum_escrow::{
-    DataKey, Error, EscrowContract, EscrowContractClient, EscrowData, EscrowStatus, SettleAction,
-    StoredEscrow, ESCROW_LAYOUT_VERSION,
+    DataKey, Error, EscrowContract, EscrowContractClient, EscrowData, EscrowDataV1, EscrowStatus,
+    SettleAction, StoredEscrow, ESCROW_LAYOUT_VERSION,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
@@ -108,15 +108,17 @@ impl Fixture<'_> {
     }
 
     /// Rewrites an existing escrow's record in the pre-issue-#37 form: the
-    /// same `EscrowData`, stored as a bare untagged map. Everything else the
-    /// escrow owns (funds, `Status`, liability, TTL) is left as created, so
-    /// the entry is exactly what an older build would have left behind.
+    /// frozen `EscrowDataV1` field set, stored as a bare untagged map.
+    /// Everything else the escrow owns (funds, `Status`, liability, TTL) is
+    /// left as created, so the entry is exactly what an older build would
+    /// have left behind.
     fn store_legacy(&self, escrow_id: u64, data: &EscrowData) {
+        let v1 = to_v1(data);
         self.env.as_contract(&self.contract_id, || {
             self.env
                 .storage()
                 .persistent()
-                .set(&DataKey::Escrow(escrow_id), data);
+                .set(&DataKey::Escrow(escrow_id), &v1);
         });
         assert_eq!(self.encoding(escrow_id), Encoding::Untagged);
     }
@@ -135,8 +137,9 @@ impl Fixture<'_> {
     fn downgrade_pre_attester(&self, escrow_id: u64) -> EscrowData {
         let data = self.client.get_escrow(&escrow_id);
         assert!(data.attester.is_none());
+        let v1 = to_v1(&data);
         self.env.as_contract(&self.contract_id, || {
-            let full: Val = data.clone().into_val(self.env);
+            let full: Val = v1.into_val(self.env);
             let mut map = Map::<Symbol, Val>::try_from_val(self.env, &full).unwrap();
             assert!(map.remove(symbol_short!("attester")).is_some());
             self.env
@@ -166,19 +169,67 @@ impl Fixture<'_> {
     }
 }
 
+/// Projects a V2 record into the frozen V1 field set (requiring `spender`
+/// to be `None`, since V1 builds could not record a spender).
+fn to_v1(data: &EscrowData) -> EscrowDataV1 {
+    assert!(data.spender.is_none());
+    EscrowDataV1 {
+        payer: data.payer.clone(),
+        payee: data.payee.clone(),
+        token: data.token.clone(),
+        amount: data.amount,
+        condition_ref: data.condition_ref.clone(),
+        status: data.status.clone(),
+        releasers: data.releasers.clone(),
+        threshold: data.threshold,
+        refund_after: data.refund_after,
+        payees: data.payees.clone(),
+        notify_payee: data.notify_payee,
+        requires_acceptance: data.requires_acceptance,
+        accepted_at: data.accepted_at,
+        refund_to: data.refund_to.clone(),
+        release_not_before: data.release_not_before,
+        fee_recipient: data.fee_recipient.clone(),
+        fee_bps: data.fee_bps,
+        attester: data.attester.clone(),
+    }
+}
+
 /// Layout version of a stored value. Matching here (rather than through a
 /// helper on the contract type) keeps the test exhaustive: a new
 /// `StoredEscrow` variant does not compile until this test learns it.
 fn version(stored: &StoredEscrow) -> u32 {
     match stored {
         StoredEscrow::V1(_) => 1,
+        StoredEscrow::V2(_) => 2,
     }
 }
 
 /// Upgrades a stored value to the latest record, mirroring the contract.
 fn upgrade(stored: StoredEscrow) -> EscrowData {
     match stored {
-        StoredEscrow::V1(data) => data,
+        StoredEscrow::V1(v1) => EscrowData {
+            payer: v1.payer,
+            payee: v1.payee,
+            token: v1.token,
+            amount: v1.amount,
+            condition_ref: v1.condition_ref,
+            status: v1.status,
+            releasers: v1.releasers,
+            threshold: v1.threshold,
+            refund_after: v1.refund_after,
+            payees: v1.payees,
+            notify_payee: v1.notify_payee,
+            requires_acceptance: v1.requires_acceptance,
+            accepted_at: v1.accepted_at,
+            refund_to: v1.refund_to,
+            release_not_before: v1.release_not_before,
+            fee_recipient: v1.fee_recipient,
+            fee_bps: v1.fee_bps,
+            attester: v1.attester,
+            spender: None,
+        },
+        StoredEscrow::V2(data) => data,
     }
 }
 
@@ -202,6 +253,7 @@ fn assert_same(a: &EscrowData, b: &EscrowData) {
     assert_eq!(a.fee_recipient, b.fee_recipient);
     assert_eq!(a.fee_bps, b.fee_bps);
     assert_eq!(a.attester, b.attester);
+    assert_eq!(a.spender, b.spender);
 }
 
 // ── Writes ────────────────────────────────────────────────────────────────
@@ -211,7 +263,7 @@ fn new_escrows_are_written_with_the_latest_version_tag() {
     let env = Env::default();
     let f = fixture(&env);
     let id = f.create(100, None);
-    assert_eq!(ESCROW_LAYOUT_VERSION, 1);
+    assert_eq!(ESCROW_LAYOUT_VERSION, 2);
     assert_eq!(f.encoding(id), Encoding::Tagged(ESCROW_LAYOUT_VERSION));
 }
 
@@ -237,15 +289,37 @@ fn legacy_entry_reads_as_the_same_record_and_reads_never_rewrite_it() {
 fn tagged_v1_entry_stored_directly_is_read_and_settled() {
     let env = Env::default();
     let f = fixture(&env);
-    let id = f.create(400, None);
-    let data = f.client.get_escrow(&id);
-    f.store_tagged(id, &StoredEscrow::V1(data.clone()));
+    let id_release = f.create(400, None);
+    let data_release = f.client.get_escrow(&id_release);
+    f.store_tagged(id_release, &StoredEscrow::V1(to_v1(&data_release)));
+    assert_eq!(f.encoding(id_release), Encoding::Tagged(1));
 
-    assert_same(&f.client.get_escrow(&id), &data);
-    f.client.release(&id, &f.releaser);
+    let read_release = f.client.get_escrow(&id_release);
+    assert_same(&read_release, &data_release);
+    assert_eq!(read_release.spender, None);
+    // Read-only call must not rewrite the V1 entry.
+    assert_eq!(f.encoding(id_release), Encoding::Tagged(1));
+
+    f.client.release(&id_release, &f.releaser);
     assert_eq!(f.token.balance(&f.payee), 400);
-    assert_eq!(f.client.get_status(&id), EscrowStatus::Released);
-    assert_eq!(f.encoding(id), Encoding::Missing);
+    assert_eq!(f.client.get_status(&id_release), EscrowStatus::Released);
+    assert_eq!(f.encoding(id_release), Encoding::Missing);
+
+    // Also verify a V1 entry settles cleanly by refund.
+    let id_refund = f.create(350, None);
+    let data_refund = f.client.get_escrow(&id_refund);
+    f.store_tagged(id_refund, &StoredEscrow::V1(to_v1(&data_refund)));
+    assert_eq!(f.encoding(id_refund), Encoding::Tagged(1));
+
+    let read_refund = f.client.get_escrow(&id_refund);
+    assert_same(&read_refund, &data_refund);
+    assert_eq!(read_refund.spender, None);
+
+    f.client.refund(&id_refund, &f.releaser);
+    assert_eq!(f.token.balance(&f.payer), 10_000 - 400);
+    assert_eq!(f.client.get_status(&id_refund), EscrowStatus::Refunded);
+    assert_eq!(f.encoding(id_refund), Encoding::Missing);
+    assert_eq!(f.solvency(), (0, 0));
 }
 
 // ── Old entries through settlement ────────────────────────────────────────
@@ -590,7 +664,7 @@ fn version_dispatch_cost_is_small() {
     // tagged read plus in-memory upgrade that every new entry now takes.
     let untagged_decode = measure(&env, || {
         env.as_contract(&f.contract_id, || {
-            let data: EscrowData = env
+            let data: EscrowDataV1 = env
                 .storage()
                 .persistent()
                 .get(&DataKey::Escrow(legacy))

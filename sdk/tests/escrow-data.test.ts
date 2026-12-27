@@ -77,6 +77,28 @@ describe("get_escrow cross-version decoding", () => {
     expect(legacy.acceptedAt).toBeUndefined();
   });
 
+  it("keeps the protocol fee pair, and leaves it undefined when absent", () => {
+    const { record } = legacyEscrowRecord();
+    const feeRecipient = Keypair.random().publicKey();
+    const withFee = decodeEscrowDataFromScVal(xdr.ScVal.scvMap([
+      ...record.map()!,
+      field("fee_bps", nativeToScVal(250, { type: "u32" })),
+      field("fee_recipient", new Address(feeRecipient).toScVal()),
+    ]));
+    expect(withFee.feeBps).toBe(250);
+    expect(withFee.feeRecipient).toBe(feeRecipient);
+
+    const noFee = decodeEscrowDataFromScVal(xdr.ScVal.scvMap([
+      ...record.map()!,
+      field("fee_bps", xdr.ScVal.scvVoid()),
+      field("fee_recipient", xdr.ScVal.scvVoid()),
+    ]));
+    for (const escrow of [noFee, decodeEscrowDataFromScVal(record)]) {
+      expect(escrow.feeBps).toBeUndefined();
+      expect(escrow.feeRecipient).toBeUndefined();
+    }
+  });
+
   it("falls back to name-based decoding when the generated spec mis-aligns a legacy record", async () => {
     const { record, payer } = legacyEscrowRecord();
     const layoutError = new TypeError(

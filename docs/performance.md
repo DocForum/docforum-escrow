@@ -40,9 +40,7 @@ CLI, and Node 22+.
 docker run --rm -it -p 8000:8000 --name stellar stellar/quickstart:latest --local
 
 # 2. Build and deploy the contract with an empty allowlist
-cd contracts/escrow
-cargo build --target wasm32v1-none --release
-cd ../..
+bash scripts/build-wasm.sh escrow
 stellar network add local \
   --rpc-url http://localhost:8000/soroban/rpc \
   --network-passphrase "Standalone Network ; February 2017"

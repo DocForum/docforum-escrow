@@ -77,20 +77,28 @@ type Escrow struct {
 	RequiresAcceptance bool
 	AcceptedAt         *uint64
 	// Payees lists the direct release recipients and their basis-point shares
-	// (ADR 0014). Only decoded by GetEscrow; event snapshots do not carry this
-	// field (#291). Older deployments that predate split payouts leave it nil.
+	// (ADR 0014). Schema-1 event snapshots do not carry it; schema-2 snapshots
+	// do (#291). Older deployments that predate split payouts leave it nil.
 	Payees []PayeeShare
 	// Attester is the optional 32-byte ed25519 public key authorised to sign
 	// attestation-based releases (#42). nil means no attester is configured
-	// (or an older deployment that lacks the field). Only decoded by GetEscrow;
-	// event snapshots do not carry this field (#291).
+	// (or an older deployment that lacks the field). Schema-1 event snapshots
+	// do not carry it; schema-2 snapshots do (#291).
 	Attester []byte
+	// Spender is the third party that funded the escrow through an allowance
+	// (create_escrow_from, #116). Only schema-2 event snapshots set it.
+	Spender *string
 }
 
 // CreateEscrowParams are the arguments for CreateEscrow. Payer is optional: when
 // empty, the configured signer's address is used. The signer must be the payer,
 // or the contract's payer authorization cannot be satisfied by this call.
 type CreateEscrowParams struct {
+	// UniqueRef opts into on-chain idempotency for (Payer, ConditionRef).
+	// When true, duplicate creates return ErrDuplicateConditionRef and callers
+	// can recover the original id with Client.GetUniqueEscrow. The default false
+	// keeps the existing create_escrow entry point and behavior unchanged.
+	UniqueRef    bool
 	Payer        string
 	Payee        string
 	Token        string
@@ -387,4 +395,77 @@ type WithdrawResult struct {
 	Amount *big.Int
 	TxHash string
 	Ledger uint32
+}
+
+// CreateScheduleParams are the arguments for CreateSchedule (`create_schedule`,
+// issue #115, ADR 0015). Payer is optional: when empty, the configured signer's
+// address is used, and it must match the signer. Nothing is funded at creation;
+// the payer separately grants a SEP-41 allowance to the escrow contract via
+// ApproveScheduleAllowance, and any keeper then calls FundNext when periods
+// become due.
+type CreateScheduleParams struct {
+	// Payer is optional; it defaults to (and must match) the configured signer.
+	Payer string
+	// Payee receives funds when each period escrow is released.
+	Payee string
+	// Token is the SEP-41 token pulled for each period.
+	Token string
+	// Amount is the raw token amount pulled for each period (i128, must be positive).
+	Amount *big.Int
+	// ConditionRef is an opaque reference stored verbatim on every period
+	// escrow (public on-chain forever, at most 64 UTF-8 bytes).
+	ConditionRef string
+	// Releaser is the single releaser of every period escrow.
+	Releaser string
+	// RefundAfterSeconds is an optional relative refund window in seconds,
+	// applied to each period escrow at funding time (refund_after = funding
+	// ledger timestamp + RefundAfterSeconds). nil means no timeout refund.
+	RefundAfterSeconds *uint64
+	// PeriodSeconds is the number of seconds between period due times. Must be nonzero.
+	PeriodSeconds uint64
+	// TotalPeriods is the total number of periods the schedule funds. Must be nonzero.
+	TotalPeriods uint32
+	// FirstDue is the ledger timestamp (unix seconds) when the first period
+	// becomes due. A timestamp already passed allows FundNext immediately.
+	FirstDue uint64
+}
+
+// CreateScheduleResult is returned by CreateSchedule.
+type CreateScheduleResult struct {
+	ScheduleID uint64
+	TxHash     string
+}
+
+// RecurringSchedule mirrors the contract's RecurringSchedule struct field for
+// field, as returned by GetSchedule (issue #115, ADR 0015). Amount is a
+// *big.Int because the contract stores an i128; never convert it to int64.
+type RecurringSchedule struct {
+	// Payer is the address whose SEP-41 allowance funds each period and the
+	// only address allowed to cancel the schedule.
+	Payer string
+	// Payee is the recipient of every period escrow.
+	Payee string
+	// Token is the SEP-41 token contract pulled each period.
+	Token string
+	// Amount is the raw token amount pulled for each period (i128).
+	Amount *big.Int
+	// ConditionRef is the opaque reference copied onto every period escrow.
+	ConditionRef string
+	// Releaser is the single releaser of every period escrow.
+	Releaser string
+	// RefundAfterSeconds is the relative refund window in seconds applied to
+	// each period escrow when it is funded, or nil for no refund deadline.
+	RefundAfterSeconds *uint64
+	// PeriodSeconds is the interval in seconds between consecutive period due times.
+	PeriodSeconds uint64
+	// TotalPeriods is the total number of periods the schedule will fund.
+	TotalPeriods uint32
+	// PeriodsFunded is the count of periods already funded.
+	PeriodsFunded uint32
+	// NextDue is the ledger timestamp (unix seconds) when the next period
+	// becomes due. Advances by PeriodSeconds on each FundNext.
+	NextDue uint64
+	// Cancelled is true once the payer has called CancelSchedule; a cancelled
+	// schedule never funds again.
+	Cancelled bool
 }

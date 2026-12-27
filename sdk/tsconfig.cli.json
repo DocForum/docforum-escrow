@@ -7,7 +7,9 @@
   },
   "include": [
     "src/cli.ts",
-    "src/cli-args.ts"
+    "src/cli-args.ts",
+    "src/cli-info.ts",
+    "src/cli-amounts.ts"
   ],
   "exclude": []
 }

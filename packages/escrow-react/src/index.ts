@@ -46,16 +46,39 @@ export {
   useSettlementCheck,
   type UseSettlementCheckOptions,
 } from "./useSettlementCheck.js";
+export {
+  useSchedule,
+  isScheduleFinished,
+  type ScheduleSnapshot,
+  type UseScheduleOptions,
+  type UseScheduleResult,
+} from "./useSchedule.js";
+export {
+  useScheduleActions,
+  type ApproveScheduleAllowanceActionParams,
+  type CreateScheduleActionParams,
+} from "./useScheduleActions.js";
+export { useVesting, type UseVestingOptions } from "./useVesting.js";
 export { escrowKeys } from "./queryKeys.js";
 export {
   asError,
   isEscrowPreconditionError,
   isEventCursorExpiredError,
   isNotFoundError,
+  isNotFoundOrNotFundedError,
   isTerminalStatus,
   isUserRejection,
+  scheduleErrorCode,
 } from "./errors.js";
 export type {
+  ApproveScheduleAllowanceParams,
+  CancelScheduleParams,
+  CreateScheduleParams,
+  CreateScheduleResult,
+  FundNextResult,
+  RecurringSchedule,
+  SchedulePreconditionCode,
+  ScheduleState,
   ContributionRecord,
   CreateEscrowParams,
   CreateQuorumEscrowParams,
@@ -75,4 +98,8 @@ export type {
   SettlementApprovalsParams,
   SettlementCheck,
   TxResult,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
+  WithdrawResult,
 } from "./types.js";

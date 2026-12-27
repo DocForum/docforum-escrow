@@ -371,12 +371,14 @@ jobs:
       - name: cargo test
         run: cargo test
 
-      - name: cargo test (proptest state-machine, bounded)
+      # Issue #307: model.rs runs both the single and pooled state machines;
+      # PROPTEST_CASES applies the same bounded budget to each property.
+      - name: cargo test (proptest state machines, bounded)
         env:
           PROPTEST_CASES: '64'
         run: cargo test --test model -- --nocapture
 
-      - name: cargo test (proptest state-machine, nightly)
+      - name: cargo test (proptest state machines, nightly)
         if: github.event_name == 'schedule'
         env:
           PROPTEST_CASES: '4096'
@@ -403,10 +405,13 @@ jobs:
         working-directory: .
         run: node scripts/check-orphaned-snapshots.mjs
 
-      - name: cargo build --release (wasm)
-        run: |
-          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
-          cargo build --target wasm32v1-none --release
+      - name: Install pinned Stellar CLI
+        working-directory: .
+        run: bash scripts/install-stellar-cli.sh
+
+      - name: Build escrow contract (wasm)
+        working-directory: .
+        run: bash scripts/build-wasm.sh escrow
 
       - name: Confirm wasm artifact exists
         run: test -f target/wasm32v1-none/release/docforum_escrow.wasm
@@ -415,9 +420,8 @@ jobs:
         run: cargo test --manifest-path ../releaser-account/Cargo.toml
 
       - name: Build custom releaser account (wasm)
-        run: |
-          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
-          cargo build --manifest-path ../releaser-account/Cargo.toml --target wasm32v1-none --release
+        working-directory: .
+        run: bash scripts/build-wasm.sh releaser-account
 
       - name: Confirm custom account wasm exists
         run: test -f ../releaser-account/target/wasm32v1-none/release/docforum_releaser_account.wasm
@@ -432,9 +436,7 @@ jobs:
         run: cargo test --manifest-path ../examples/escrow-interface/Cargo.toml
 
       - name: Build escrow interface example contract (wasm)
-        run: |
-          export STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
-          cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
+        run: stellar contract build --locked --manifest-path ../examples/escrow-interface/Cargo.toml
 
   fmt:
     name: Rust formatting (cargo fmt --check)
@@ -504,6 +506,14 @@ jobs:
           toolchain: 1.96.0
           targets: wasm32v1-none
 
+      # Scout's build script installs dylint-link on this nightly without a
+      # version or --locked, so a new upstream release can break the job.
+      # Keep the nightly in step with TOOLCHAIN in cargo-scout-audit's build.rs.
+      - name: Pin the dylint-link that Scout installs
+        run: |
+          rustup toolchain install nightly-2025-09-18 --profile minimal --no-self-update
+          "$GITHUB_WORKSPACE/scripts/pin-scout-dylint-link.sh" nightly-2025-09-18 6.7.0
+
       # Installed fresh on every run, with no cache. Caching ~/.cargo/git
       # restored stale prebuilt detector artifacts (every run then failed to
       # compile the crate and reported zero findings), and caching only
@@ -541,6 +551,10 @@ jobs:
       # allowed on those functions only, so the detectors stay on everywhere
       # else.
       - name: Run Scout
+        env:
+          # dylint builds its driver in a temporary project with no lockfile,
+          # on the same nightly. Pick versions that support that rustc.
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
         run: |
           mkdir -p scout-report
           cargo scout-audit \
@@ -637,6 +651,12 @@ jobs:
       - name: Install WASM target
         run: rustup target add wasm32v1-none
 
+      - name: Install Stellar CLI runtime libraries
+        run: apt-get update && apt-get install -y --no-install-recommends libdbus-1-3 libudev1
+
+      - name: Install pinned Stellar CLI
+        run: bash scripts/install-stellar-cli.sh
+
       - name: Compare builds from two different checkout paths
         run: bash scripts/check-wasm-reproducibility.sh
 
@@ -687,17 +707,7 @@ jobs:
           key: ${{ runner.os }}-cargo-escrow-interface-example-${{ hashFiles('contracts/examples/escrow-interface/Cargo.lock') }}
 
       - name: Install pinned Stellar CLI
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^version=//p' scripts/stellar-cli-version)
-          checksum=$(sed -n 's/^linux-x86_64-sha256=//p' scripts/stellar-cli-version)
-          url="https://github.com/stellar/stellar-cli/releases/download/v${version}/stellar-cli-${version}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL -o /tmp/stellar-cli.tar.gz "$url"
-          echo "${checksum}  /tmp/stellar-cli.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
-          "$HOME/.local/bin/stellar" --version
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: bash scripts/install-stellar-cli.sh
 
       - name: Check generated SDK bindings
         run: ./scripts/check-generated-bindings.sh
@@ -750,6 +760,90 @@ jobs:
       - run: npm run test:offline
 
       - run: npm run test:runtime
+
+  # Issue #92: run the SDK integration suite against a local quickstart so SDK
+  # regressions fail every PR without depending on testnet or Friendbot.
+  sdk-integration-local:
+    name: SDK integration (local quickstart)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+
+      - name: Install Rust toolchain (wasm target)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: wasm32v1-none
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/escrow/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
+
+      # The image is pinned by digest (same image as the Go and Python SDK
+      # integration jobs). Cache it as a tarball so PR runs skip the registry
+      # pull; bump the digest here and in the cache key together.
+      - name: Cache quickstart container image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/stellar-quickstart-image.tar
+          key: stellar-quickstart-sha256-f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
+
+      - name: Start local quickstart
+        working-directory: .
+        run: |
+          set -euo pipefail
+          image="stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c"
+          cached="stellar-quickstart:f71acf"
+          if [ -f /tmp/stellar-quickstart-image.tar ]; then
+            docker load -i /tmp/stellar-quickstart-image.tar
+          else
+            docker pull "$image"
+            docker tag "$image" "$cached"
+            docker save "$cached" -o /tmp/stellar-quickstart-image.tar
+          fi
+          docker run --rm -d --name stellar -p 8000:8000 \
+            -e NETWORK=local -e ENABLE_SOROBAN_RPC=true "$cached"
+
+      - name: Install pinned Stellar CLI
+        working-directory: .
+        run: bash scripts/install-stellar-cli.sh
+
+      - name: Build escrow contract WASM
+        working-directory: .
+        run: bash scripts/build-wasm.sh escrow
+
+      # Waits for the quickstart RPC's getHealth (no fixed sleep), funds the
+      # accounts, deploys the native SAC + escrow and exports the test vars.
+      - name: Deploy to local quickstart
+        working-directory: .
+        run: bash scripts/deploy-local-integration.sh
+
+      - name: Install SDK dependencies
+        run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm run build
+
+      - name: Run SDK integration suite against local quickstart
+        env:
+          SDK_INTEGRATION_NETWORK: local
+        run: npm run test:integration
 
   sdk-docs:
     name: SDK API reference (TypeDoc + missing-doc lint)
@@ -827,8 +921,8 @@ jobs:
         working-directory: sdk
 
       # Deliberately NOT run here: `npm run test:integration` selects the
-      # live project, which depends on testnet/Friendbot funding. Runtime
-      # checks use local fixtures only.
+      # live project. The sdk-integration-local job runs it against a local
+      # quickstart instead (issue #92); this job uses local fixtures only.
 
   escrow-react:
     name: React hooks package
@@ -945,9 +1039,10 @@ jobs:
         working-directory: examples/web-demo
         run: npx vite build
 
-  # Issue #347: the indexer has its own pinned dependencies and tests. The job
-  # only does work when indexer/** changed (or on the nightly schedule), so an
-  # unrelated PR does not pay for codegen + build + tests.
+  # Issue #347, #615: the indexer has its own pinned dependencies and tests. The
+  # job only does work when indexer/** or contracts/escrow/test_snapshots/**
+  # changed (or on the nightly schedule), so an unrelated PR does not pay for
+  # codegen + build + tests while contract event-snapshot changes still run it.
   indexer:
     name: Indexer (codegen + build + test)
     runs-on: ubuntu-latest
@@ -959,7 +1054,8 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const isIndexerFile = (path) => path.startsWith('indexer/');
+            const isIndexerFile = (path) =>
+              path.startsWith('indexer/') || path.startsWith('contracts/escrow/test_snapshots/');
             let files = [];
             if (context.eventName === 'schedule') {
               core.setOutput('changed', 'true');
