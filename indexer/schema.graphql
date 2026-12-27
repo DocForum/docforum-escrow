@@ -14,6 +14,8 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
+  payeeAmount: BigInt
+  payerAmount: BigInt
   # Carried only by schema-2 `ESCROW` snapshots (issue #291, ADR 0017);
   # left unset by older 12/13-field events.
   refundTo: String
@@ -40,6 +42,8 @@ type EscrowEvent @entity {
   transactionHash: String!
   ledger: BigInt!
   timestamp: Date!
+  payeeAmount: BigInt
+  payerAmount: BigInt
 }
 
 # A recurring funding schedule (issue #115, ADR 0015), from the contract's
