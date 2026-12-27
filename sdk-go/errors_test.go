@@ -70,70 +70,72 @@ func parseContractConstants(path string) (map[string]uint32, error) {
 
 func TestContractErrorCodeMapping(t *testing.T) {
 	want := map[uint32]string{
-		1:    "NotFound",
-		2:    "InvalidAmount",
-		3:    "Unauthorized",
-		4:    "NotFunded",
-		5:    "InvalidRefundAfter",
-		6:    "BalanceMismatch",
-		7:    "ConditionRefTooLong",
-		8:    "DisallowedToken",
-		9:    "CallbackFailed",
-		12:   "Overflow",
-		13:   "InvalidThreshold",
-		14:   "TooManyReleasers",
-		15:   "ThresholdNotMet",
-		16:   "DuplicateApprover",
-		17:   "DuplicateReleaser",
-		18:   "AcceptanceRequired",
-		19:   "AcceptanceNotConfigured",
-		20:   "AlreadyAccepted",
-		21:   "InvalidRefundTo",
-		22:   "InvalidReleaseNotBefore",
-		23:   "ReleaseTooEarly",
-		24:   "InvalidReleaser",
-		25:   "BatchTooLarge",
-		26:   "NotPooled",
-		27:   "FundingDeadlinePassed",
-		28:   "FundingTargetReached",
-		29:   "FundingIncomplete",
-		30:   "RefundNotOpen",
-		31:   "AlreadyRefunded",
-		32:   "NoContribution",
-		33:   "NotSupportedForPooled",
-		34:   "InvalidFundingDeadline",
-		35:   "InvalidFee",
-		36:   "Undeliverable",
-		37:   "InvalidNewPayee",
-		38:   "Paused",
-		39:   "AlreadyPaused",
-		40:   "NotPaused",
-		41:   "InvalidPayeeList",
-		42:   "TooManyPayees",
-		43:   "DuplicatePayee",
-		44:   "InvalidBasisPoints",
-		45:   "SplitAmountOverflow",
-		46:   "InvalidRefundExtension",
-		47:   "PoolInsufficient",
-		48:   "NotStreamed",
-		49:   "InvalidVestingSchedule",
-		50:   "NothingToWithdraw",
-		51:   "StreamTopUpUnsupported",
-		52:   "InvalidSettlementAmount",
-		53:   "SettlementNotSupported",
-		54:   "AttesterNotConfigured",
-		55:   "ScheduleTooEarly",
-		56:   "ScheduleComplete",
-		57:   "ScheduleCancelled",
-		58:   "AllowanceExhausted",
-		59:   "InvalidSchedule",
-		60:   "DuplicateConditionRef",
-		61:   "InvalidReleaseDeadline",
-		2100: "NotMilestone",
-		2101: "InvalidMilestoneSchedule",
-		2102: "InvalidMilestoneIndex",
-		2103: "MilestoneAlreadyReleased",
-		2104: "MilestoneTopUpUnsupported",
+		1:     "NotFound",
+		2:     "InvalidAmount",
+		3:     "Unauthorized",
+		4:     "NotFunded",
+		5:     "InvalidRefundAfter",
+		6:     "BalanceMismatch",
+		7:     "ConditionRefTooLong",
+		8:     "DisallowedToken",
+		9:     "CallbackFailed",
+		12:    "Overflow",
+		13:    "InvalidThreshold",
+		14:    "TooManyReleasers",
+		15:    "ThresholdNotMet",
+		16:    "DuplicateApprover",
+		17:    "DuplicateReleaser",
+		18:    "AcceptanceRequired",
+		19:    "AcceptanceNotConfigured",
+		20:    "AlreadyAccepted",
+		21:    "InvalidRefundTo",
+		22:    "InvalidReleaseNotBefore",
+		23:    "ReleaseTooEarly",
+		24:    "InvalidReleaser",
+		25:    "BatchTooLarge",
+		26:    "NotPooled",
+		27:    "FundingDeadlinePassed",
+		28:    "FundingTargetReached",
+		29:    "FundingIncomplete",
+		30:    "RefundNotOpen",
+		31:    "AlreadyRefunded",
+		32:    "NoContribution",
+		33:    "NotSupportedForPooled",
+		34:    "InvalidFundingDeadline",
+		35:    "InvalidFee",
+		36:    "Undeliverable",
+		37:    "InvalidNewPayee",
+		38:    "Paused",
+		39:    "AlreadyPaused",
+		40:    "NotPaused",
+		41:    "InvalidPayeeList",
+		42:    "TooManyPayees",
+		43:    "DuplicatePayee",
+		44:    "InvalidBasisPoints",
+		45:    "SplitAmountOverflow",
+		46:    "InvalidRefundExtension",
+		47:    "PoolInsufficient",
+		48:    "NotStreamed",
+		49:    "InvalidVestingSchedule",
+		50:    "NothingToWithdraw",
+		51:    "StreamTopUpUnsupported",
+		52:    "InvalidSettlementAmount",
+		53:    "SettlementNotSupported",
+		54:    "AttesterNotConfigured",
+		55:    "ScheduleTooEarly",
+		56:    "ScheduleComplete",
+		57:    "ScheduleCancelled",
+		58:    "AllowanceExhausted",
+		59:    "InvalidSchedule",
+		60:    "DuplicateConditionRef",
+		61:    "InvalidReleaseDeadline",
+		2100:  "NotMilestone",
+		2101:  "InvalidMilestoneSchedule",
+		2102:  "InvalidMilestoneIndex",
+		2103:  "MilestoneAlreadyReleased",
+		2104:  "MilestoneTopUpUnsupported",
+		11700: "MigrationNotAllowed",
+		11701: "MigrationInvalidSource",
 	}
 	for code, name := range want {
 		err := NewContractError(code)
@@ -331,6 +333,43 @@ func TestStatusDecoding(t *testing.T) {
 	}
 	if EscrowStatusFunded.String() != "Funded" || !EscrowStatusRefunded.IsValid() {
 		t.Fatal("status String/IsValid failed")
+	}
+}
+
+func TestScheduleErrorMappingAndTerminal(t *testing.T) {
+	// Issue #574: schedule error codes 55 (wait) vs 56/57 (stop).
+	cases := []struct {
+		code     uint32
+		name     string
+		sentinel error
+		terminal bool
+	}{
+		{55, "ScheduleTooEarly", ErrScheduleTooEarly, false},
+		{56, "ScheduleComplete", ErrScheduleComplete, true},
+		{57, "ScheduleCancelled", ErrScheduleCancelled, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := parseSimulationError(fmt.Sprintf("HostError: Error(Contract, #%d)", tc.code))
+			if !errors.Is(err, tc.sentinel) {
+				t.Fatalf("errors.Is(%v, %v) = false", err, tc.sentinel)
+			}
+			var contractErr *ContractError
+			if !errors.As(err, &contractErr) || contractErr.Code != tc.code || contractErr.Name != tc.name {
+				t.Fatalf("errors.As = %#v, want code=%d name=%q", contractErr, tc.code, tc.name)
+			}
+			if got := IsScheduleTerminal(err); got != tc.terminal {
+				t.Fatalf("IsScheduleTerminal(%v) = %v, want %v", err, got, tc.terminal)
+			}
+		})
+	}
+
+	// Wait vs stop are distinct under errors.Is, and non-schedule errors are not terminal.
+	if errors.Is(ErrScheduleTooEarly, ErrScheduleComplete) || errors.Is(ErrScheduleTooEarly, ErrScheduleCancelled) {
+		t.Fatal("ErrScheduleTooEarly matched a terminal schedule error")
+	}
+	if IsScheduleTerminal(ErrNotFound) || IsScheduleTerminal(nil) {
+		t.Fatal("non-schedule error reported as schedule-terminal")
 	}
 }
 

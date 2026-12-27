@@ -65,9 +65,10 @@ use soroban_sdk::{symbol_short, BytesN, IntoVal, TryFromVal, Val};
 pub const ESCROW_LAYOUT_VERSION: u32 = 2;
 
 /// The value stored under `DataKey::Escrow(id)`. Storage-only: it is not
-/// part of the contract interface (`export = false`), so it does not appear
-/// in the contract spec or the generated SDK bindings.
-#[contracttype(export = false)]
+/// reachable from the contract's public boundary, so under soroban-sdk 30's
+/// reachability-based spec export it does not appear in the contract spec
+/// or the generated SDK bindings.
+#[contracttype]
 #[derive(Clone)]
 pub enum StoredEscrow {
     /// The first tagged layout: the `EscrowData` field set of the last

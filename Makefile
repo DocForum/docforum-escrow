@@ -12,7 +12,7 @@ dev-all: dev-build dev-deploy dev-sdk-test dev-go-test dev-python-test
 
 dev-build:
 	cd contracts/escrow && cargo test
-	cd contracts/escrow && cargo build --target wasm32v1-none --release
+	bash scripts/build-wasm.sh escrow
 
 dev-deploy:
 	@set -eu; \

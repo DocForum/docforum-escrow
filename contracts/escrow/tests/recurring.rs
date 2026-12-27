@@ -3,10 +3,11 @@
 // changes need tests here before merge.
 
 use docforum_escrow::{
-    DataKey, EscrowContract, EscrowContractClient, EscrowStatus, ESCROW_EXTEND_TO,
+    DataKey, Error, EscrowContract, EscrowContractClient, EscrowStatus, ESCROW_EXTEND_TO,
+    MAX_GET_SCHEDULES,
 };
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     Address, Env, IntoVal, String, Vec,
 };
@@ -84,6 +85,141 @@ fn create_schedule_stores_the_schedule() {
 }
 
 #[test]
+fn next_schedule_id_tracks_schedule_creations() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    assert_eq!(client.next_schedule_id(), 0);
+    for expected in 0..3u64 {
+        assert_eq!(
+            create_schedule(&client, &env, &payer, &payee, &token_id, &releaser),
+            expected
+        );
+        assert_eq!(client.next_schedule_id(), expected + 1);
+    }
+}
+
+#[test]
+fn get_schedules_returns_records_and_none_for_unknown_ids() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let first = create_schedule(&client, &env, &payer, &payee, &token_id, &releaser);
+    let second = client.create_schedule(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &String::from_str(&env, "subscription-2"),
+        &releaser,
+        &None,
+        &PERIOD,
+        &TOTAL_PERIODS,
+        &FIRST_DUE,
+    );
+
+    let records = client.get_schedules(&soroban_sdk::vec![&env, first, 999, second]);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records.get(0).unwrap().unwrap().payer, payer);
+    assert!(records.get(1).unwrap().is_none());
+    assert_eq!(
+        records.get(2).unwrap().unwrap().condition_ref,
+        String::from_str(&env, "subscription-2")
+    );
+}
+
+#[test]
+fn get_schedules_accepts_the_cap_and_rejects_one_more() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let mut ids = Vec::new(&env);
+    for id in 0..MAX_GET_SCHEDULES {
+        ids.push_back(u64::from(id));
+    }
+    let records = client.get_schedules(&ids);
+    assert_eq!(records.len(), MAX_GET_SCHEDULES);
+    assert!(records.iter().all(|record| record.is_none()));
+
+    ids.push_back(u64::from(MAX_GET_SCHEDULES));
+    assert_eq!(
+        client.try_get_schedules(&ids),
+        Err(Ok(Error::BatchTooLarge))
+    );
+}
+
+/// The bound is measured: `MAX_GET_SCHEDULES` maximum-shaped schedules must
+/// fit Mainnet's 16,384-byte events-plus-return transaction limit with at
+/// least 15% headroom. `get_schedules` emits no events, so only the serialized
+/// return value is counted (XDR, as the network meters it).
+#[test]
+fn max_get_schedules_fits_mainnet_limits() {
+    use soroban_sdk::xdr::ToXdr;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let long_ref = String::from_str(&env, &"r".repeat(64));
+    // Latest first_due whose last period still fits in u64 (create_schedule
+    // rejects overflowing schedules).
+    let last_period_offset = u64::from(u32::MAX - 1);
+    let first_due = u64::MAX - last_period_offset;
+    let mut ids = Vec::new(&env);
+    for _ in 0..MAX_GET_SCHEDULES {
+        ids.push_back(client.create_schedule(
+            &payer,
+            &payee,
+            &token_id,
+            &i128::MAX,
+            &long_ref,
+            &releaser,
+            &Some(u64::MAX),
+            &1,
+            &u32::MAX,
+            &first_due,
+        ));
+    }
+
+    let records = client.get_schedules(&ids);
+    assert_eq!(records.len(), MAX_GET_SCHEDULES);
+    assert!(records.iter().all(|record| record.is_some()));
+    let events_bytes: usize = env
+        .events()
+        .all()
+        .events()
+        .iter()
+        .map(|event| {
+            use soroban_sdk::xdr::{Limits, WriteXdr};
+            event.to_xdr(Limits::none()).unwrap().len()
+        })
+        .sum();
+    let return_bytes = records.to_xdr(&env).len() as usize;
+    assert!(
+        events_bytes + return_bytes <= 16_384 * 85 / 100,
+        "events {events_bytes} + return {return_bytes} bytes"
+    );
+}
+
+#[test]
 fn create_schedule_rejects_invalid_terms() {
     let env = Env::default();
     env.mock_all_auths();
@@ -156,6 +292,217 @@ fn create_schedule_rejects_invalid_terms() {
         ),
         Err(Ok(docforum_escrow::Error::ConditionRefTooLong))
     );
+}
+
+fn assert_rejected_schedule_left_no_state(
+    env: &Env,
+    client: &EscrowContractClient,
+    contract_id: &Address,
+) {
+    // The test SDK retains only the last invocation's events, so assert this
+    // before querying the schedule or counter.
+    assert!(env
+        .events()
+        .all()
+        .filter_by_contract(contract_id)
+        .events()
+        .is_empty());
+    assert_eq!(
+        client.try_get_schedule(&0),
+        Err(Ok(docforum_escrow::Error::NotFound))
+    );
+    let next_schedule_id: Option<u64> = env.as_contract(contract_id, || {
+        env.storage().instance().get(&DataKey::NextScheduleId)
+    });
+    assert_eq!(next_schedule_id, None);
+}
+
+#[test]
+fn create_schedule_rejects_contract_payee_without_writes() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.try_create_schedule(
+            &payer,
+            &contract_id,
+            &token_id,
+            &AMOUNT,
+            &String::from_str(&env, "subscription-1"),
+            &releaser,
+            &None,
+            &PERIOD,
+            &TOTAL_PERIODS,
+            &FIRST_DUE,
+        ),
+        Err(Ok(docforum_escrow::Error::InvalidPayeeList))
+    );
+    assert_rejected_schedule_left_no_state(&env, &client, &contract_id);
+}
+
+#[test]
+fn create_schedule_rejects_contract_releaser_without_writes() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.try_create_schedule(
+            &payer,
+            &payee,
+            &token_id,
+            &AMOUNT,
+            &String::from_str(&env, "subscription-1"),
+            &contract_id,
+            &None,
+            &PERIOD,
+            &TOTAL_PERIODS,
+            &FIRST_DUE,
+        ),
+        Err(Ok(docforum_escrow::Error::InvalidReleaser))
+    );
+    assert_rejected_schedule_left_no_state(&env, &client, &contract_id);
+}
+
+#[test]
+fn create_schedule_rejects_last_due_overflow_without_writes() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let first_due = u64::MAX - 1;
+
+    assert_eq!(
+        client.try_create_schedule(
+            &payer,
+            &payee,
+            &token_id,
+            &AMOUNT,
+            &String::from_str(&env, "subscription-1"),
+            &releaser,
+            &None,
+            &PERIOD,
+            &TOTAL_PERIODS,
+            &first_due,
+        ),
+        Err(Ok(docforum_escrow::Error::InvalidSchedule))
+    );
+    assert_rejected_schedule_left_no_state(&env, &client, &contract_id);
+}
+
+#[test]
+fn create_schedule_rejects_period_offset_multiplication_overflow_without_writes() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.try_create_schedule(
+            &payer,
+            &payee,
+            &token_id,
+            &AMOUNT,
+            &String::from_str(&env, "subscription-1"),
+            &releaser,
+            &None,
+            &u64::MAX,
+            &TOTAL_PERIODS,
+            &0,
+        ),
+        Err(Ok(docforum_escrow::Error::InvalidSchedule))
+    );
+    assert_rejected_schedule_left_no_state(&env, &client, &contract_id);
+}
+
+#[test]
+fn create_schedule_rejects_refund_window_overflow_without_writes() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(u64::MAX - 1);
+    let (token_id, _token, _asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.try_create_schedule(
+            &payer,
+            &payee,
+            &token_id,
+            &AMOUNT,
+            &String::from_str(&env, "subscription-1"),
+            &releaser,
+            &Some(2),
+            &PERIOD,
+            &TOTAL_PERIODS,
+            &FIRST_DUE,
+        ),
+        Err(Ok(docforum_escrow::Error::InvalidSchedule))
+    );
+    assert_rejected_schedule_left_no_state(&env, &client, &contract_id);
+}
+
+#[test]
+fn exact_last_due_boundary_is_accepted_and_funds_every_period() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (token_id, _token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &(AMOUNT * TOTAL_PERIODS as i128));
+    let contract_id = deploy(&env);
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let last_period_offset = PERIOD * u64::from(TOTAL_PERIODS - 1);
+    let first_due = u64::MAX - last_period_offset;
+    asset.approve(
+        &payer,
+        &contract_id,
+        &(AMOUNT * TOTAL_PERIODS as i128),
+        &(env.ledger().get().sequence_number + 100_000),
+    );
+
+    let schedule_id = client.create_schedule(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &String::from_str(&env, "boundary-subscription"),
+        &releaser,
+        &None,
+        &PERIOD,
+        &TOTAL_PERIODS,
+        &first_due,
+    );
+    for period in 0..TOTAL_PERIODS {
+        let due = first_due + u64::from(period) * PERIOD;
+        env.ledger().set_timestamp(due);
+        assert_eq!(client.fund_next(&schedule_id), u64::from(period));
+    }
+
+    let schedule = client.get_schedule(&schedule_id);
+    assert_eq!(schedule.periods_funded, TOTAL_PERIODS);
+    assert_eq!(schedule.next_due, u64::MAX);
 }
 
 #[test]
@@ -741,7 +1088,7 @@ fn schedule_archival_fails_then_restores_and_funds_next_period() {
     assert_eq!(second_escrow, 1);
     let funded = client.get_schedule(&schedule_id);
     assert_eq!(funded.periods_funded, 2);
-    assert_eq!(funded.next_due, FIRST_DUE + 2 * long_period);
+    assert_eq!(funded.next_due, FIRST_DUE + long_period);
 
     let period = client.get_escrow(&second_escrow);
     assert_eq!(period.payer, payer);

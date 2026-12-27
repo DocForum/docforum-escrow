@@ -3,7 +3,8 @@
 This SubQuery project indexes the escrow contract's `created`, `released`,
 `refunded` and `cancelled` snapshots, plus the narrower events that change one
 field of a stored escrow without republishing a snapshot (`pay_xfer`, `rotate`,
-`top_up`, `accepted`, `contrib`, `claimed`) and the recurring schedule events
+`top_up`, `accepted`, `contrib`, `claimed`, `settled`,
+`refund_deadline_extended`) and the recurring schedule events
 (`schedule` `created`, `funded`, `cancel`). SubQuery owns its cursor and
 canonical-chain rollback behavior; unknown event topics are ignored. No endpoint
 is deployed or hardcoded for consumers: testnet is the default, and local
@@ -184,7 +185,8 @@ Do not point this project at mainnet before the repository's security review.
 ## GraphQL entities
 
 `Escrow` contains the latest state. `EscrowEvent` retains each state transition
-with its transaction hash and ledger.
+with its transaction hash and ledger. `Contribution` keeps one record per
+contributor of a pooled escrow.
 
 Lifecycle snapshots include the complete current escrow record, including the
 releaser set, quorum threshold, callback/acceptance flags and acceptance
@@ -198,16 +200,24 @@ timestamp. Each non-lifecycle event updates only the field it carries:
 | `accepted` | `(payee, accepted_at)` | `acceptedAt` |
 | `contrib` | `(payer, amount, funded)` | `amount` (new funded total) |
 | `claimed` | `(contributor, refund_amount)` | `amount` (less the refund) |
+| `settled` | `(payee_amount, payer_amount)` | `status` → `Released`, plus `payeeAmount`/`payerAmount` |
+| `refund_deadline_extended` | map of `old_deadline`, `new_deadline` | `refundAfter` (`new_deadline`) |
 
 `EscrowEvent.timestamp` is the ledger close time (a `Date`), taken from
 SubQuery's `ledgerClosedAt` on the event; an event with a missing or invalid
 close time is not added to `EscrowEvent` history. `updatedLedger` records the
 ledger of the last applied change. An event older
 than that ledger (a replay or an out-of-order delivery) is recorded in
-`EscrowEvent` history but never overwrites newer fields. Events for an escrow
-created before the indexer's start ledger have no stored record, so they are
-skipped rather than creating a partial one: set the start ledger no later than
-the contract deployment.
+`EscrowEvent` history but never overwrites newer fields — including a replayed
+older `settled` event, which can neither reopen a settled escrow nor replace a
+newer recorded split. Events for an escrow created before the indexer's start
+ledger have no stored record, so they are skipped rather than creating a partial
+one: set the start ledger no later than the contract deployment.
+
+`Escrow` and `EscrowEvent` also carry nullable `payeeAmount`/`payerAmount`
+(added for issue #593): set only by a `settled` event, they make a split
+settlement visible on the latest record and in the event history without
+re-deriving it from the stored amount.
 
 ### Recurring schedules
 
@@ -245,6 +255,26 @@ ledger have no schedule record to update, but its period escrows are still
 linked. Schedule events are not escrow transitions, so they are not recorded in
 `EscrowEvent`.
 
+### Pooled escrows: `Contribution`
+
+The escrow's `amount` is only the pool total, so who funded it is kept
+separately: one `Contribution` per contributing address, keyed
+`<escrowId>-<contributor>`, with `escrowId` and `contributor` indexed so a pool
+page can list its contributors and an address can find its own record
+(`getByEscrowId` / `getByContributor`) without a `get_contribution` call per
+address.
+
+| Topic | Effect on the record |
+|---|---|
+| `contrib` | `amount` increases by the event's delta (the payload carries the amount this payer added, not the pool total) |
+| `claimed` | `refunded` becomes `true` |
+
+A `Contribution` is only written for an escrow the indexer already has, so the
+same start-ledger skip applies. It follows the escrow's ordering guard
+(`updatedLedger`: an older event never moves a record a newer one already
+applied) and also stores the `lastEventId` it folded in, so an exactly replayed
+event is a no-op instead of double-counting the contribution.
+
 ## Tests
 
 ```sh
@@ -252,7 +282,8 @@ npm test
 ```
 
 Vitest, fully offline: `tests/mappings.test.ts` covers both the 12- and 13-field
-snapshot layouts, every non-lifecycle handler, the ordering guard, the
+snapshot layouts, every non-lifecycle handler (including `settled` and
+`refund_deadline_extended`), the ordering guard, the
 missing-record skip and malformed payloads, and the three schedule events,
 including the period escrow link with the snapshot processed before and after
 `funded` in the same ledger, using in-memory fakes for the generated entities.

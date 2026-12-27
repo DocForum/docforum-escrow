@@ -21,6 +21,7 @@ individual creation options:
 | `create_escrow_with_acceptance` | No | Yes | No | No | Yes | No (1-of-1) | No | No | `client.createEscrow({ requiresAcceptance: true, ... })` |
 | `create_escrow_with_releasers` | No | Yes | Yes | No | No | Yes (M-of-N) | No | No | `client.createQuorumEscrow(...)` |
 | `create_escrow_with_uniqueness` | Yes | Yes | Yes | No | No | No (1-of-1) | Yes | No | `client.createEscrow({ uniqueRef: true, ... })` |
+| `create_escrow_with_options` | Yes | Yes | Yes | Yes | Yes | Yes (M-of-N) | No | No | Contract invocation (generated client) |
 | `create_split_escrow` | Yes | Yes | Yes | No | No | No (1-of-1) | No | No | Contract invocation |
 | `create_escrows` | No | No | No | No | No | No (1-of-1) | No | Yes (up to 12) | `client.createEscrows(...)` |
 | `create_streamed_escrow` | No | No | No | No | No | No (1-of-1) | No | No | `client.createStreamedEscrow(...)` |
@@ -31,19 +32,24 @@ individual creation options:
 
 ## 2. Unsupported / Incompatible Combinations & Workarounds
 
-Some feature combinations cannot be combined in a single escrow creation call today:
+`create_escrow_with_options` (issue #292) keeps the legacy entry points above
+unchanged and adds one additive entry point for any valid combination of
+releasers/threshold, `refund_after`, `release_not_before`, `notify_payee`,
+`requires_acceptance`, `refund_to` and the fee pair. The legacy combinations
+below still exist on their narrower entry points; new integrations can use
+`create_escrow_with_options` instead of working around them:
 
 1. **Payee Acceptance + Protocol Fee:**
    - *Constraint:* `create_escrow_with_acceptance` does not accept `fee_recipient` or `fee_bps`.
-   - *Workaround:* If a protocol fee is required, use `create_escrow` without payee acceptance and enforce acceptance off-chain before invoking `release`, or structure fee settlement as a separate step.
+   - *Workaround:* Use `create_escrow_with_options` with `requires_acceptance: true` and the fee pair. Without it, if a protocol fee is required, use `create_escrow` without payee acceptance and enforce acceptance off-chain before invoking `release`, or structure fee settlement as a separate step.
 
 2. **Payee Acceptance + Release Time (`release_not_before`):**
    - *Constraint:* Neither `create_escrow_release_time` nor `create_escrow_with_acceptance` support both options.
-   - *Workaround:* Use `create_escrow_with_acceptance`, and have the off-chain releaser verify the current timestamp before signing and submitting `release`.
+   - *Workaround:* Use `create_escrow_with_options` with `requires_acceptance: true` and `release_not_before`. Without it, use `create_escrow_with_acceptance`, and have the off-chain releaser verify the current timestamp before signing and submitting `release`.
 
 3. **Releaser Quorum (M-of-N) + Protocol Fee:**
    - *Constraint:* `create_escrow_with_releasers` does not take fee parameters.
-   - *Workaround:* Collect protocol fees at deposit time upstream in the integrator service, or deduct fees from payer/payee through off-chain ledger arrangements.
+   - *Workaround:* Use `create_escrow_with_options` with the releaser set, threshold and fee pair. Without it, collect protocol fees at deposit time upstream in the integrator service, or deduct fees from payer/payee through off-chain ledger arrangements.
 
 4. **Batch Creation (`create_escrows`) + Advanced Options:**
    - *Constraint:* `CreateItem` only takes `(payee, token, amount, condition_ref, releaser, refund_after)`. Options such as `refund_to`, fees, acceptance, or release timestamps are not supported in batch items.

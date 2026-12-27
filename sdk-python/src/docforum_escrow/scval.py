@@ -13,11 +13,21 @@ from typing import Any, TypeVar
 
 from stellar_sdk import Address, scval, xdr
 
-from .errors import InvalidArgumentError, InvalidVestingScheduleError
+from .errors import (
+    ContractError,
+    InvalidArgumentError,
+    InvalidVestingScheduleError,
+    contract_error,
+)
 from .types import (
+    Contribution,
+    CreateItem,
     Escrow,
     EscrowStatus,
     PayeeShare,
+    PooledData,
+    RecurringSchedule,
+    SettleAction,
     SolvencyReport,
     VestingInfo,
     VestingSchedule,
@@ -77,6 +87,13 @@ def u64(name: str, value: Any) -> xdr.SCVal:
     if not 0 <= value <= U64_MAX:
         raise InvalidArgumentError(f"{name} is outside the u64 range")
     return scval.to_uint64(value)
+
+
+def u64_vec(name: str, values: Sequence[Any]) -> xdr.SCVal:
+    """A Soroban ``Vec<u64>`` (escrow id batches)."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise InvalidArgumentError(f"{name} must be a sequence of u64 ints")
+    return scval.to_vec([u64(f"{name}[{index}]", value) for index, value in enumerate(values)])
 
 
 def u32(name: str, value: Any) -> xdr.SCVal:
@@ -139,6 +156,36 @@ def vesting_schedule(value: Any) -> xdr.SCVal:
             scval.to_symbol("end"): end_val,
             scval.to_symbol("start"): start_val,
         }
+    )
+
+
+def create_item(name: str, value: Any) -> xdr.SCVal:
+    """A ``CreateItem`` struct (``SCMap`` with sorted symbol keys)."""
+    if not isinstance(value, CreateItem):
+        raise InvalidArgumentError(f"{name} must be a CreateItem, got {type(value).__name__}")
+    return scval.to_map(
+        {
+            scval.to_symbol("amount"): positive_i128(f"{name}.amount", value.amount),
+            scval.to_symbol("condition_ref"): condition_ref(value.condition_ref),
+            scval.to_symbol("payee"): address(f"{name}.payee", value.payee),
+            scval.to_symbol("refund_after"): option(
+                value.refund_after, lambda v: u64(f"{name}.refund_after", v)
+            ),
+            scval.to_symbol("releaser"): address(f"{name}.releaser", value.releaser),
+            scval.to_symbol("token"): address(f"{name}.token", value.token),
+        }
+    )
+
+
+def settle_op(name: str, value: Any) -> xdr.SCVal:
+    """One ``(u64, SettleAction)`` tuple; a unit variant is ``Vec[Symbol(name)]``."""
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise InvalidArgumentError(f"{name} must be an (escrow_id, SettleAction) tuple")
+    escrow_id, action = value
+    if not isinstance(action, SettleAction):
+        raise InvalidArgumentError(f"{name} action must be a SettleAction")
+    return scval.to_vec(
+        [u64(f"{name} escrow_id", escrow_id), scval.to_vec([scval.to_symbol(action.value)])]
     )
 
 
@@ -253,6 +300,51 @@ _KNOWN_FIELDS = {
 }
 
 
+def decode_pooled(value: xdr.SCVal) -> PooledData:
+    """``PooledData`` (a struct map). A missing ``release_deadline`` decodes as ``None``."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("PooledData must decode to a map")
+    try:
+        target = data["funding_target"]
+        deadline = data["funding_deadline"]
+        release = data.get("release_deadline")
+        if isinstance(target, bool) or not isinstance(target, int):
+            raise ValueError("PooledData.funding_target must be an int")
+        if isinstance(deadline, bool) or not isinstance(deadline, int):
+            raise ValueError("PooledData.funding_deadline must be an int")
+        if release is not None and (isinstance(release, bool) or not isinstance(release, int)):
+            raise ValueError("PooledData.release_deadline must be an int or None")
+        return PooledData(
+            funding_target=target,
+            funding_deadline=deadline,
+            release_deadline=release,
+        )
+    except KeyError as exc:
+        raise ValueError(f"PooledData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_contribution(value: xdr.SCVal) -> Contribution | None:
+    """``Option<Contribution>``: void is ``None``; a map decodes to ``Contribution``."""
+    if value.type == xdr.SCValType.SCV_VOID:
+        return None
+    data = to_native(value)
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("Contribution must decode to a map")
+    try:
+        amount = data["amount"]
+        refunded = data["refunded"]
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise ValueError("Contribution.amount must be an int")
+        if not isinstance(refunded, bool):
+            raise ValueError("Contribution.refunded must be a bool")
+        return Contribution(amount=amount, refunded=refunded)
+    except KeyError as exc:
+        raise ValueError(f"Contribution is missing field {exc.args[0]!r}") from exc
+
+
 def decode_escrow(value: xdr.SCVal) -> Escrow:
     """``EscrowData`` (a struct, so an ``SCMap`` keyed by field symbols)."""
     data = to_native(value)
@@ -285,6 +377,78 @@ def decode_escrow(value: xdr.SCVal) -> Escrow:
         )
     except KeyError as exc:
         raise ValueError(f"EscrowData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_schedule(value: xdr.SCVal) -> RecurringSchedule:
+    """``RecurringSchedule`` (a struct, so an ``SCMap`` keyed by field symbols)."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("RecurringSchedule must decode to a map")
+    try:
+        refund_after_seconds = data["refund_after_seconds"]
+        return RecurringSchedule(
+            payer=data["payer"],
+            payee=data["payee"],
+            token=data["token"],
+            amount=int(data["amount"]),
+            condition_ref=decode_native_string(data["condition_ref"]),
+            releaser=data["releaser"],
+            refund_after_seconds=None
+            if refund_after_seconds is None
+            else int(refund_after_seconds),
+            period_seconds=int(data["period_seconds"]),
+            total_periods=int(data["total_periods"]),
+            periods_funded=int(data["periods_funded"]),
+            next_due=int(data["next_due"]),
+            cancelled=bool(data["cancelled"]),
+        )
+    except KeyError as exc:
+        raise ValueError(f"RecurringSchedule is missing field {exc.args[0]!r}") from exc
+
+
+def decode_native_string(native: Any) -> str:
+    if isinstance(native, bytes):
+        native = native.decode()
+    if not isinstance(native, str):
+        raise ValueError(f"expected a string, got {type(native).__name__}")
+    return native
+
+
+def decode_u64_list(value: xdr.SCVal) -> list[int]:
+    """``Vec<u64>`` returned by ``create_escrows``."""
+    if value.type != xdr.SCValType.SCV_VEC or value.vec is None:
+        raise ValueError(f"expected a vector of u64, got {value.type}")
+    return [scval.from_uint64(item) for item in value.vec.sc_vec]
+
+
+def decode_settle_results(value: xdr.SCVal) -> list[ContractError | None]:
+    """``Vec<Result<(), Error>>`` returned by ``settle_many``.
+
+    ``Ok(())`` is void and ``Err`` is an ``SCV_ERROR`` carrying the contract code.
+    """
+    if value.type != xdr.SCValType.SCV_VEC or value.vec is None:
+        raise ValueError(f"expected a vector of results, got {value.type}")
+    results: list[ContractError | None] = []
+    for index, item in enumerate(value.vec.sc_vec):
+        if item.type == xdr.SCValType.SCV_VOID:
+            results.append(None)
+        elif (
+            item.type == xdr.SCValType.SCV_ERROR
+            and item.error is not None
+            and item.error.contract_code is not None
+        ):
+            results.append(contract_error(item.error.contract_code.uint32))
+        else:
+            raise ValueError(f"settle_many result {index} is neither Ok nor a contract error")
+    return results
+
+
+def decode_option_escrow_list(value: xdr.SCVal) -> list[Escrow | None]:
+    """``Vec<Option<EscrowData>>`` returned by ``get_escrows``."""
+    if value.type != xdr.SCValType.SCV_VEC:
+        raise ValueError(f"expected a vector of optional EscrowData, got {value.type}")
+    items = value.vec.sc_vec if value.vec is not None else []
+    return [None if item.type == xdr.SCValType.SCV_VOID else decode_escrow(item) for item in items]
 
 
 def _require_decoded_int(label: str, value: Any) -> int:

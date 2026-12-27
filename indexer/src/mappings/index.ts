@@ -1,6 +1,6 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import type { SorobanEvent } from "@subql/types-stellar";
-import { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
+import { Contribution, Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
 import {
   ESCROW_TOPIC_NAMESPACE,
   PARTIAL_TOPICS,
@@ -42,19 +42,110 @@ export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
   }
 }
 
-/** Applies a 12- or 13-field `ESCROW` snapshot. */
+/** Schema version a versioned `ESCROW` snapshot leads with (ADR 0017). */
+const SNAPSHOT_SCHEMA_V2 = 2;
+
+/** One lifecycle snapshot, decoded from any supported layout. */
+export interface DecodedSnapshot {
+  schemaVersion: 1 | 2;
+  payer: unknown;
+  payee: unknown;
+  token: unknown;
+  rawAmount: unknown;
+  conditionRef: unknown;
+  rawReleasers: unknown;
+  rawThreshold: unknown;
+  rawRefundAfter: unknown;
+  notifyPayee: unknown;
+  requiresAcceptance: unknown;
+  rawAcceptedAt: unknown;
+  status: unknown;
+  feeRecipient: unknown;
+  rawFeeBps: unknown;
+  /** Schema 2 only; `undefined` for schema-1 events, which never carried them. */
+  refundTo?: unknown;
+  rawReleaseNotBefore?: unknown;
+  rawPayees?: unknown;
+  rawAttester?: unknown;
+  rawSpender?: unknown;
+}
+
+/**
+ * Decodes an `ESCROW` payload in either layout, or returns `undefined` for a
+ * shape it does not recognise (never mis-reads one as the other):
+ *
+ * - schema 1: the unversioned flat tuple of 12 values, or 13 with the nested
+ *   `(fee_recipient, fee_bps)` pair (docs/adr/0010). Slot 0 is the payer.
+ * - schema 2 (issue #291, docs/adr/0017): `(2, (payer, payee, token, amount,
+ *   condition_ref, status), (releasers, threshold), (refund_after,
+ *   refund_to), (release_not_before, requires_acceptance, accepted_at,
+ *   notify_payee), payees, (fee_recipient, fee_bps), attester, spender)`. Trailing
+ *   values a later contract appends, at the top level or inside a group, are
+ *   ignored. A different leading version is rejected, not guessed at.
+ */
+export function decodeSnapshot(raw: unknown): DecodedSnapshot | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const lead = raw[0];
+  if (typeof lead === "number" || typeof lead === "bigint") {
+    if (Number(lead) !== SNAPSHOT_SCHEMA_V2 || raw.length < 8) return undefined;
+    const [, parties, auth, refund, release, rawPayees, fee, rawAttester, rawSpender] = raw;
+    if (!isGroup(parties, 6) || !isGroup(auth, 2) || !isGroup(refund, 2) || !isGroup(release, 4) || !isGroup(fee, 2)) return undefined;
+    const [payer, payee, token, rawAmount, conditionRef, status] = parties;
+    const [rawReleasers, rawThreshold] = auth;
+    const [rawRefundAfter, refundTo] = refund;
+    const [rawReleaseNotBefore, requiresAcceptance, rawAcceptedAt, notifyPayee] = release;
+    const [feeRecipient, rawFeeBps] = fee;
+    return { schemaVersion: 2, payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, feeRecipient, rawFeeBps, refundTo, rawReleaseNotBefore, rawPayees, rawAttester, rawSpender };
+  }
+  // 13 fields since the optional protocol fee was appended as one nested
+  // (recipient, bps) pair (docs/adr/0010); older 12-field events are still
+  // indexed fee-free.
+  if (raw.length !== 12 && raw.length !== 13) return undefined;
+  const [payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, rawFee] = raw;
+  const [feeRecipient, rawFeeBps] = Array.isArray(rawFee) ? rawFee : [null, null];
+  return { schemaVersion: 1, payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, feeRecipient, rawFeeBps };
+}
+
+function isGroup(value: unknown, minLength: number): value is unknown[] {
+  return Array.isArray(value) && value.length >= minLength;
+}
+
+/**
+ * Schema-2 payout shares as parallel arrays. An empty list is the ordinary
+ * single full share to `payee`, which the contract leaves implied.
+ */
+function decodePayees(raw: unknown, payee: string): { payees: string[]; basisPoints: number[] } | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  if (raw.length === 0) return { payees: [payee], basisPoints: [10_000] };
+  const payees: string[] = [];
+  const basisPoints: number[] = [];
+  for (const share of raw) {
+    if (!Array.isArray(share) || share.length < 2 || share[0] == null) return undefined;
+    const bps = toBigInt(share[1]);
+    if (bps === undefined) return undefined;
+    payees.push(String(share[0]));
+    basisPoints.push(Number(bps));
+  }
+  return { payees, basisPoints };
+}
+
+function attesterHex(raw: unknown): string | undefined {
+  if (raw == null) return undefined;
+  if (raw instanceof Uint8Array) return Array.from(raw, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return undefined;
+}
+
+/** Applies an `ESCROW` snapshot in any supported layout (see {@link decodeSnapshot}). */
 async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown): Promise<void> {
   const escrowId = toBigInt(rawId);
   if (escrowId === undefined) return;
 
-  const raw = scValToNative(event.value);
-  // 13 fields since the optional protocol fee was appended as one nested
-  // (recipient, bps) pair (docs/adr/0010); older 12-field events are still
-  // indexed fee-free.
-  if (!Array.isArray(raw) || (raw.length !== 12 && raw.length !== 13)) return;
-  const [payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, rawFee] = raw;
-  const [feeRecipient, rawFeeBps] = Array.isArray(rawFee) ? rawFee : [null, null];
+  const decoded = decodeSnapshot(scValToNative(event.value));
+  if (!decoded) return;
+  const { payer, payee, token, rawAmount, conditionRef, rawReleasers, rawThreshold, rawRefundAfter, notifyPayee, requiresAcceptance, rawAcceptedAt, status, feeRecipient, rawFeeBps } = decoded;
   if (typeof conditionRef !== "string" || typeof status !== "string" || typeof notifyPayee !== "boolean" || typeof requiresAcceptance !== "boolean" || !Array.isArray(rawReleasers)) return;
+  const shares = decoded.schemaVersion === 2 ? decodePayees(decoded.rawPayees, String(payee)) : undefined;
+  if (decoded.schemaVersion === 2 && (!shares || decoded.refundTo == null)) return;
 
   const ledger = eventLedger(event);
   if (ledger === null) return;
@@ -90,6 +181,14 @@ async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown
   record.acceptedAt = rawAcceptedAt == null ? undefined : toBigInt(rawAcceptedAt);
   record.feeRecipient = feeRecipient == null ? undefined : String(feeRecipient);
   record.feeBps = rawFeeBps == null ? undefined : toBigInt(rawFeeBps);
+  if (decoded.schemaVersion === 2) {
+    record.refundTo = String(decoded.refundTo);
+    record.releaseNotBefore = decoded.rawReleaseNotBefore == null ? undefined : toBigInt(decoded.rawReleaseNotBefore);
+    record.payees = shares?.payees;
+    record.payeeBasisPoints = shares?.basisPoints;
+    record.attester = attesterHex(decoded.rawAttester);
+    record.spender = decoded.rawSpender == null ? undefined : String(decoded.rawSpender);
+  }
   record.status = status;
   record.updatedLedger = ledger;
   await record.save();
@@ -114,23 +213,45 @@ async function applyPartial(event: SorobanEvent, action: PartialAction, rawId: u
   // Their partial events cannot be applied to a record that does not exist.
   if (!record) return;
 
+  // The paid split rides along in the history row for `settled`, so a split is
+  // visible without re-deriving it from the stored record.
+  const raw = scValToNative(event.value);
+  const values = Array.isArray(raw) ? raw : [];
+  // The `#[contractevent]` payload of `RefundDeadlineExtended` decodes to a
+  // map (its two non-topic fields), unlike the tuple payloads of the
+  // hand-published narrow events.
+  const map = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+
   // Ordering guard: SubQuery delivers events in chain order, but a replayed or
   // out-of-order older event must never overwrite fields a newer snapshot (or
   // newer partial event) already set.
   if (ledger >= record.updatedLedger) {
-    const raw = scValToNative(event.value);
-    const values = Array.isArray(raw) ? raw : [];
-    const applied = applyPartialFields(action, values, record);
+    const applied = applyPartialFields(action, values, map, record);
     if (!applied) return;
     record.updatedLedger = ledger;
     await record.save();
+    // Pooled escrows also keep one record per contributor (issue #595), under
+    // the same ordering guard as the escrow it belongs to.
+    if (action === "contrib" || action === "claimed") {
+      await applyContribution(event, action, escrowId, values, ledger);
+    }
   }
 
-  await recordEvent(event, escrowId, action, ledger);
+  const split = action === "settled"
+    ? { payeeAmount: toBigInt(values[0]), payerAmount: toBigInt(values[1]) }
+    : undefined;
+  await recordEvent(event, escrowId, action, ledger, split);
 }
 
 /** Applies one event's fields; returns false when the payload is malformed. */
-function applyPartialFields(action: PartialAction, values: unknown[], record: Escrow): boolean {
+function applyPartialFields(
+  action: PartialAction,
+  values: unknown[],
+  map: Record<string, unknown>,
+  record: Escrow,
+): boolean {
   switch (action) {
     case "pay_xfer": {
       if (values.length < 2) return false;
@@ -179,7 +300,82 @@ function applyPartialFields(action: PartialAction, values: unknown[], record: Es
       record.amount = remaining > 0n ? remaining : 0n;
       return true;
     }
+    case "settled": {
+      if (values.length < 2) return false;
+      const payeeAmount = toBigInt(values[0]);
+      const payerAmount = toBigInt(values[1]);
+      if (payeeAmount === undefined || payerAmount === undefined) return false;
+      // `settle` releases the escrow and reclaims its record (docs/adr/0013),
+      // publishing only `(settled, escrow_id)` with the paid split — no ESCROW
+      // snapshot. Mark the indexed record Released and keep the split visible
+      // both on the record and in the event history.
+      record.status = "Released";
+      record.payeeAmount = payeeAmount;
+      record.payerAmount = payerAmount;
+      return true;
+    }
+    case "refund_deadline_extended": {
+      const newDeadline = toBigInt(map.new_deadline);
+      if (newDeadline === undefined) return false;
+      // `extend_refund_after` only ever moves the deadline later, so applying
+      // the event's new_deadline keeps `refundAfter` truthful for
+      // "refund opens in…" reads served from the index.
+      record.refundAfter = newDeadline;
+      return true;
+    }
   }
+}
+
+/**
+ * Folds one `contrib` or `claimed` event into the contributor's record. The
+ * escrow's `amount` is only a running total, so who funded a pooled escrow and
+ * who has already claimed from a failed round would otherwise be lost.
+ *
+ * `contrib (payer, amount, funded)` carries the delta this payer added, not the
+ * pool total, so the record accumulates it. `claimed (contributor,
+ * refund_amount)` marks that contributor's record refunded.
+ */
+async function applyContribution(
+  event: SorobanEvent,
+  action: "contrib" | "claimed",
+  escrowId: bigint,
+  values: unknown[],
+  ledger: bigint,
+): Promise<void> {
+  if (values.length < 2) return;
+  const [rawContributor] = values;
+  if (rawContributor == null) return;
+
+  const contributor = String(rawContributor);
+  const delta = action === "contrib" ? toBigInt(values[1]) : undefined;
+  if (action === "contrib" && delta === undefined) return;
+
+  const id = contributionId(escrowId, contributor);
+  const record =
+    (await Contribution.get(id)) ?? new Contribution(id, escrowId, contributor, 0n, false, ledger);
+
+  // Replay protection: a replayed block must not add the same delta twice.
+  const eventId = `${event.txHash}-${event.id}`;
+  if (record.lastEventId === eventId) return;
+  // Same ledger-ordering guard as the escrow record: an older event must never
+  // move a record a newer event already applied.
+  if (ledger < record.updatedLedger) return;
+
+  record.escrowId = escrowId;
+  record.contributor = contributor;
+  if (delta === undefined) {
+    record.refunded = true;
+  } else {
+    record.amount = (record.amount ?? 0n) + delta;
+  }
+  record.updatedLedger = ledger;
+  record.lastEventId = eventId;
+  await record.save();
+}
+
+/** A contribution is keyed by the escrow and the contributing address. */
+function contributionId(escrowId: bigint, contributor: string): string {
+  return `${escrowId.toString()}-${contributor}`;
 }
 
 /** Replaces one releaser in place, keeping the set's order and uniqueness. */
@@ -301,10 +497,19 @@ async function applyScheduleCancel(scheduleId: bigint, values: unknown[], ledger
   await schedule.save();
 }
 
-async function recordEvent(event: SorobanEvent, escrowId: bigint, action: string, ledger: bigint): Promise<void> {
+async function recordEvent(
+  event: SorobanEvent,
+  escrowId: bigint,
+  action: string,
+  ledger: bigint,
+  split?: { payeeAmount?: bigint; payerAmount?: bigint },
+): Promise<void> {
   const timestamp = eventTimestamp(event);
   if (timestamp === null) return;
-  await new EscrowEvent(`${event.txHash}-${event.id}`, escrowId, action, event.txHash, ledger, timestamp).save();
+  const record = new EscrowEvent(`${event.txHash}-${event.id}`, escrowId, action, event.txHash, ledger, timestamp);
+  if (split?.payeeAmount !== undefined) record.payeeAmount = split.payeeAmount;
+  if (split?.payerAmount !== undefined) record.payerAmount = split.payerAmount;
+  await record.save();
 }
 
 /** The event's ledger close time from SubQuery's `ledgerClosedAt`, or null when absent/invalid. */

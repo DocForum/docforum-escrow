@@ -247,6 +247,60 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
 
 
+def test_recurring_schedule_funds_two_periods_then_cancels(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    token = os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC)
+    now = int(time.time())
+    # first_due and period_seconds are in the past, so both periods are due at once.
+    created = client.create_schedule(
+        payee=payee.public_key,
+        token=token,
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-sched",
+        period_seconds=30,
+        total_periods=3,
+        first_due=now - 300,
+        refund_after_seconds=3_600,
+    )
+    schedule = client.get_schedule(created.schedule_id)
+    assert schedule.payer == payer.public_key
+    assert schedule.periods_funded == 0
+    assert schedule.cancelled is False
+
+    # Default amount: total_periods x amount. live_until_ledger is a ledger
+    # sequence: ~1 000 ledgers (about 83 minutes) past the latest one.
+    live_until = client.server.get_latest_ledger().sequence + 1_000
+    client.approve_schedule_allowance(token, None, live_until, schedule_id=created.schedule_id)
+
+    # fund_next is permissionless: a keeper with no tie to the schedule signs.
+    keeper = EscrowClient(
+        client.contract_id,
+        network_passphrase=client.network_passphrase,
+        server=client.server,
+        signer=funded_keypair(),
+    )
+    first = keeper.fund_next(created.schedule_id)
+    second = keeper.fund_next(created.schedule_id)
+    assert first.escrow_id != second.escrow_id
+    for escrow_id in (first.escrow_id, second.escrow_id):
+        period = client.get_escrow(escrow_id)
+        assert period.status is EscrowStatus.FUNDED
+        assert period.payer == payer.public_key
+        assert period.payee == payee.public_key
+        assert period.amount == AMOUNT
+    assert client.get_schedule(created.schedule_id).periods_funded == 2
+
+    client.cancel_schedule(created.schedule_id)
+    assert client.get_schedule(created.schedule_id).cancelled is True
+    with pytest.raises(escrow.ScheduleCancelledError):
+        keeper.fund_next(created.schedule_id)
+    with pytest.raises(escrow.ScheduleCancelledError):
+        client.cancel_schedule(created.schedule_id)
+    # Period escrows already funded are independent of the cancelled schedule.
+    assert client.get_status(first.escrow_id) is EscrowStatus.FUNDED
+
+
 def test_event_history_created_and_released(client: EscrowClient, payee: Keypair) -> None:
     start_ledger = client.server.get_latest_ledger().sequence
     escrow_id = create(client, payee)
@@ -311,3 +365,107 @@ def test_streamed_escrow_withdraw_twice_and_refund(
     info_after_refund = client.get_vesting(escrow_id)
     assert info_after_refund.claimable_amount == 0
     assert info_after_refund.withdrawn_amount > after_second.withdrawn_amount
+
+
+# ── bulk reads (issue #570) ──
+
+
+def test_next_escrow_id_and_get_escrows_mixed_set(client: EscrowClient, payee: Keypair) -> None:
+    before = client.next_escrow_id()
+    funded_id = create(client, payee)
+    released_id = create(client, payee)
+    client.release(released_id)
+
+    after = client.next_escrow_id()
+    assert after > before
+    assert after >= max(funded_id, released_id) + 1
+
+    unknown_id = 2**63
+    query_ids = [released_id, funded_id, unknown_id]
+
+    bulk = client.get_escrows(query_ids)
+    assert list(bulk.keys()) == query_ids
+    assert bulk[released_id] is None
+    assert isinstance(bulk[funded_id], escrow.Escrow)
+    assert bulk[funded_id].amount == AMOUNT
+    assert bulk[unknown_id] is None
+
+    bulk_with_status = client.get_escrows(query_ids, with_status=True)
+    assert list(bulk_with_status.keys()) == query_ids
+    assert bulk_with_status[released_id] is EscrowStatus.RELEASED
+    assert isinstance(bulk_with_status[funded_id], escrow.Escrow)
+    assert bulk_with_status[funded_id].amount == AMOUNT
+    assert bulk_with_status[unknown_id] is None
+
+
+# ── pooled escrows (issue #563) ──
+
+
+def test_pooled_round_funds_and_releases(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    deadline = int(time.time()) + 3_600
+    escrow_id = client.create_pooled_escrow(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        funding_target=AMOUNT,
+        condition_ref="sdk-python-pooled",
+        funding_deadline=deadline,
+    ).escrow_id
+    assert client.get_pooled(escrow_id) == escrow.PooledData(AMOUNT, deadline)
+    assert client.get_contribution(escrow_id, payer.public_key) is None
+
+    client.contribute(escrow_id, 400)
+    with pytest.raises(escrow.FundingIncompleteError):
+        client.release(escrow_id)
+    client.contribute(escrow_id, AMOUNT - 400)
+    assert client.get_contribution(escrow_id, payer.public_key) == escrow.Contribution(
+        AMOUNT, False
+    )
+    assert client.get_contribution(escrow_id, payee.public_key) is None
+
+    client.release(escrow_id)
+    assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+def test_extend_deadline_then_rotate_releaser(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    releaser, replacement = funded_keypair(), funded_keypair()
+    deadline = int(time.time()) + 3_600
+    escrow_id = create(client, payee, releaser=releaser.public_key, refund_after=deadline)
+
+    client.extend_refund_after(escrow_id, deadline + 600, payer=payer, releaser=releaser)
+    assert client.get_escrow(escrow_id).refund_after == deadline + 600
+
+    client.rotate_releaser(escrow_id, replacement.public_key, releaser=releaser, payer=payer)
+    assert client.get_escrow(escrow_id).releasers == (replacement.public_key,)
+
+    # One account in both roles signs once.
+    own = create(client, payee, refund_after=deadline)
+    client.extend_refund_after(own, deadline + 600, payer=payer, releaser=payer)
+    client.rotate_releaser(own, replacement.public_key, releaser=payer, payer=payer)
+    assert client.get_escrow(own).releasers == (replacement.public_key,)
+
+
+def test_batch_create_twenty_then_mixed_settle(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    item = escrow.CreateItem(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-batch",
+        releaser=payer.public_key,
+    )
+    created = client.create_escrows([item] * 20)
+    assert len(set(created)) == 20
+
+    release, refund = escrow.SettleAction.RELEASE, escrow.SettleAction.REFUND
+    # 21 ops, so two chunks; the repeated id is already settled by then.
+    ops = [(i, release if n % 2 else refund) for n, i in enumerate(created)]
+    outcomes = client.settle_many([*ops, (created[0], release)])
+    assert [o.ok for o in outcomes] == [True] * 20 + [False]
+    assert isinstance(outcomes[-1].error, escrow.NotFundedError)
+    assert client.get_status(created[0]) is EscrowStatus.REFUNDED
+    assert client.get_status(created[1]) is EscrowStatus.RELEASED
