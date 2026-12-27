@@ -23,6 +23,12 @@ function canonicalBatchKey(escrowIds: readonly bigint[]): string {
  * - `contribution`  — `useContribution` for one contributor
  * - `contributions` — every contributor record of one escrow
  * - `settlementCheck` — `useSettlementCheck` for one action and caller
+ * - `schedule`      — `useSchedule` for one recurring schedule
+ * - `schedules`     — prefix covering every schedule query for a client
+ *
+ * Schedules have their own namespace (`"schedule"`, not `"escrow"`): a
+ * schedule id and an escrow id are unrelated numbers, so an escrow
+ * invalidation never refreshes a schedule by accident.
  */
 export const escrowKeys = {
   all: (clientKey: string) => ["docforum-escrow", "escrow", clientKey] as const,
@@ -39,4 +45,7 @@ export const escrowKeys = {
     ["docforum-escrow", "escrow", clientKey, escrowId.toString(), "contribution"] as const,
   settlementCheck: (clientKey: string, escrowId: bigint, action: "release" | "refund", caller: string) =>
     ["docforum-escrow", "escrow", clientKey, escrowId.toString(), "settlement", action, caller] as const,
+  schedules: (clientKey: string) => ["docforum-escrow", "schedule", clientKey] as const,
+  schedule: (clientKey: string, scheduleId: bigint) =>
+    ["docforum-escrow", "schedule", clientKey, scheduleId.toString()] as const,
 } as const;

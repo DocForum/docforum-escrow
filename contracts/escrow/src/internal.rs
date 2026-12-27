@@ -415,6 +415,8 @@ impl EscrowContract {
         // and the fee floors to at most 10 % of it.
         let payout = payee_amount.checked_sub(fee).ok_or(Error::InvalidFee)?;
 
+        Self::check_pool_balance(env, &data.token, data.amount)?;
+
         // Effects before interactions: the state write lands before any
         // token call, so a re-entrant token cannot see a still-`Funded`
         // escrow (threat model T4).
@@ -836,6 +838,23 @@ impl EscrowContract {
             if data.amount != pooled.funding_target {
                 return Err(Error::FundingIncomplete);
             }
+        }
+        Ok(())
+    }
+
+    /// Issue #38: every payout checks first that the contract still holds
+    /// `amount` of `token`. A clawback or a rebasing token can leave the
+    /// shared pool short after creation (threat model T5); without this the
+    /// payout fails with an opaque token error. On `PoolInsufficient` the
+    /// invocation rolls back and the escrow stays as it was.
+    pub(crate) fn check_pool_balance(
+        env: &Env,
+        token: &Address,
+        amount: i128,
+    ) -> Result<(), Error> {
+        let balance = token::Client::new(env, token).balance(&env.current_contract_address());
+        if balance < amount {
+            return Err(Error::PoolInsufficient);
         }
         Ok(())
     }

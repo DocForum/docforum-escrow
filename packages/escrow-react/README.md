@@ -243,6 +243,63 @@ const refund = useSettlementCheck(escrowId, { action: "refund", caller });
   `Funded`, stopping once the escrow reaches a terminal status.
 - It refetches when the escrow query updates (for example after acceptance).
 
+## `useSchedule(scheduleId)` and `useScheduleActions(signer)`
+
+Recurring schedules (`createSchedule`, `fundNext`, `cancelSchedule`,
+`approveScheduleAllowance` in the SDK) get a query hook and an actions hook.
+
+```tsx
+const { schedule, remainingPeriods, nextDueInMs, state } = useSchedule(scheduleId);
+// "3 of 12 periods funded, next due in 2 days"
+```
+
+`useSchedule` returns the React Query result plus the stored `RecurringSchedule`
+and three derived fields:
+
+- `remainingPeriods`: periods not yet funded (`0` once cancelled or complete);
+- `nextDueInMs`: milliseconds until the next period is due, floored at `0`
+  (`0` means due now; `undefined` once cancelled or complete);
+- `state`: `due`, `waiting`, `complete` or `cancelled` (the SDK's
+  `scheduleState`), and `isFinished` for the last two.
+
+The countdown uses **ledger time**, the clock `fund_next` compares against, not
+the browser clock: each poll reads `getLedgerTime()` with the schedule and the
+countdown between polls advances from that reading. It is advisory; the contract
+decides, and a due period can still fail on the payer's allowance or balance.
+The hook polls every `pollIntervalMs` (the provider's default, `0` disables) and
+**stops once the schedule is cancelled or complete**.
+
+```tsx
+const { createSchedule, approveScheduleAllowance, fundNext, cancelSchedule } =
+  useScheduleActions(signer);
+
+await approveScheduleAllowance({ token, amount, expirationLedger }); // its own step
+await createSchedule({ payee, token, amount, conditionRef, releaser, periodSeconds, totalPeriods, firstDue });
+
+// Keeper screen: permissionless, the signer only pays the fee.
+const result = await fundNext(scheduleId);
+if (result.status === "precondition" && result.error.code === "ScheduleTooEarly") {
+  // not due yet: show nextDueInMs instead of an error
+}
+```
+
+- `createSchedule` and `cancelSchedule` sign as the payer (the hook signer);
+  `fundNext` uses the signer as the fee `source`.
+- `approveScheduleAllowance` is a token call and stays a separate action so a UI
+  can show it as its own step; it changes no schedule state.
+- The contract refusing `fund_next` or `cancel_schedule` with `ScheduleTooEarly`,
+  `ScheduleComplete` or `ScheduleCancelled` resolves as
+  `{ status: "precondition", error }` with that `code` (like the escrow
+  preconditions); a rejected wallet prompt resolves as `{ status: "rejected" }`.
+- On success the schedule query is invalidated (`createSchedule` invalidates
+  every schedule; `fundNext` also refreshes escrow queries because it creates a
+  period escrow). Schedule keys (`escrowKeys.schedule` / `escrowKeys.schedules`)
+  live in their own namespace, so escrow invalidations never touch them.
+
+`EscrowClientLike` now also requires `getSchedule`, `getLedgerTime`,
+`createSchedule`, `fundNext`, `cancelSchedule` and `approveScheduleAllowance`
+(all on `EscrowClient`); a hand-written client needs them to type-check.
+
 ## `useEscrowTimeline(escrow)`
 
 ```tsx

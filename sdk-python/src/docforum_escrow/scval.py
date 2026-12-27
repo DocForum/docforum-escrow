@@ -15,9 +15,12 @@ from stellar_sdk import Address, scval, xdr
 
 from .errors import InvalidArgumentError, InvalidVestingScheduleError
 from .types import (
+    Contribution,
     Escrow,
     EscrowStatus,
     PayeeShare,
+    PooledData,
+    RecurringSchedule,
     SolvencyReport,
     VestingInfo,
     VestingSchedule,
@@ -77,6 +80,13 @@ def u64(name: str, value: Any) -> xdr.SCVal:
     if not 0 <= value <= U64_MAX:
         raise InvalidArgumentError(f"{name} is outside the u64 range")
     return scval.to_uint64(value)
+
+
+def u64_vec(name: str, values: Sequence[Any]) -> xdr.SCVal:
+    """A Soroban ``Vec<u64>`` (escrow id batches)."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise InvalidArgumentError(f"{name} must be a sequence of u64 ints")
+    return scval.to_vec([u64(f"{name}[{index}]", value) for index, value in enumerate(values)])
 
 
 def u32(name: str, value: Any) -> xdr.SCVal:
@@ -253,6 +263,51 @@ _KNOWN_FIELDS = {
 }
 
 
+def decode_pooled(value: xdr.SCVal) -> PooledData:
+    """``PooledData`` (a struct map). A missing ``release_deadline`` decodes as ``None``."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("PooledData must decode to a map")
+    try:
+        target = data["funding_target"]
+        deadline = data["funding_deadline"]
+        release = data.get("release_deadline")
+        if isinstance(target, bool) or not isinstance(target, int):
+            raise ValueError("PooledData.funding_target must be an int")
+        if isinstance(deadline, bool) or not isinstance(deadline, int):
+            raise ValueError("PooledData.funding_deadline must be an int")
+        if release is not None and (isinstance(release, bool) or not isinstance(release, int)):
+            raise ValueError("PooledData.release_deadline must be an int or None")
+        return PooledData(
+            funding_target=target,
+            funding_deadline=deadline,
+            release_deadline=release,
+        )
+    except KeyError as exc:
+        raise ValueError(f"PooledData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_contribution(value: xdr.SCVal) -> Contribution | None:
+    """``Option<Contribution>``: void is ``None``; a map decodes to ``Contribution``."""
+    if value.type == xdr.SCValType.SCV_VOID:
+        return None
+    data = to_native(value)
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("Contribution must decode to a map")
+    try:
+        amount = data["amount"]
+        refunded = data["refunded"]
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise ValueError("Contribution.amount must be an int")
+        if not isinstance(refunded, bool):
+            raise ValueError("Contribution.refunded must be a bool")
+        return Contribution(amount=amount, refunded=refunded)
+    except KeyError as exc:
+        raise ValueError(f"Contribution is missing field {exc.args[0]!r}") from exc
+
+
 def decode_escrow(value: xdr.SCVal) -> Escrow:
     """``EscrowData`` (a struct, so an ``SCMap`` keyed by field symbols)."""
     data = to_native(value)
@@ -285,6 +340,49 @@ def decode_escrow(value: xdr.SCVal) -> Escrow:
         )
     except KeyError as exc:
         raise ValueError(f"EscrowData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_schedule(value: xdr.SCVal) -> RecurringSchedule:
+    """``RecurringSchedule`` (a struct, so an ``SCMap`` keyed by field symbols)."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("RecurringSchedule must decode to a map")
+    try:
+        refund_after_seconds = data["refund_after_seconds"]
+        return RecurringSchedule(
+            payer=data["payer"],
+            payee=data["payee"],
+            token=data["token"],
+            amount=int(data["amount"]),
+            condition_ref=decode_native_string(data["condition_ref"]),
+            releaser=data["releaser"],
+            refund_after_seconds=None
+            if refund_after_seconds is None
+            else int(refund_after_seconds),
+            period_seconds=int(data["period_seconds"]),
+            total_periods=int(data["total_periods"]),
+            periods_funded=int(data["periods_funded"]),
+            next_due=int(data["next_due"]),
+            cancelled=bool(data["cancelled"]),
+        )
+    except KeyError as exc:
+        raise ValueError(f"RecurringSchedule is missing field {exc.args[0]!r}") from exc
+
+
+def decode_native_string(native: Any) -> str:
+    if isinstance(native, bytes):
+        native = native.decode()
+    if not isinstance(native, str):
+        raise ValueError(f"expected a string, got {type(native).__name__}")
+    return native
+
+
+def decode_option_escrow_list(value: xdr.SCVal) -> list[Escrow | None]:
+    """``Vec<Option<EscrowData>>`` returned by ``get_escrows``."""
+    if value.type != xdr.SCValType.SCV_VEC:
+        raise ValueError(f"expected a vector of optional EscrowData, got {value.type}")
+    items = value.vec.sc_vec if value.vec is not None else []
+    return [None if item.type == xdr.SCValType.SCV_VOID else decode_escrow(item) for item in items]
 
 
 def _require_decoded_int(label: str, value: Any) -> int:
