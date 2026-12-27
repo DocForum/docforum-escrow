@@ -160,6 +160,43 @@ function snapshotValue(fields: SnapshotFields = {}, options: { withFee?: boolean
   return vec(parts);
 }
 
+interface SnapshotV2Fields extends SnapshotFields {
+  refundTo?: string;
+  releaseNotBefore?: bigint | null;
+  payees?: [string, number][];
+  attester?: Uint8Array | null;
+  spender?: string | null;
+  extra?: xdr.ScVal[];
+}
+
+/** Builds a schema-2 `ESCROW` payload (issue #291, docs/adr/0017). */
+function snapshotV2Value(fields: SnapshotV2Fields = {}, version = 2): xdr.ScVal {
+  return vec([
+    u32(version),
+    vec([
+      address(fields.payer ?? PAYER),
+      address(fields.payee ?? PAYEE),
+      address(TOKEN),
+      i128(fields.amount ?? 1_000n),
+      text("invoice-1"),
+      symbol(fields.status ?? "Funded"),
+    ]),
+    vec([vec((fields.releasers ?? [RELEASER]).map(address)), u32(fields.threshold ?? 1)]),
+    vec([fields.refundAfter == null ? none() : u64(fields.refundAfter), address(fields.refundTo ?? PAYER)]),
+    vec([
+      fields.releaseNotBefore == null ? none() : u64(fields.releaseNotBefore),
+      bool(false),
+      fields.acceptedAt == null ? none() : u64(fields.acceptedAt),
+      bool(true),
+    ]),
+    vec((fields.payees ?? []).map(([who, bps]) => vec([address(who), u32(bps)]))),
+    vec([address(OTHER_PAYEE), u32(25)]),
+    fields.attester == null ? none() : xdr.ScVal.scvBytes(Buffer.from(fields.attester)),
+    fields.spender == null ? none() : address(fields.spender),
+    ...(fields.extra ?? []),
+  ]);
+}
+
 const CLOSE_TIME = "2026-01-01T00:00:00Z";
 
 function event(topic: unknown[], value: xdr.ScVal, ledger = 100, ledgerClosedAt = CLOSE_TIME): SorobanEvent {
@@ -297,6 +334,86 @@ describe("ESCROW snapshots", () => {
     await handleEscrowEvent(event(["ESCROW", "created", 3n], vec([symbol("short")])));
     expect(store.escrows.size).toBe(0);
     expect(store.events).toHaveLength(0);
+  });
+});
+
+describe("schema-2 ESCROW snapshots (issue #291)", () => {
+  const SPONSOR = account();
+
+  it("indexes every field, including refund_to and release_not_before", async () => {
+    const attester = new Uint8Array(32).fill(0xab);
+    await handleEscrowEvent(
+      event(
+        ["ESCROW", "created", 20n],
+        snapshotV2Value({ refundTo: SPONSOR, refundAfter: 5_000n, releaseNotBefore: 2_000n, attester, spender: OTHER_PAYEE }),
+      ),
+    );
+
+    expect(store.escrows.get("20")).toMatchObject({
+      payer: PAYER,
+      payee: PAYEE,
+      token: TOKEN,
+      amount: 1_000n,
+      conditionRef: "invoice-1",
+      releasers: [RELEASER],
+      threshold: 1n,
+      refundAfter: 5_000n,
+      refundTo: SPONSOR,
+      releaseNotBefore: 2_000n,
+      notifyPayee: true,
+      requiresAcceptance: false,
+      feeRecipient: OTHER_PAYEE,
+      feeBps: 25n,
+      // An empty share list is the implied single full share to the payee.
+      payees: [PAYEE],
+      payeeBasisPoints: [10_000],
+      attester: "ab".repeat(32),
+      spender: OTHER_PAYEE,
+      status: "Funded",
+    });
+    expect(store.events).toHaveLength(1);
+  });
+
+  it("keeps split payout shares in order", async () => {
+    await handleEscrowEvent(
+      event(["ESCROW", "created", 21n], snapshotV2Value({ payees: [[PAYEE, 6_000], [OTHER_PAYEE, 4_000]] })),
+    );
+
+    expect(store.escrows.get("21")).toMatchObject({
+      payees: [PAYEE, OTHER_PAYEE],
+      payeeBasisPoints: [6_000, 4_000],
+      releaseNotBefore: undefined,
+      attester: undefined,
+      spender: undefined,
+    });
+  });
+
+  it("ignores values a later schema appends", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 22n], snapshotV2Value({ extra: [u64(7n), bool(true)] })));
+
+    expect(store.escrows.get("22")).toMatchObject({ refundTo: PAYER, status: "Funded" });
+  });
+
+  it("rejects an unknown schema version instead of guessing", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 23n], snapshotV2Value({}, 3)));
+
+    expect(store.escrows.size).toBe(0);
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("rejects a schema-2 payload with a malformed group", async () => {
+    const broken = vec([u32(2), vec([address(PAYER)]), vec([]), vec([]), vec([]), vec([]), vec([]), none()]);
+    await handleEscrowEvent(event(["ESCROW", "created", 24n], broken));
+
+    expect(store.escrows.size).toBe(0);
+  });
+
+  it("lets a schema-1 event update a record a schema-2 event created", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 25n], snapshotV2Value({ refundTo: SPONSOR }), 100));
+    await handleEscrowEvent(event(["ESCROW", "released", 25n], snapshotValue({ status: "Released" }, { withFee: true }), 110));
+
+    // Schema 1 carries no refund_to, so the stored value is kept.
+    expect(store.escrows.get("25")).toMatchObject({ status: "Released", refundTo: SPONSOR, updatedLedger: 110n });
   });
 });
 
@@ -753,5 +870,89 @@ describe("contract golden snapshots (issue #615)", () => {
       expect(store.escrows.size).toBe(0);
       expect(store.events).toHaveLength(0);
     });
+  });
+});
+
+describe("settled and refund_deadline_extended (issue #593)", () => {
+  const mapEntry = (name: string, value: xdr.ScVal) =>
+    new xdr.ScMapEntry({ key: symbol(name), val: value });
+  const extensionPayload = (oldDeadline: bigint, newDeadline: bigint) =>
+    xdr.ScVal.scvMap([mapEntry("old_deadline", u64(oldDeadline)), mapEntry("new_deadline", u64(newDeadline))]);
+
+  it("applies settled: status Released plus the recorded payee/payer split", async () => {
+    seedEscrow(20n, { amount: 1_000n });
+
+    await handleEscrowEvent(partial("settled", 20n, [i128(600n), i128(400n)], 104));
+
+    expect(store.escrows.get("20")).toMatchObject({
+      status: "Released",
+      amount: 1_000n,
+      payeeAmount: 600n,
+      payerAmount: 400n,
+      updatedLedger: 104n,
+    });
+    expect(store.events.at(-1)).toMatchObject({
+      action: "settled",
+      escrowId: 20n,
+      ledger: 104n,
+      payeeAmount: 600n,
+      payerAmount: 400n,
+    });
+  });
+
+  it("applies refund_deadline_extended's new_deadline to refundAfter", async () => {
+    seedEscrow(21n, { refundAfter: 1_700_000_000n });
+
+    await handleEscrowEvent(
+      event(["refund_deadline_extended", 21n], extensionPayload(1_700_000_000n, 1_700_086_400n), 105),
+    );
+
+    expect(store.escrows.get("21")).toMatchObject({
+      refundAfter: 1_700_086_400n,
+      updatedLedger: 105n,
+    });
+    expect(store.events.at(-1)).toMatchObject({ action: "refund_deadline_extended", escrowId: 21n });
+  });
+
+  it("a replayed older settled event is recorded but cannot reopen or overwrite state", async () => {
+    seedEscrow(22n, { status: "Released", payeeAmount: 600n, payerAmount: 400n, updatedLedger: 200n });
+
+    await handleEscrowEvent(partial("settled", 22n, [i128(111n), i128(222n)], 150));
+
+    expect(store.escrows.get("22")).toMatchObject({
+      status: "Released",
+      payeeAmount: 600n,
+      payerAmount: 400n,
+      updatedLedger: 200n,
+    });
+    expect(store.events.at(-1)).toMatchObject({ action: "settled", ledger: 150n });
+  });
+
+  it("ignores malformed settled and extension payloads without touching the record", async () => {
+    seedEscrow(23n, { refundAfter: 1_700_000_000n });
+
+    await handleEscrowEvent(partial("settled", 23n, [i128(500n)], 106));
+    await handleEscrowEvent(
+      event(["refund_deadline_extended", 23n], xdr.ScVal.scvMap([mapEntry("old_deadline", u64(1_700_000_000n))]), 107),
+    );
+    await handleEscrowEvent(event(["refund_deadline_extended", 23n], vec([symbol("not_a_map")]), 108));
+
+    expect(store.escrows.get("23")).toMatchObject({
+      status: "Funded",
+      refundAfter: 1_700_000_000n,
+      updatedLedger: 100n,
+    });
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("skips settled and extension events for escrows created before the start ledger", async () => {
+    await expect(
+      handleEscrowEvent(partial("settled", 98n, [i128(1n), i128(2n)])),
+    ).resolves.toBeUndefined();
+    await expect(
+      handleEscrowEvent(event(["refund_deadline_extended", 98n], extensionPayload(1n, 2n))),
+    ).resolves.toBeUndefined();
+    expect(store.escrows.size).toBe(0);
+    expect(store.events).toHaveLength(0);
   });
 });

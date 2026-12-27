@@ -29,6 +29,7 @@ function canonicalBatchKey(escrowIds: readonly bigint[]): string {
  * Schedules have their own namespace (`"schedule"`, not `"escrow"`): a
  * schedule id and an escrow id are unrelated numbers, so an escrow
  * invalidation never refreshes a schedule by accident.
+ * - `vesting`       — `useVesting` (streamed escrow vesting state)
  */
 export const escrowKeys = {
   all: (clientKey: string) => ["docforum-escrow", "escrow", clientKey] as const,
@@ -48,4 +49,6 @@ export const escrowKeys = {
   schedules: (clientKey: string) => ["docforum-escrow", "schedule", clientKey] as const,
   schedule: (clientKey: string, scheduleId: bigint) =>
     ["docforum-escrow", "schedule", clientKey, scheduleId.toString()] as const,
+  vesting: (clientKey: string, escrowId: bigint) =>
+    ["docforum-escrow", "escrow", clientKey, escrowId.toString(), "vesting"] as const,
 } as const;
