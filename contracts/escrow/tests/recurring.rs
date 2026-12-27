@@ -179,6 +179,10 @@ fn max_get_schedules_fits_mainnet_limits() {
     let contract_id = deploy(&env);
     let client = EscrowContractClient::new(&env, &contract_id);
     let long_ref = String::from_str(&env, &"r".repeat(64));
+    // Latest first_due whose last period still fits in u64 (create_schedule
+    // rejects overflowing schedules).
+    let last_period_offset = u64::from(u32::MAX - 1);
+    let first_due = u64::MAX - last_period_offset;
     let mut ids = Vec::new(&env);
     for _ in 0..MAX_GET_SCHEDULES {
         ids.push_back(client.create_schedule(
@@ -189,9 +193,9 @@ fn max_get_schedules_fits_mainnet_limits() {
             &long_ref,
             &releaser,
             &Some(u64::MAX),
-            &u64::MAX,
+            &1,
             &u32::MAX,
-            &u64::MAX,
+            &first_due,
         ));
     }
 
