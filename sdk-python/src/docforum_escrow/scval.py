@@ -79,6 +79,13 @@ def u64(name: str, value: Any) -> xdr.SCVal:
     return scval.to_uint64(value)
 
 
+def u64_vec(name: str, values: Sequence[Any]) -> xdr.SCVal:
+    """A Soroban ``Vec<u64>`` (escrow id batches)."""
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise InvalidArgumentError(f"{name} must be a sequence of u64 ints")
+    return scval.to_vec([u64(f"{name}[{index}]", value) for index, value in enumerate(values)])
+
+
 def u32(name: str, value: Any) -> xdr.SCVal:
     value = _require_int(name, value)
     if not 0 <= value <= U32_MAX:
@@ -285,6 +292,14 @@ def decode_escrow(value: xdr.SCVal) -> Escrow:
         )
     except KeyError as exc:
         raise ValueError(f"EscrowData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_option_escrow_list(value: xdr.SCVal) -> list[Escrow | None]:
+    """``Vec<Option<EscrowData>>`` returned by ``get_escrows``."""
+    if value.type != xdr.SCValType.SCV_VEC:
+        raise ValueError(f"expected a vector of optional EscrowData, got {value.type}")
+    items = value.vec.sc_vec if value.vec is not None else []
+    return [None if item.type == xdr.SCValType.SCV_VOID else decode_escrow(item) for item in items]
 
 
 def _require_decoded_int(label: str, value: Any) -> int:

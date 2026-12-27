@@ -11,14 +11,15 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use docforum_escrow::{
-    DataKey, Error, EscrowContract, EscrowContractClient, EscrowStatus, PayeeShare,
-    VestingSchedule, ESCROW_EXTEND_TO, ESCROW_GRACE_PERIOD_LEDGERS, MAX_CONDITION_REF_LEN,
-    MAX_GET_ESCROWS, MAX_PAYEES,
+    DataKey, Error, EscrowContract, EscrowContractClient, EscrowData, EscrowStatus,
+    MilestoneTranche, PayeeShare, StoredEscrow, VestingSchedule, ESCROW_EXTEND_TO,
+    ESCROW_GRACE_PERIOD_LEDGERS, MAX_CONDITION_REF_LEN, MAX_GET_ESCROWS, MAX_PAYEES,
 };
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype,
-    testutils::{storage::Persistent as _, Address as _, IssuerFlags, Ledger as _},
+    testutils::{storage::Persistent as _, Address as _, Events as _, IssuerFlags, Ledger as _},
     token::{StellarAssetClient, TokenClient},
+    xdr::{ContractEventBody, ScVal},
     Address, Env, String, Vec,
 };
 
@@ -543,4 +544,342 @@ fn settle_zero_does_not_call_the_payee() {
     let id = create_notified(&f, &hook_id);
     f.client.settle(&id, &f.releaser, &0);
     assert_eq!(f.token.balance(&f.payer), 1_000_000);
+}
+
+// --- Milestone escrows (issue #21) and `create_escrow_from` (issue #116) ---
+//
+// No public entry point can create a milestone escrow with a release time, a
+// pending acceptance or an inconsistent schedule, so those guards are only
+// reachable through a record written by another build. The tests below write
+// such a record directly, to prove that the guards hold if one ever exists.
+
+fn create_milestones(
+    f: &Fixture<'_>,
+    payee: &Address,
+    amounts: &[i128],
+    fee: Option<(&Address, u32)>,
+    refund_after: Option<u64>,
+    notify_payee: bool,
+) -> u64 {
+    let mut schedule = Vec::new(&f.env);
+    for amount in amounts {
+        schedule.push_back(*amount);
+    }
+    f.client.create_milestone_escrow(
+        &f.payer,
+        payee,
+        &f.token_id,
+        &amounts.iter().sum(),
+        &cref(&f.env, "milestones"),
+        &f.releaser,
+        &refund_after,
+        &notify_payee,
+        &None,
+        &fee.map(|(recipient, _)| recipient.clone()),
+        &fee.map(|(_, bps)| bps),
+        &schedule,
+    )
+}
+
+/// Rewrites an escrow's stored record in place.
+fn edit_record(f: &Fixture<'_>, id: u64, edit: impl FnOnce(&mut EscrowData)) {
+    let mut data = f.client.get_escrow(&id);
+    edit(&mut data);
+    f.env.as_contract(&f.contract_id, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Escrow(id), &StoredEscrow::V2(data));
+    });
+}
+
+/// Rewrites the first tranche's amount, leaving the escrow's own amount alone.
+fn edit_first_tranche(f: &Fixture<'_>, id: u64, amount: i128) {
+    let mut tranches = f.client.get_milestones(&id);
+    tranches.set(
+        0,
+        MilestoneTranche {
+            amount,
+            released: false,
+        },
+    );
+    f.env.as_contract(&f.contract_id, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Milestones(id), &tranches);
+    });
+}
+
+#[test]
+fn a_milestone_cannot_be_released_before_the_release_time() {
+    // Kills milestones.rs `timestamp() < release_time` -> `==`, `>`, `<=`.
+    let f = setup(&[]);
+    let id = create_milestones(&f, &f.payee, &[200, 300], None, None, false);
+    edit_record(&f, id, |data| data.release_not_before = Some(5_000));
+
+    f.env.ledger().set_timestamp(4_999);
+    assert_eq!(
+        f.client.try_release_milestone(&id, &0, &f.releaser),
+        Err(Ok(Error::ReleaseTooEarly))
+    );
+    assert_eq!(f.token.balance(&f.payee), 0);
+
+    // The release time itself is allowed, and so is any later time.
+    f.env.ledger().set_timestamp(5_000);
+    f.client.release_milestone(&id, &0, &f.releaser);
+    f.env.ledger().set_timestamp(5_001);
+    f.client.release_milestone(&id, &1, &f.releaser);
+    assert_eq!(f.token.balance(&f.payee), 500);
+}
+
+#[test]
+fn a_milestone_cannot_be_released_before_a_required_acceptance() {
+    let f = setup(&[]);
+    let id = create_milestones(&f, &f.payee, &[200, 300], None, None, false);
+    edit_record(&f, id, |data| {
+        data.requires_acceptance = true;
+        data.accepted_at = None;
+    });
+    assert_eq!(
+        f.client.try_release_milestone(&id, &0, &f.releaser),
+        Err(Ok(Error::AcceptanceRequired))
+    );
+    assert_eq!(f.token.balance(&f.payee), 0);
+}
+
+#[test]
+fn a_stored_record_with_a_terminal_status_can_never_pay_out() {
+    // Settlement removes the record, so `load` normally answers first. A
+    // record that is still stored must be refused on its status alone.
+    // Kills internal.rs `check_active` -> `Ok(())`.
+    for status in [
+        EscrowStatus::Released,
+        EscrowStatus::Refunded,
+        EscrowStatus::Cancelled,
+    ] {
+        let f = setup(&[]);
+        let plain = f.create(&f.payee, 400, None);
+        let staged = create_milestones(&f, &f.payee, &[200, 300], None, None, false);
+        for id in [plain, staged] {
+            edit_record(&f, id, |data| data.status = status.clone());
+            assert_eq!(
+                f.client.try_release(&id, &f.releaser),
+                Err(Ok(Error::NotFunded))
+            );
+            assert_eq!(
+                f.client.try_refund(&id, &f.releaser),
+                Err(Ok(Error::NotFunded))
+            );
+        }
+        assert_eq!(
+            f.client.try_release_milestone(&staged, &0, &f.releaser),
+            Err(Ok(Error::NotFunded))
+        );
+        assert_eq!(f.token.balance(&f.payee), 0);
+        assert_eq!(f.token.balance(&f.contract_id), 900);
+    }
+}
+
+#[test]
+fn a_milestone_with_an_impossible_amount_is_refused() {
+    // Kills milestones.rs `amount <= 0 || amount > data.amount` -> `&&`.
+    for amount in [0, -1, 501] {
+        let f = setup(&[]);
+        let id = create_milestones(&f, &f.payee, &[200, 300], None, None, false);
+        edit_first_tranche(&f, id, amount);
+        assert_eq!(
+            f.client.try_release_milestone(&id, &0, &f.releaser),
+            Err(Ok(Error::Overflow))
+        );
+        assert_eq!(f.token.balance(&f.contract_id), 500);
+        assert_eq!(f.client.solvency(&f.token_id), (500, 500));
+    }
+}
+
+#[test]
+fn a_milestone_schedule_that_does_not_add_up_is_refused() {
+    // Kills milestones.rs `(..) || (..)` -> `&&` in the remainder check.
+    // Too small a final tranche would strand funds in a closed escrow.
+    let f = setup(&[]);
+    let id = create_milestones(&f, &f.payee, &[500], None, None, false);
+    edit_first_tranche(&f, id, 200);
+    assert_eq!(
+        f.client.try_release_milestone(&id, &0, &f.releaser),
+        Err(Ok(Error::Overflow))
+    );
+    assert_eq!(f.token.balance(&f.contract_id), 500);
+
+    // Too large a tranche would leave nothing for the ones still unreleased.
+    let f = setup(&[]);
+    let id = create_milestones(&f, &f.payee, &[200, 300], None, None, false);
+    edit_first_tranche(&f, id, 500);
+    assert_eq!(
+        f.client.try_release_milestone(&id, &0, &f.releaser),
+        Err(Ok(Error::Overflow))
+    );
+    assert_eq!(f.token.balance(&f.contract_id), 500);
+}
+
+#[test]
+fn a_milestone_fee_that_rounds_to_zero_is_not_transferred() {
+    // Kills milestones.rs `fee > 0` -> `>=`: 1 % of 50 floors to 0, so a fee
+    // recipient that cannot receive must not block the payee.
+    let f = setup(&[]);
+    let recipient = Address::generate(&f.env);
+    f.asset.set_authorized(&recipient, &false);
+    let id = create_milestones(
+        &f,
+        &f.payee,
+        &[50, 60],
+        Some((&recipient, 100)),
+        None,
+        false,
+    );
+    f.client.release_milestone(&id, &0, &f.releaser);
+    assert_eq!(f.token.balance(&f.payee), 50);
+    assert_eq!(f.token.balance(&recipient), 0);
+}
+
+#[test]
+fn a_milestone_payout_of_zero_is_not_transferred() {
+    // Kills milestones.rs `payout > 0` -> `>=`. Creation caps the fee at
+    // 10 %, so only a stored 100 % fee leaves the payee with nothing.
+    let f = setup(&[]);
+    let recipient = Address::generate(&f.env);
+    let id = create_milestones(
+        &f,
+        &f.payee,
+        &[200, 300],
+        Some((&recipient, 100)),
+        None,
+        false,
+    );
+    edit_record(&f, id, |data| data.fee_bps = Some(10_000));
+    f.asset.set_authorized(&f.payee, &false);
+    f.client.release_milestone(&id, &0, &f.releaser);
+    assert_eq!(f.token.balance(&recipient), 200);
+    assert_eq!(f.token.balance(&f.payee), 0);
+}
+
+#[test]
+fn each_milestone_release_notifies_an_opted_in_payee_with_its_net_payout() {
+    // Kills milestones.rs deleting the callback's `Ok(Ok(()))` arm.
+    let f = setup(&[]);
+    f.burn_id_zero();
+    let hook_id = f.env.register(SettleHook, ());
+    let hook = SettleHookClient::new(&f.env, &hook_id);
+    let recipient = Address::generate(&f.env);
+    let id = create_milestones(
+        &f,
+        &hook_id,
+        &[200, 300],
+        Some((&recipient, 1_000)),
+        None,
+        true,
+    );
+    f.client.release_milestone(&id, &0, &f.releaser);
+    assert_eq!(hook.last(), (id, 180));
+
+    // A rejecting payee reverts the whole release.
+    hook.reject(&true);
+    assert_eq!(
+        f.client.try_release_milestone(&id, &1, &f.releaser),
+        Err(Ok(Error::CallbackFailed))
+    );
+    assert_eq!(f.token.balance(&hook_id), 180);
+    assert_eq!(f.client.get_status(&id), EscrowStatus::PartiallyReleased);
+
+    hook.reject(&false);
+    f.client.release_milestone(&id, &1, &f.releaser);
+    assert_eq!(hook.last(), (id, 270));
+}
+
+/// The action of each `("ESCROW", action, id)` state event the escrow contract
+/// published in the last invocation.
+fn state_event_actions(f: &Fixture<'_>) -> std::vec::Vec<std::string::String> {
+    let is_escrow =
+        |topic: &ScVal| matches!(topic, ScVal::Symbol(name) if name.0.as_slice() == b"ESCROW");
+    f.env
+        .events()
+        .all()
+        .filter_by_contract(&f.contract_id)
+        .events()
+        .iter()
+        .filter_map(|event| {
+            let ContractEventBody::V0(body) = &event.body;
+            match body.topics.as_slice() {
+                [first, ScVal::Symbol(action), ..] if is_escrow(first) => {
+                    Some(action.0.to_utf8_string_lossy())
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_final_milestone_announces_the_escrow_as_released() {
+    // Kills milestones.rs `if !any_unreleased` -> `if any_unreleased` around
+    // the terminal event: an indexer must not see a part-paid escrow as done.
+    let f = setup(&[]);
+    let id = create_milestones(&f, &f.payee, &[200, 300], None, None, false);
+    f.client.release_milestone(&id, &0, &f.releaser);
+    assert!(state_event_actions(&f).is_empty());
+    f.client.release_milestone(&id, &1, &f.releaser);
+    assert_eq!(state_event_actions(&f), ["released"]);
+}
+
+#[test]
+fn milestone_schedule_ttl_covers_a_far_refund_deadline() {
+    // Kills storage.rs `extend_milestones_ttl` -> `()` and its
+    // `seconds / 5` -> `%`, `*`. 20 000 000 s is 4 000 000 ledgers, past the
+    // 180-day floor and short of the network maximum.
+    let f = setup(&[]);
+    let seconds = 20_000_000_u64;
+    let id = create_milestones(
+        &f,
+        &f.payee,
+        &[200, 300],
+        None,
+        Some(1_000 + seconds),
+        false,
+    );
+    let expected = 4_000_000 + ESCROW_GRACE_PERIOD_LEDGERS;
+    assert!(expected > ESCROW_EXTEND_TO);
+    let ttl = f.env.as_contract(&f.contract_id, || {
+        f.env
+            .storage()
+            .persistent()
+            .get_ttl(&DataKey::Milestones(id))
+    });
+    assert_eq!(ttl, expected);
+}
+
+#[test]
+fn create_escrow_from_needs_the_consent_of_a_notified_payee() {
+    // Kills internal.rs `&payee != spender` -> `==`: an opted-in payee must
+    // authorize, unless it is the spender, who has authorized already.
+    let f = setup(&[]);
+    let spender = Address::generate(&f.env);
+    f.token.approve(&f.payer, &spender, &1_000, &1_000);
+    for payee in [&f.payee, &spender] {
+        f.client.create_escrow_from(
+            &spender,
+            &f.payer,
+            payee,
+            &f.token_id,
+            &100,
+            &cref(&f.env, "from-notify"),
+            &f.releaser,
+            &None,
+            &true,
+            &None,
+            &None,
+        );
+        let signers = f.env.auths();
+        assert!(signers.iter().any(|(address, _)| address == &spender));
+        assert!(signers.iter().any(|(address, _)| address == payee));
+        assert!(!signers.iter().any(|(address, _)| address == &f.payer));
+    }
 }

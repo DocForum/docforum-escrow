@@ -6,6 +6,7 @@ const ESCROW_STATUSES: ReadonlySet<string> = new Set<EscrowStatus>([
   "Released",
   "Refunded",
   "Cancelled",
+  "PartiallyReleased",
 ]);
 
 function fail(field: string, expected: string, value: unknown): never {
@@ -14,6 +15,10 @@ function fail(field: string, expected: string, value: unknown): never {
 
 function asString(value: unknown, field: string): string {
   return typeof value === "string" ? value : fail(field, "a string", value);
+}
+
+function asOptionalString(value: unknown, field: string): string | undefined {
+  return value === undefined || value === null ? undefined : asString(value, field);
 }
 
 function asBigInt(value: unknown, field: string): bigint {
@@ -30,6 +35,10 @@ function asNumber(value: unknown, field: string): number {
   return typeof value === "number" && Number.isSafeInteger(value)
     ? value
     : fail(field, "an integer", value);
+}
+
+function asOptionalNumber(value: unknown, field: string): number | undefined {
+  return value === undefined || value === null ? undefined : asNumber(value, field);
 }
 
 function asBoolean(value: unknown, field: string): boolean {
@@ -84,6 +93,8 @@ export function decodeEscrowDataFromScVal(value: xdr.ScVal): Escrow {
     releaseNotBefore: asOptionalBigInt(record.release_not_before, "release_not_before"),
     notifyPayee: asBoolean(record.notify_payee, "notify_payee"),
     refundTo: asString(record.refund_to, "refund_to"),
+    feeRecipient: asOptionalString(record.fee_recipient, "fee_recipient"),
+    feeBps: asOptionalNumber(record.fee_bps, "fee_bps"),
     // Deployments that predate the acceptance gate (issue #25) store neither
     // field; they behave as "no gate, never accepted".
     requiresAcceptance:

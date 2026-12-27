@@ -35,6 +35,10 @@ breaking SDK change even if the Go method names stay the same, because callers
 depend on field availability and semantics. Bump the minor version and update
 `README.md` plus the contract tests in the same change.
 
+The additive `UniqueRef` field and `GetUniqueEscrow` method are a public API
+minor change. The first release containing them should use the next minor
+version, `sdk-go/v0.2.0`; feature PRs do not create release tags.
+
 ## Release checklist
 
 1. Update `sdk-go/README.md` if the public surface changed.
