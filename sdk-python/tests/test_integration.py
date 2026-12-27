@@ -1,8 +1,8 @@
-"""Live testnet integration tests. Kept out of default runs and CI.
+"""Integration tests against a deployed escrow contract.
 
-Same policy as the TypeScript SDK's ``sdk/tests/testnet-integration.test.ts``:
-it depends on testnet liveness and Friendbot's rate limits, so it never gates
-a PR. Run it with::
+Kept out of the default pytest run. CI runs them against a local quickstart
+(``.github/workflows/sdk-python.yml``); the testnet variant is run by hand.
+Run it with::
 
     cd sdk-python
     ESCROW_INTEGRATION=1 pytest -m integration -v
@@ -247,6 +247,16 @@ def test_transfer_payee_then_release(client: EscrowClient, payer: Keypair, payee
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
 
 
+def test_event_history_created_and_released(client: EscrowClient, payee: Keypair) -> None:
+    start_ledger = client.server.get_latest_ledger().sequence
+    escrow_id = create(client, payee)
+    client.release(escrow_id)
+    events = list(client.iter_events(start_ledger=start_ledger, escrow_id=escrow_id))
+    event_types = [event.type for event in events]
+    assert "created" in event_types
+    assert "released" in event_types
+
+
 def test_streamed_escrow_withdraw_twice_and_refund(
     client: EscrowClient, payer: Keypair, payee: Keypair
 ) -> None:
@@ -284,6 +294,51 @@ def test_streamed_escrow_withdraw_twice_and_refund(
     assert after_second.withdrawn_amount == first.amount + second.amount
     assert after_second.withdrawn_amount < AMOUNT
 
-    # Releaser (payer) refunds the remaining unvested balance.
+    # Wait for a later ledger to vest more than was withdrawn. Soroban
+    # simulates against the latest closed ledger: refunding while claimable is
+    # still 0 omits the payee transfer from the footprint, and the submitted
+    # transaction then traps once more has vested.
+    deadline = time.monotonic() + 60
+    while client.get_vesting(escrow_id).claimable_amount == 0:
+        if time.monotonic() >= deadline:
+            pytest.fail("no new funds vested before refund")
+        time.sleep(2)
+
+    # Releaser (payer) refunds: the contract pays the vested but unwithdrawn
+    # remainder to the payee and returns only the unvested balance.
     client.refund(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.REFUNDED
+    info_after_refund = client.get_vesting(escrow_id)
+    assert info_after_refund.claimable_amount == 0
+    assert info_after_refund.withdrawn_amount > after_second.withdrawn_amount
+
+
+# ── bulk reads (issue #570) ──
+
+
+def test_next_escrow_id_and_get_escrows_mixed_set(client: EscrowClient, payee: Keypair) -> None:
+    before = client.next_escrow_id()
+    funded_id = create(client, payee)
+    released_id = create(client, payee)
+    client.release(released_id)
+
+    after = client.next_escrow_id()
+    assert after > before
+    assert after >= max(funded_id, released_id) + 1
+
+    unknown_id = 2**63
+    query_ids = [released_id, funded_id, unknown_id]
+
+    bulk = client.get_escrows(query_ids)
+    assert list(bulk.keys()) == query_ids
+    assert bulk[released_id] is None
+    assert isinstance(bulk[funded_id], escrow.Escrow)
+    assert bulk[funded_id].amount == AMOUNT
+    assert bulk[unknown_id] is None
+
+    bulk_with_status = client.get_escrows(query_ids, with_status=True)
+    assert list(bulk_with_status.keys()) == query_ids
+    assert bulk_with_status[released_id] is EscrowStatus.RELEASED
+    assert isinstance(bulk_with_status[funded_id], escrow.Escrow)
+    assert bulk_with_status[funded_id].amount == AMOUNT
+    assert bulk_with_status[unknown_id] is None

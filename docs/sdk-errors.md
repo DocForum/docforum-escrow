@@ -76,6 +76,11 @@ state-machine rejections where repeating the same call cannot succeed.
 | 59 | `InvalidSchedule` | `InvalidScheduleError` | A schedule with a zero period or zero total periods (issue #115). | No |
 | 60 | `DuplicateConditionRef` | `DuplicateConditionRefError` | A uniqueness-enabled creation used an already-indexed pair. Use `get_unique_escrow` to recover the original escrow id. | No |
 | 61 | `InvalidReleaseDeadline` | `InvalidReleaseDeadlineError` | The release deadline was not strictly after the funding deadline at creation (issue #288). | No |
+| 2100 | `NotMilestone` | `ContractError` | `release_milestone` or `get_milestones` called on an escrow without a milestone schedule (issue #21). | No |
+| 2101 | `InvalidMilestoneSchedule` | `ContractError` | Milestone schedule is empty, exceeds `MAX_MILESTONES`, has a non-positive tranche, overflows, or does not sum to `amount` (issue #21). | No |
+| 2102 | `InvalidMilestoneIndex` | `ContractError` | Milestone tranche index is out of bounds (issue #21). | No |
+| 2103 | `MilestoneAlreadyReleased` | `ContractError` | The requested milestone tranche was already released (issue #21). | No |
+| 2104 | `MilestoneTopUpUnsupported` | `ContractError` | Milestone escrows have a fixed schedule total; `top_up` is rejected (issue #21). | No |
 <!-- END GENERATED CONTRACT ERRORS -->
 
 ## SDK and RPC errors

@@ -13,6 +13,7 @@ pub enum EscrowStatus {
     Released,
     Refunded,
     Cancelled,
+    PartiallyReleased,
 }
 
 /// A direct release recipient and its share in basis points.
@@ -45,6 +46,7 @@ pub struct EscrowData {
     pub fee_recipient: Option<Address>,
     pub fee_bps: Option<u32>,
     pub attester: Option<BytesN<32>>,
+    pub spender: Option<Address>,
 }
 
 /// Errors returned by the escrow contract.
@@ -194,6 +196,20 @@ pub enum Error {
     AllowanceExhausted = 58,
     /// A schedule with a zero period or zero total periods (issue #115).
     InvalidSchedule = 59,
+    /// A uniqueness-enabled creation reused a (payer, condition_ref) pair.
+    DuplicateConditionRef = 60,
+    /// The release deadline is not strictly after the funding deadline.
+    InvalidReleaseDeadline = 61,
+    /// `release_milestone` or `get_milestones` on an escrow without milestones.
+    NotMilestone = 2100,
+    /// Milestone schedule is empty, exceeds `MAX_MILESTONES`, has a non-positive tranche, overflows, or does not sum to `amount`.
+    InvalidMilestoneSchedule = 2101,
+    /// Milestone tranche index is out of bounds.
+    InvalidMilestoneIndex = 2102,
+    /// The requested milestone tranche was already released.
+    MilestoneAlreadyReleased = 2103,
+    /// Milestone escrows have a fixed schedule total; `top_up` is rejected.
+    MilestoneTopUpUnsupported = 2104,
 }
 
 /// The stable cross-contract surface for the escrow's core lifecycle.

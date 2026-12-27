@@ -61,7 +61,7 @@ except NotFundedError as err:
     print(err.code, err.contract_error)      # 4 NotFunded
 ```
 
-Reads (`get_status`, `get_escrow`) work without a signer; they only simulate.
+Reads (`get_status`, `get_escrow`, `get_escrows`, `next_escrow_id`) work without a signer; they only simulate.
 
 ## Public API
 
@@ -80,6 +80,9 @@ client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
 client.get_status(escrow_id) -> EscrowStatus
 client.get_escrow(escrow_id) -> Escrow
 client.get_unique_escrow(payer, condition_ref) -> int | None
+client.next_escrow_id() -> int               # next id a creation call will assign (0 on untouched contract)
+client.get_escrows(ids, *, with_status=False)
+    -> dict[int, Escrow | None]              # or dict[int, Escrow | EscrowStatus | None] with with_status=True
 
 # Integrator checks: simulation-only and signer-free, like get_status.
 client.version() -> str                      # e.g. "3.1.0"; VersionUnavailableError on old deployments
@@ -265,6 +268,33 @@ Differences from the TypeScript SDK:
 - Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
   included; read on-chain state with `get_vesting`.
 
+### Bulk reads
+
+`next_escrow_id()` reads the contract's monotonic id counter (0 on an untouched
+contract), and `get_escrows(ids)` reads funded escrow records in chunks of
+`MAX_GET_ESCROWS` (24, mirroring `contracts/escrow/src/constants.rs`):
+
+```python
+latest = client.next_escrow_id()
+records = client.get_escrows(range(latest))
+
+# Fill in terminal statuses (Released / Refunded / Cancelled) for reclaimed ids:
+with_statuses = client.get_escrows(range(latest), with_status=True)
+```
+
+- Keys in the returned `dict` follow first-seen input order, with duplicate ids
+  deduplicated before sending. An empty iterable returns `{}` with no RPC call.
+- Funded escrows map to their `Escrow` record; settled (reclaimed) and unknown
+  ids map to `None`.
+- Passing `with_status=True` follows up each `None` entry with `get_status(id)`
+  so settled ids map to their terminal `EscrowStatus` while unknown ids
+  (`NotFoundError`) stay `None`.
+- **Difference from the TypeScript SDK:** the TypeScript SDK's `getEscrows`
+  reads contract ledger entries directly via `getLedgerEntries` (up to 200 keys
+  per RPC call) and returns a `Map<bigint, Escrow | undefined>`. The Python SDK
+  calls the contract's `get_escrows(ids)` entry point via simulation in chunks
+  of 24, and adds `next_escrow_id()` and `with_status=True`.
+
 Argument order and types follow `contract-spec.json`; an offline test fails if
 the client and the spec disagree.
 
@@ -366,18 +396,37 @@ public-network refusal. CI runs them in `.github/workflows/sdk-python.yml`.
 
 ### Integration tests
 
-Kept out of the default run and out of CI, the same policy as the TypeScript
-SDK's testnet suite: they depend on testnet liveness and Friendbot's rate
-limits.
+Kept out of the default pytest run: they need a deployed contract and funded
+accounts. CI runs them in `.github/workflows/sdk-python.yml` against a local
+quickstart. The same flow locally:
 
 ```bash
+# 1. Start the pinned quickstart (same digest as CI).
+docker run --rm -d -p 8000:8000 \
+  stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295 \
+  --local
+
+# 2. Build the contract and deploy it to that quickstart. This installs the
+#    pinned Stellar CLI, waits for RPC health, funds the accounts and exports
+#    the variables the tests read. With GITHUB_ENV unset it prints them.
+cd contracts/escrow && cargo build --target wasm32v1-none --release && cd ../..
+bash scripts/deploy-local-integration.sh
+
+# 3. Run the integration-marked tests.
 cd sdk-python
-ESCROW_INTEGRATION=1 pytest -m integration -v
+ESCROW_INTEGRATION=1 \
+STELLAR_RPC_URL=http://localhost:8000/rpc \
+STELLAR_NETWORK_PASSPHRASE='Standalone Network ; February 2017' \
+ESCROW_CONTRACT_ID=<printed contract id> \
+ESCROW_TOKEN_ID=<printed token id> \
+FRIENDBOT_URL=http://localhost:8000/friendbot \
+pytest -m integration -v
 ```
 
-By default they target the newest testnet deployment in `deployments.json`
-with the native XLM SAC, and generate and Friendbot-fund fresh payer and
-payee keypairs on every run, so no secret key is needed or committed.
+Without an explicit deployment they target the newest testnet deployment in
+`deployments.json` with the native XLM SAC, and generate and Friendbot-fund
+fresh payer and payee keypairs on every run, so no secret key is needed or
+committed.
 
 | Variable | Meaning |
 |---|---|
@@ -407,3 +456,32 @@ Not published. The plan, for review before anything is uploaded:
    one-time human setup by a maintainer, like the npm org for the TS SDK.
 
 Until then, install from a checkout or a Git URL.
+
+
+## Event history (issue #569)
+
+Read contract events directly from Soroban RPC. The reader scopes requests to
+this client's contract, decodes lifecycle event IDs and documented
+non-lifecycle event topics, and retains unrecognised events as
+EscrowEvent(type="unknown", ...), instead of silently dropping them.
+
+    page = client.get_events(start_ledger=1, types=["created", "released"], limit=100)
+    for event in page.events:
+        print(event.type, event.escrow_id, event.fields, event.data)
+
+    # Resume a later page with the opaque RPC cursor.
+    next_page = client.get_events(cursor=page.next_cursor, limit=100)
+
+    # Or stream through all available pages.
+    for event in client.iter_events(start_ledger=1, escrow_id=42):
+        print(event.ledger, event.type, event.transaction_hash)
+
+get_events(*, start_ledger=None, cursor=None, types=None, escrow_id=None,
+limit=100) returns an EventPage with immutable event records and next_cursor.
+Supply exactly one of start_ledger or cursor. iter_events follows successive
+cursors and stops when the RPC has no further page. A cursor/start ledger
+outside the provider retention window raises EventCursorExpiredError; request
+a newer starting ledger to resume. Event payloads are available in native
+form as data; decoded named fields are in fields, and lifecycle snapshots
+are in data. The SDK cannot recover history older than the
+selected RPC provider retains.

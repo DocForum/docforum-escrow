@@ -28,7 +28,11 @@ VARIABLES
   requiresAcceptance,
   accepted,
   payeeSet,
-  paidTo
+  paidTo,
+  totalFunded,
+  paidPayee,
+  paidRefund,
+  settledSplit
 
 StatusSet == {"None", "Funded", "Released", "Refunded", "Cancelled"}
 NoDeadline == -1
@@ -48,6 +52,10 @@ TypeOK ==
   /\ accepted \in BOOLEAN
   /\ payeeSet \subseteq Actors
   /\ paidTo \subseteq Actors
+  /\ totalFunded \in 0..MaxAmount
+  /\ paidPayee \in 0..MaxAmount
+  /\ paidRefund \in 0..MaxAmount
+  /\ settledSplit \in BOOLEAN
 
 Init ==
   /\ state = "None"
@@ -64,6 +72,10 @@ Init ==
   /\ accepted = FALSE
   /\ payeeSet = {}
   /\ paidTo = {}
+  /\ totalFunded = 0
+  /\ paidPayee = 0
+  /\ paidRefund = 0
+  /\ settledSplit = FALSE
 
 CreateEscrow ==
   /\ state = "None"
@@ -71,8 +83,12 @@ CreateEscrow ==
   /\ payerVar' = Payer
   /\ payeeVar' = Payee
   /\ Payee \in PayeeSet
-  /\ payeeSet' = PayeeSet
+  /\ payeeSet' \in {{Payee}, PayeeSet}
   /\ paidTo' = {}
+  /\ totalFunded' = amount'
+  /\ paidPayee' = 0
+  /\ paidRefund' = 0
+  /\ settledSplit' = FALSE
   /\ releaserSet' = {Releaser}
   /\ threshold' = 1
   /\ refundToVar' = RefundTo
@@ -87,7 +103,7 @@ CreateEscrow ==
 AdvanceLedger ==
   /\ ledgerTime < MaxTime
   /\ ledgerTime' = ledgerTime + 1
-  /\ UNCHANGED <<state, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo>>
+  /\ UNCHANGED <<state, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo, totalFunded, paidPayee, paidRefund, settledSplit>>
 
 ReleaseEscrow(caller) ==
   /\ state = "Funded"
@@ -97,7 +113,9 @@ ReleaseEscrow(caller) ==
   /\ (requiresAcceptance => accepted)
   /\ state' = "Released"
   /\ paidTo' = payeeSet
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = amount
+  /\ paidRefund' = 0
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 RefundEscrow(caller) ==
   /\ state = "Funded"
@@ -106,14 +124,18 @@ RefundEscrow(caller) ==
   /\ (refundAfter = NoDeadline \/ ledgerTime < refundAfter)
   /\ state' = "Refunded"
   /\ paidTo' = {refundToVar}
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = 0
+  /\ paidRefund' = amount
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 PayeeRefund(caller) ==
   /\ state = "Funded"
   /\ caller = payeeVar
   /\ state' = "Refunded"
   /\ paidTo' = {refundToVar}
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = 0
+  /\ paidRefund' = amount
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 TimeoutRefund(caller) ==
   /\ state = "Funded"
@@ -122,7 +144,9 @@ TimeoutRefund(caller) ==
   /\ caller \in Actors
   /\ state' = "Refunded"
   /\ paidTo' = {refundToVar}
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = 0
+  /\ paidRefund' = amount
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 ReleaseWithApprovals(approvers) ==
   /\ state = "Funded"
@@ -133,7 +157,9 @@ ReleaseWithApprovals(approvers) ==
   /\ (requiresAcceptance => accepted)
   /\ state' = "Released"
   /\ paidTo' = payeeSet
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = amount
+  /\ paidRefund' = 0
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 RefundWithApprovals(approvers) ==
   /\ state = "Funded"
@@ -142,7 +168,9 @@ RefundWithApprovals(approvers) ==
   /\ Cardinality(approvers) >= threshold
   /\ state' = "Refunded"
   /\ paidTo' = {refundToVar}
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = 0
+  /\ paidRefund' = amount
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 CancelEscrow(caller) ==
   /\ state = "Funded"
@@ -151,7 +179,9 @@ CancelEscrow(caller) ==
   /\ accepted = FALSE
   /\ state' = "Cancelled"
   /\ paidTo' = {refundToVar}
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet>>
+  /\ paidPayee' = 0
+  /\ paidRefund' = amount
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded, settledSplit>>
 
 AcceptEscrow(caller) ==
   /\ state = "Funded"
@@ -160,7 +190,7 @@ AcceptEscrow(caller) ==
   /\ accepted = FALSE
   /\ accepted' = TRUE
   /\ state' = "Funded"
-  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, payeeSet, paidTo>>
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, payeeSet, paidTo, totalFunded, paidPayee, paidRefund, settledSplit>>
 
 TransferPayee(currentPayee, newPayee) ==
   /\ state = "Funded"
@@ -168,7 +198,42 @@ TransferPayee(currentPayee, newPayee) ==
   /\ newPayee \in Actors
   /\ newPayee # payerVar
   /\ payeeVar' = newPayee
-  /\ UNCHANGED <<state, ledgerTime, amount, payerVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo>>
+  /\ UNCHANGED <<state, ledgerTime, amount, payerVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo, totalFunded, paidPayee, paidRefund, settledSplit>>
+
+
+\* Mirrors top_up.rs for a plain (non-pooled, non-vesting) escrow: only the
+\* original payer, only while Funded, positive delta. Pause is not modelled
+\* (see spec/README.md), so there is no pause guard here. The MaxAmount bound
+\* keeps TLC finite; the contract bound is checked i128 addition.
+TopUp(caller, delta) ==
+  /\ state = "Funded"
+  /\ caller = payerVar
+  /\ delta > 0
+  /\ amount + delta <= MaxAmount
+  /\ amount' = amount + delta
+  /\ totalFunded' = totalFunded + delta
+  /\ UNCHANGED <<state, ledgerTime, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo, paidPayee, paidRefund, settledSplit>>
+
+\* Mirrors settle.rs: single releaser (check_single_caller), single payee,
+\* 0 <= payeeAmount <= amount, same release-time and acceptance gates as
+\* release. The remainder goes to refundToVar only. Terminal: state leaves
+\* Funded, so no second settle (or any other settlement) can follow.
+Settle(caller, payeeAmount) ==
+  /\ state = "Funded"
+  /\ caller \in releaserSet
+  /\ threshold = 1
+  /\ Cardinality(payeeSet) = 1
+  /\ payeeAmount >= 0
+  /\ payeeAmount <= amount
+  /\ (releaseNotBefore = NoDeadline \/ ledgerTime >= releaseNotBefore)
+  /\ (requiresAcceptance => accepted)
+  /\ state' = "Released"
+  /\ paidPayee' = payeeAmount
+  /\ paidRefund' = amount - payeeAmount
+  /\ paidTo' = (IF payeeAmount > 0 THEN {payeeVar} ELSE {})
+               \union (IF amount - payeeAmount > 0 THEN {refundToVar} ELSE {})
+  /\ settledSplit' = TRUE
+  /\ UNCHANGED <<ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, totalFunded>>
 
 ReleaseEnabled ==
   /\ state = "Funded"
@@ -203,19 +268,32 @@ Next ==
   \/ (\E caller \in Actors : CancelEscrow(caller))
   \/ (\E caller \in Actors : AcceptEscrow(caller))
   \/ (\E newPayee \in Actors : TransferPayee(payeeVar, newPayee))
+  \/ (\E caller \in Actors, delta \in 1..MaxAmount : TopUp(caller, delta))
+  \/ (\E caller \in Actors, payeeAmount \in 0..MaxAmount : Settle(caller, payeeAmount))
   \/ AdvanceLedger
 
 NoDoubleSettlement ==
   /\ state \in StatusSet
+  /\ (settledSplit => state = "Released")
+
+\* Everything ever funded (creation plus top-ups) is either still held
+\* while Funded or has been paid out to the payee side and the refund side.
+HeldAmount == IF state = "Funded" THEN amount ELSE 0
 
 FundConservation ==
   /\ amount >= 0
   /\ amount <= MaxAmount
+  /\ totalFunded = paidPayee + paidRefund + HeldAmount
+  /\ (state = "Funded" => amount = totalFunded)
+  /\ (state = "None" => totalFunded = 0)
 
 PayoutDestinationSafety ==
-  /\ (state = "Released" => paidTo \subseteq payeeSet)
+  /\ (state = "Released" => paidTo \subseteq payeeSet \union {payeeVar, refundToVar})
   /\ (state \in {"Refunded", "Cancelled"} => paidTo = {refundToVar})
   /\ (state \in {"None", "Funded"} => paidTo = {})
+  /\ (settledSplit => paidTo \subseteq {payeeVar, refundToVar})
+  /\ (settledSplit /\ paidPayee > 0 => payeeVar \in paidTo)
+  /\ (settledSplit /\ paidRefund > 0 => refundToVar \in paidTo)
 
 LedgerMonotonic ==
   /\ ledgerTime >= 0
@@ -229,6 +307,6 @@ TerminalStateConsistency ==
 CurrentPayeeConservation ==
   /\ payeeVar \in Actors
 
-Spec == Init /\ [][Next]_<<state, ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo>>
+Spec == Init /\ [][Next]_<<state, ledgerTime, amount, payerVar, payeeVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo, totalFunded, paidPayee, paidRefund, settledSplit>>
 
 ====
