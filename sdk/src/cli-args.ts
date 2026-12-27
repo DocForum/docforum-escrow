@@ -1,3 +1,6 @@
+export type OutputFormat = "text" | "json" | "prometheus";
+export type AmountUnits = "base" | "token";
+
 export interface Options {
   command?: string;
   values: Record<string, string>;
@@ -7,9 +10,30 @@ export interface Options {
 const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events"]);
 const VALUE_OPTIONS = new Set([
   "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
-  "payee", "token", "tokens", "amount", "condition-ref", "releaser", "refund-after",
-  "escrow-id", "from-ledger", "start-ledger", "limit",
+  "payee", "token", "tokens", "amount", "units", "condition-ref", "releaser", "refund-after",
+  "escrow-id", "from-ledger", "start-ledger", "limit", "format",
 ]);
+
+/** Resolve `--format text|json|prometheus`, treating `--json` as an alias for `--format json`. */
+export function parseOutputFormat(options: Options): OutputFormat {
+  const raw = options.values.format;
+  const hasJsonFlag = options.flags.has("json");
+  if (raw === undefined) return hasJsonFlag ? "json" : "text";
+  if (raw !== "text" && raw !== "json" && raw !== "prometheus") {
+    throw new Error(`Invalid --format value ${JSON.stringify(raw)}; expected "text", "json", or "prometheus"`);
+  }
+  if (hasJsonFlag && raw !== "json") {
+    throw new Error(`Cannot combine --json with --format ${raw}`);
+  }
+  return raw;
+}
+
+/** Validate the `--units` CLI option (defaults to `"base"`). */
+export function parseUnitsOption(raw?: string): AmountUnits {
+  if (raw === undefined) return "base";
+  if (raw === "base" || raw === "token") return raw;
+  throw new Error(`Invalid --units value ${JSON.stringify(raw)}; expected "base" or "token"`);
+}
 
 /** Parse long options. Secrets are never accepted as option values. */
 export function parseArgs(args: string[]): Options {

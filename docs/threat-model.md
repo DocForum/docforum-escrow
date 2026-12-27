@@ -89,7 +89,7 @@ escrow; the integrity of each escrow's stored `EscrowData`.
 
 | `token` contract | Executes transfers | Behaving like a standard SEP-41 token (see T5). |
 | Anyone | Call `create_escrow` with their own funds, call `get_status`/`get_escrow`, and — on an escrow whose `refund_after` has passed — call `refund`, which can only send funds to that escrow's stored `refund_to` | Nothing. |
-| `attester` (**planned**, not implemented) | Would publish signed attestations referenced by an escrow's `condition_ref` | Nothing on-chain; the contract never reads attestations. See T23. |
+| `attester` (optional, issue #42) | Holds an ed25519 key; any party with a valid attestation signed by it can call `release_with_attestation` to release the escrow to the stored `payee` (same fees and callback as `release`). The stored releaser keeps its release/refund power | Choosing to release early; cannot redirect funds beyond the stored `payee` or block the releaser. See T25. |
 
 There is **no admin over funds and no upgrade function.** The deployed
 WASM is immutable; nobody, including the deployer, can change an escrow's
@@ -399,8 +399,8 @@ behave like SEP-41.
     behavior. Deployment operators must omit clawback-enabled, rebasing,
     and fee-on-transfer tokens from the list. This prevents callers from
     introducing arbitrary tokens but cannot stop an approved issuer from
-    clawing back funds later. **Not yet on testnet:** the current live
-    deployment predates the constructor.
+    clawing back funds later. **On testnet:** deployment `3.5.0`
+    (2026-12-12, `deployments.json`) records its constructor and `allowedTokens` allowlist.
   - Consumers: only use an allowlist of known tokens. The current
     consumer uses one configured token (`escrowTokenId`), which is good.
   - Document that payees must check the escrow's `token`, not just its
@@ -595,35 +595,34 @@ question tracked by issue #8 and are not changed here.
 - **Residual risk:** none that I1 doesn't already cover — no one but the
   funder chooses the address, and only at creation.
 
-### T23 — Planned Phase E5 features would change the trust model · **Medium per feature**
+### T23 — Unimplemented Phase E5 features: milestones, disputes, factory · **Medium per feature**
 
-**Nothing in this section is implemented in the reviewed commit.** It exists
-so the analysis is ready when a feature is proposed, and so a reviewer knows
-which questions to ask then. Milestones, disputes and per-escrow
-attestations are *not* part of the reviewed scope; if one lands, it needs its
-own threat, tests, and a delta review recorded in `docs/audit/`.
+**Nothing in this section is implemented in the contract.** It exists so the
+analysis is ready when a feature is proposed. Milestones (issue #21),
+disputes (issue #24) and a factory (issue #49) are *not* part of the
+contract; the SDK milestone helper only wraps ordinary escrows, one per
+tranche. If one lands, it needs its own threat, tests, and a delta review in
+`docs/audit/`. Split payouts (issue #22) are T603; attestations are T25.
 
-- **Milestones (STRIDE: Tampering, Elevation).** Partial releases would turn
-  I3 into "each milestone pays at most once, and the sum never exceeds
-  `amount`." Reviewer must confirm a per-milestone settled flag and the
-  running-total bound, and that a milestone cannot be replayed after refund.
-- **Disputes (STRIDE: Spoofing, Repudiation).** A resolver would be a new
-  trusted role, subject to T1/T2 (leak and loss). Reviewer must confirm the
-  resolver cannot direct funds anywhere but the stored `payee`/`refund_to`
-  (I1), and that a disputed escrow cannot be settled by the ordinary
-  releaser path.
-- **Splits (STRIDE: Tampering, Information disclosure; implemented in issue #22, ADR 0014).** The contract fixes a maximum of eight unique recipients at creation, validates positive basis-point shares totaling 10,000, rejects changes after funding, deducts any protocol fee before distribution, and sends rounding remainder to the final recipient. Split recipient transfers remain atomic with the release; a failed transfer reverts the entire settlement.
-  would relax I1 to "funds leave only to the escrow's declared payees."
-
-
-- **Attestations (STRIDE: Spoofing, Tampering).** Attestations would stay
-  off-chain or in a separate contract; I5 must extend to them, and no escrow
-  path may read attestation data.
+- **Milestones (issue #21; STRIDE: Tampering, Elevation).** Partial releases
+  would turn I3 into "each milestone pays at most once, and the sum never
+  exceeds `amount`." Reviewer must confirm a per-milestone settled flag and
+  the running-total bound, and that a milestone cannot be replayed after
+  refund.
+- **Disputes (issue #24; STRIDE: Spoofing, Repudiation).** A resolver would
+  be a new trusted role, subject to T1/T2 (leak and loss). Reviewer must
+  confirm the resolver cannot direct funds anywhere but the stored
+  `payee`/`refund_to` (I1), and that a disputed escrow cannot be settled by
+  the ordinary releaser path.
+- **Factory (issue #49; STRIDE: Spoofing, Tampering).** A factory contract
+  that deploys per-integrator escrow instances would add a deployer role;
+  reviewer must confirm a factory cannot act on an instance's escrow funds
+  or redirect settlement, and that `EscrowClient.forIntegrator` binds to the
+  instance, not the factory.
 
 Were these implemented, the invariants added to §1 would be: milestone
 payouts bounded by `amount`; a disputed escrow settled only by its resolver;
-immutable split set and payee list; and no attestation read anywhere in the
-escrow.
+and a factory with no authority over an instance's escrow.
 
 ### T24 — Front-running `cancel` against `accept` · **High**
 - **What an attacker can do:** if the payee and payer both act on the same
@@ -849,13 +848,13 @@ escrow.
 | T3 — Double‑spend / double payout | `tests/release_refund.rs` (double‑release, release‑after‑refund, refund‑after‑release) | Covered |
 | T4 — Reentrancy | `tests/malicious_token.rs` (failed payout leaves escrow funded), `tests/release_callback.rs` | Covered |
 | T5 — Malicious / non‑standard `token` | `tests/malicious_token.rs` (lying transfer, short delivery, re‑entry attempt); shared-pool shortfall made observable by `solvency(token)` — `tests/liabilities.rs` | Covered (post-creation clawback: detected, not prevented) |
-| T6 — Storage TTL / state archival | — | **Uncovered**: no test extends or checks TTL; mitigation is operational (TTL sized to expected duration) |
+| T6 — Storage TTL / state archival | `tests/ttl.rs::create_escrow_extends_escrow_and_instance_ttl`, `::escrow_readable_and_releasable_past_default_ttl`, `::dynamic_ttl_sized_to_refund_deadline_plus_grace`, `::write_paths_extend_ttl_top_up_rotate_accept_settle`, `::next_id_cannot_be_reused_or_overwrite_live_escrow_across_archival`, `::escrow_funded_longer_than_max_network_ttl_retains_funds_and_settles` | Covered |
 | T7 — No events emitted | `tests/events.rs` (exact lifecycle topics/payloads and error paths) | Covered |
 | T8 — Payee has no protection against the releaser | — | **Residual risk: accepted (by design, ADR 0001)**: payee must read `releasers` + `threshold` + `refundAfter` + `refundBefore`; not a contract bug |
 | T9 — `condition_ref` is public | — | **Residual risk: accepted (privacy constraint)**: contract cannot enforce opacity; consumer passes opaque record id |
 | T10 — Storage spam | — | **Covered (mitigation)**: `condition_ref` bounded to 64 bytes at creation (`Error::ConditionRefTooLong`); SDK client-side validation via `MAX_CONDITION_REF_LENGTH` |
 | T11 — Malicious or failing release callback | `tests/release_callback.rs` (all three state‑changing entry points) | Covered |
-| T24 — Front‑running `cancel` against `accept` | `cancel.rs::race_accept_lands_first_then_cancel_fails`, `cancel.rs::race_cancel_lands_first_then_accept_fails` | Covered |
+
 | T13 — `top_up` landing after a release is approved | `top_up.rs::top_up_rejects_invalid_payer_amount_overflow_and_settled_state` (covers post‑release rejection) | Covered |
 | T14 — Rotating to a colluding releaser | — | **Residual risk: accepted (reason)**: rotation requires both current releaser and payer auth; collusion is a consumer‑level trust assumption |
 | T15 — Time‑lock bypass through the quorum path or the timeout path | — | **Residual risk: accepted (reason)**: `release_with_approvals` does not check `release_not_before` (quorum design); `refund_after` path is separate. Consumers requiring time‑bounded release should use single‑releaser path. |
@@ -885,7 +884,7 @@ escrow.
   releases, and repair the destination before retrying. A payer who needs
   independent payee liveness should create a fee-free escrow.
 
-| T26 — Keeper drains a schedule beyond the payer's authorisation | `tests/recurring.rs` (early trigger, allowance exhaustion, expired allowance, cancel, completion, one-period-per-call) | Covered |
+
 
 ### T22 — Payee key compromise or loss · **Medium (new surface from issue #45)**
 - **What changed:** `transfer_payee` (Phase E5) gives the current `payee`
@@ -989,8 +988,8 @@ needs tests in `contracts/escrow/tests/` in the same PR (hard rule 2).
       updated — issue #28, `docs/adr/0006`, `tests/sponsored_refund.rs`.
 - [x] ⚙ Payee-initiated voluntary refund while funded — issue #40 and
       `docs/adr/0010`; payout remains pinned to the stored `refund_to`.
-      Also rejects the contract itself as `refund_to` (T21). Not yet
-      deployed to testnet.
+      Also rejects the contract itself as `refund_to` (T21). On testnet
+      in deployment `3.5.0`.
 - [x] ⚙ Emit create/release/refund events (T7) — issue #9; `contracts/escrow/tests/events.rs`
 - [x] ⚙ TTL extension for escrow entries and instance (T6) — issue #10; `contracts/escrow/tests/ttl.rs`
 - [x] Tests with a malicious mock token: lying transfer, short
@@ -999,8 +998,8 @@ needs tests in `contracts/escrow/tests/` in the same PR (hard rule 2).
 - [x] ⚙ Emergency pause that can only stop new deposits (T12, issue #35)
       — `docs/adr/0011`, constructor-set custodian, tests in
       `contracts/escrow/tests/pause.rs` including every outbound path
-      while paused. Not yet on testnet: the current deployment predates
-      the constructor, so a redeploy is required.
+      while paused. On testnet from deployment `2.5.1`; current `3.5.0`
+      includes the constructor-set custodian.
 - [ ] Releaser held as multisig or in a KMS, not a plain env var (T1, T2)
       — the SDK now builds and verifies the multisig setup
       (`sdk/src/multisig.ts`, offline tests in `sdk/tests/multisig.test.ts`),

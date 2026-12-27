@@ -38,9 +38,7 @@ impl EscrowContract {
         if current_payee != data.payee {
             return Err(Error::Unauthorized);
         }
-        if data.status != EscrowStatus::Funded {
-            return Err(Error::NotFunded);
-        }
+        Self::check_active(&data)?;
         if new_payee == env.current_contract_address() || new_payee == data.payer {
             return Err(Error::InvalidNewPayee);
         }

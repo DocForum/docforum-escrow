@@ -16,6 +16,9 @@ __all__ = [
     "RecurringSchedule",
     "SolvencyReport",
     "TxResult",
+    "VestingInfo",
+    "VestingSchedule",
+    "WithdrawResult",
 ]
 
 
@@ -151,5 +154,43 @@ class FundNextResult:
     """A confirmed ``fund_next``: the new period escrow's id and its transaction."""
 
     escrow_id: int
+    tx_hash: str
+    ledger: int | None = None
+
+
+@dataclass(frozen=True)
+class VestingSchedule:
+    """Linear vesting schedule for a streamed escrow (``create_streamed_escrow``).
+
+    Timestamps are Unix seconds matching Soroban ledger timestamps (``u64``).
+    ``start`` must be strictly less than ``end``, and ``cliff`` (when set)
+    must satisfy ``start <= cliff <= end``.
+    """
+
+    start: int
+    end: int
+    cliff: int | None = None
+
+
+@dataclass(frozen=True)
+class VestingInfo:
+    """Current on-chain vesting state returned by ``get_vesting(escrow_id)``.
+
+    All amounts are plain Python ``int`` values in the token's smallest unit
+    (``i128`` on-chain).
+    """
+
+    schedule: VestingSchedule
+    total_amount: int
+    vested_amount: int
+    withdrawn_amount: int
+    claimable_amount: int
+
+
+@dataclass(frozen=True)
+class WithdrawResult:
+    """A confirmed ``withdraw``: the amount paid by the contract and its transaction."""
+
+    amount: int
     tx_hash: str
     ledger: int | None = None

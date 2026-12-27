@@ -15,6 +15,9 @@ use soroban_sdk::{
     Address, BytesN, Env, IntoVal, String, Vec,
 };
 
+#[path = "common/auth.rs"]
+mod auth;
+
 const DOMAIN: &[u8] = b"docforum-escrow:release-attestation:v1";
 const ACTION: &[u8] = b"release";
 
@@ -281,5 +284,221 @@ fn releaser_can_still_release_an_attested_escrow() {
     f.client.release(&f.escrow_id, &f.releaser);
 
     assert_eq!(f.token.balance(&f.payee), 300);
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
+}
+
+// --- exact authorization trees (issue #526) ---
+//
+// Creating an attested escrow is payer-authorized like any other deposit.
+// Releasing one by attestation is the opposite on purpose: the ed25519
+// signature is the authority, so NO address authorizes the call.
+
+/// Asserts a `try_*` call failed in the host's authorization check, not with
+/// a contract `Error`.
+fn assert_auth_failure<T: core::fmt::Debug, E: core::fmt::Debug>(
+    result: Result<Result<T, E>, Result<Error, soroban_sdk::InvokeError>>,
+) {
+    match result {
+        Err(Err(_)) => {}
+        other => panic!("expected an authorization failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn create_escrow_with_attester_records_the_payers_exact_tree_with_nested_transfer() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture minting; replaced with the exact call tree below
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let attester = BytesN::from_array(&env, signing_key.verifying_key().as_bytes());
+    let condition_ref = String::from_str(&env, "exact-attester-auth");
+
+    let transfer = MockAuthInvoke {
+        contract: &token_id,
+        fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let sub_invokes = [transfer];
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrow_with_attester",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            300i128,
+            condition_ref.clone(),
+            releaser.clone(),
+            None::<u64>,
+            false,
+            None::<Address>,
+            Some(attester.clone()),
+        )
+            .into_val(&env),
+        sub_invokes: &sub_invokes,
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+
+    let id = client.create_escrow_with_attester(
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &condition_ref,
+        &releaser,
+        &None,
+        &false,
+        &None,
+        &Some(attester.clone()),
+    );
+
+    // The payer is the only signer, for the creation call with the token
+    // transfer nested beneath it; the attester key signs nothing on chain.
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(token.balance(&payer), 700);
+    assert_eq!(token.balance(&contract_id), 300);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
+    assert_eq!(client.get_escrow(&id).attester, Some(attester));
+}
+
+#[test]
+fn create_escrow_with_attester_rejects_a_stranger_or_a_tree_without_the_transfer() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture minting only
+    let (token_id, token, asset) = setup(&env);
+    let payer = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    asset.mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let attester = BytesN::from_array(&env, &[7u8; 32]);
+    let condition_ref = String::from_str(&env, "exact-attester-auth");
+    let args = (
+        payer.clone(),
+        payee.clone(),
+        token_id.clone(),
+        300i128,
+        condition_ref.clone(),
+        releaser.clone(),
+        None::<u64>,
+        false,
+        None::<Address>,
+        Some(attester.clone()),
+    );
+    let transfer = MockAuthInvoke {
+        contract: &token_id,
+        fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), 300i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let with_transfer = [transfer];
+
+    let try_create = || {
+        client.try_create_escrow_with_attester(
+            &payer,
+            &payee,
+            &token_id,
+            &300,
+            &condition_ref,
+            &releaser,
+            &None,
+            &false,
+            &None,
+            &Some(attester.clone()),
+        )
+    };
+
+    // A stranger signing the payer's exact tree does not authorize the payer.
+    let stranger_tree = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrow_with_attester",
+        args: args.clone().into_val(&env),
+        sub_invokes: &with_transfer,
+    };
+    env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &stranger_tree,
+    }]);
+    assert_auth_failure(try_create());
+
+    // The payer signs the creation call but not the nested transfer.
+    let without_transfer = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrow_with_attester",
+        args: args.into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &without_transfer,
+    }]);
+    assert_auth_failure(try_create());
+
+    // Neither attempt locked anything or consumed an id.
+    assert_eq!(token.balance(&payer), 1_000);
+    assert_eq!(token.balance(&contract_id), 0);
+    assert_eq!(client.next_escrow_id(), 0);
+}
+
+#[test]
+fn release_with_attestation_succeeds_with_no_authorization_at_all() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let f = fund_attested_escrow(&env, 300);
+    let signature = sign(&env, &f, &f.contract_id, f.escrow_id);
+
+    // From here no address authorizes anything: if `release_with_attestation`
+    // (or anything it calls) required an address's auth, this call would
+    // fail in the host. The ed25519 attestation is the only authority.
+    env.mock_auths(&[]);
+    f.client.release_with_attestation(&f.escrow_id, &signature);
+
+    assert!(
+        env.auths().is_empty(),
+        "release by attestation must be signature-free"
+    );
+    assert_eq!(f.token.balance(&f.payee), 300);
+    assert_eq!(f.token.balance(&f.contract_id), 0);
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
+}
+
+#[test]
+fn release_with_attestation_stays_signature_free_even_for_the_payer_and_releaser() {
+    // No party's presence changes the auth requirement, and a bad
+    // attestation is still rejected when nobody authorizes anything.
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    let f = fund_attested_escrow(&env, 300);
+    let bad = sign(&env, &f, &f.contract_id, 999); // signed for another escrow
+
+    env.mock_auths(&[]);
+    assert!(f
+        .client
+        .try_release_with_attestation(&f.escrow_id, &bad)
+        .is_err());
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Funded);
+    assert_eq!(f.token.balance(&f.payee), 0);
+
+    let good = sign(&env, &f, &f.contract_id, f.escrow_id);
+    f.client.release_with_attestation(&f.escrow_id, &good);
+    assert!(env.auths().is_empty());
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
 }

@@ -9,6 +9,7 @@ import {
   TryAgainLaterExhaustedError,
 } from "../src/index.js";
 import {
+  assertTransactionSucceeded,
   type LifecycleRpc,
   resolveLifecycleOptions,
   sendAndConfirm,
@@ -192,5 +193,28 @@ describe("lifecycle options", () => {
   it("withStageTimeout raises RequestTimeoutError", async () => {
     await expect(withStageTimeout(never(), 5, "Simulation")).rejects.toBeInstanceOf(RequestTimeoutError);
     await expect(withStageTimeout(Promise.resolve(1), 50, "Simulation")).resolves.toBe(1);
+  });
+});
+
+describe("assertTransactionSucceeded", () => {
+  it("throws TransactionFailedError with the hash when the transaction failed on-chain", () => {
+    const sent = {
+      sendTransactionResponse: { hash: "abc123" },
+      getTransactionResponse: { status: Api.GetTransactionStatus.FAILED },
+    };
+    let caught: unknown;
+    try {
+      assertTransactionSucceeded(sent);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TransactionFailedError);
+    expect((caught as TransactionFailedError).hash).toBe("abc123");
+    expect((caught as Error).message).toMatch(/failed on-chain.*rolled back.*trying again/);
+  });
+
+  it("returns the same object when the transaction succeeded", () => {
+    const sent = { getTransactionResponse: { status: Api.GetTransactionStatus.SUCCESS } };
+    expect(assertTransactionSucceeded(sent)).toBe(sent);
   });
 });

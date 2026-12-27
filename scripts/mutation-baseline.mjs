@@ -15,9 +15,12 @@
  *   node scripts/mutation-baseline.mjs check [--missed <path>] [--baseline <path>]
  *
  * `validate` only parses the baseline (fast, runs before the mutation run).
- * `check` compares `missed.txt` with the baseline, writes the survivors to
- * `$GITHUB_STEP_SUMMARY` when it is set, and exits 1 on a survivor that the
- * baseline does not accept.
+ * `check` compares `missed.txt` with the baseline, writes the run counts
+ * (total, caught, missed, timeout, unviable, from the `mutants.out` lists
+ * next to `missed.txt`) and the survivors to `$GITHUB_STEP_SUMMARY` when it
+ * is set, and exits 1 on a survivor that the baseline does not accept. The
+ * summary is written on the failure paths too, so a run that died early
+ * still says so in the job summary (issue #585).
  *
  * Exit codes: 0 = no unaccepted survivors, 1 = new survivor(s), 2 = the
  * baseline, the missed list, or the arguments are unusable.
@@ -166,6 +169,47 @@ function mutantFunction(description) {
   return "(unknown)";
 }
 
+/**
+ * Count one `mutants.out` list (`caught.txt`, `timeout.txt`, ...). A list
+ * cargo-mutants did not write is "not reported", never a made-up zero: a
+ * hand-run check against a lone missed.txt should not claim a total.
+ */
+function countMutantList(path) {
+  if (!existsSync(path)) return null;
+  return readFileSync(path, "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "" && !line.trim().startsWith("#")).length;
+}
+
+function mutantCounts(missedPath, missedCount) {
+  const dir = dirname(missedPath);
+  const counts = {
+    caught: countMutantList(join(dir, "caught.txt")),
+    missed: missedCount,
+    timeout: countMutantList(join(dir, "timeout.txt")),
+    unviable: countMutantList(join(dir, "unviable.txt")),
+  };
+  const known = [counts.caught, counts.missed, counts.timeout, counts.unviable];
+  counts.total = known.every((count) => count !== null)
+    ? known.reduce((sum, count) => sum + count, 0)
+    : null;
+  return counts;
+}
+
+function countsTable(counts) {
+  const cell = (count) => (count === null ? "not reported" : String(count));
+  return [
+    "| Outcome | Mutants |",
+    "| --- | ---: |",
+    `| Total | ${cell(counts.total)} |`,
+    `| Caught | ${cell(counts.caught)} |`,
+    `| Missed | ${cell(counts.missed)} |`,
+    `| Timeout | ${cell(counts.timeout)} |`,
+    `| Unviable | ${cell(counts.unviable)} |`,
+    "",
+  ];
+}
+
 function reportProblems(problems) {
   for (const problem of problems) console.error(`::error::${problem}`);
   console.error(
@@ -190,9 +234,31 @@ function runValidate(options) {
 
 function runCheck(options) {
   const baseline = parseBaseline(options.baseline);
-  if (baseline.problems.length > 0) reportProblems(baseline.problems);
+  if (baseline.problems.length > 0) {
+    writeSummary(
+      [
+        "## Mutation testing",
+        "",
+        "The accepted-survivor baseline has problems, so survivors were not checked:",
+        "",
+        ...baseline.problems.map((problem) => `- ${problem}`),
+        "",
+      ].join("\n"),
+    );
+    reportProblems(baseline.problems);
+  }
 
   if (!existsSync(options.missed)) {
+    writeSummary(
+      [
+        "## Mutation testing",
+        "",
+        ...countsTable(mutantCounts(options.missed, null)),
+        "No mutant list was found, so the mutation run did not finish and " +
+          "survivors cannot be checked against the baseline.",
+        "",
+      ].join("\n"),
+    );
     reportProblems([
       `${options.missed}: no mutant list found. The mutation run did not finish, ` +
         `so survivors cannot be checked against the baseline.`,
@@ -206,7 +272,8 @@ function runCheck(options) {
   const newSurvivors = missed.mutants.filter((mutant) => !accepted.has(mutant.key));
   const stale = baseline.entries.filter((entry) => !survivedKeys.has(entry.key));
 
-  const lines = ["## Mutation testing: survivors", ""];
+  const lines = ["## Mutation testing", ""];
+  lines.push(...countsTable(mutantCounts(options.missed, missed.mutants.length)));
   lines.push(
     `- ${missed.mutants.length} mutant(s) survived`,
     `- ${baseline.entries.length} accepted in \`contracts/escrow/.cargo/mutants-baseline.txt\``,

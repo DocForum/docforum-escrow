@@ -20,6 +20,9 @@ use soroban_sdk::{
 
 const AMOUNT: i128 = 300;
 
+#[path = "common/auth.rs"]
+mod auth;
+
 struct Fixture<'a> {
     client: EscrowContractClient<'a>,
     token: TokenClient<'a>,
@@ -109,6 +112,81 @@ fn quorum_escrow_stores_the_releaser_set_and_threshold() {
     assert_eq!(data.releasers.len(), 3);
     assert_eq!(data.releasers.get(0).unwrap(), f.releasers.get(0).unwrap());
     assert_eq!(data.releasers.get(2).unwrap(), f.releasers.get(2).unwrap());
+}
+
+#[test]
+fn create_escrow_with_releasers_records_the_payers_exact_tree_with_the_nested_transfer() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture minting only
+
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let asset = StellarAssetClient::new(&env, &token_id);
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releasers = releaser_set(&env, 3);
+    asset.mint(&payer, &1_000);
+
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition_ref = String::from_str(&env, "quorum-create-auth");
+
+    let transfer = MockAuthInvoke {
+        contract: &token_id,
+        fn_name: "transfer",
+        args: (payer.clone(), contract_id.clone(), AMOUNT).into_val(&env),
+        sub_invokes: &[],
+    };
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_escrow_with_releasers",
+        args: (
+            payer.clone(),
+            payee.clone(),
+            token_id.clone(),
+            AMOUNT,
+            condition_ref.clone(),
+            releasers.clone(),
+            2u32,
+            None::<u64>,
+            false,
+            None::<Address>,
+        )
+            .into_val(&env),
+        sub_invokes: &[transfer],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &create,
+    }]);
+
+    let escrow_id = client.create_escrow_with_releasers(
+        &payer,
+        &payee,
+        &token_id,
+        &AMOUNT,
+        &condition_ref,
+        &releasers,
+        &2,
+        &None,
+        &false,
+        &None,
+    );
+
+    auth::assert_auth_tree(&env, &payer, &create);
+    assert_eq!(client.get_status(&escrow_id), EscrowStatus::Funded);
+    assert_eq!(
+        TokenClient::new(&env, &token_id).balance(&payer),
+        1_000 - AMOUNT
+    );
+    assert_eq!(
+        TokenClient::new(&env, &token_id).balance(&contract_id),
+        AMOUNT
+    );
 }
 
 #[test]
@@ -255,8 +333,27 @@ fn release_with_exactly_threshold_distinct_approvals_pays_the_payee() {
 
     // Order does not matter, and the remaining releaser does not approve.
     let approvers = subset(&env, &f.releasers, &[2, 0]);
+    let first = approvers.get(0).unwrap();
+    let second = approvers.get(1).unwrap();
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "release_with_approvals",
+        args: (f.escrow_id, approvers.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[
+        MockAuth {
+            address: &first,
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &second,
+            invoke: &invoke,
+        },
+    ]);
     f.client.release_with_approvals(&f.escrow_id, &approvers);
 
+    auth::assert_auth_trees(&env, &[(&first, &invoke), (&second, &invoke)]);
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
     assert_eq!(f.token.balance(&f.payee), AMOUNT);
 }
@@ -267,8 +364,35 @@ fn release_with_more_than_threshold_approvals_succeeds() {
     let f = quorum_escrow(&env, 3, 2, None);
 
     let approvers = subset(&env, &f.releasers, &[0, 1, 2]);
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "release_with_approvals",
+        args: (f.escrow_id, approvers.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[
+        MockAuth {
+            address: &approvers.get(0).unwrap(),
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &approvers.get(1).unwrap(),
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &approvers.get(2).unwrap(),
+            invoke: &invoke,
+        },
+    ]);
     f.client.release_with_approvals(&f.escrow_id, &approvers);
 
+    let first = approvers.get(0).unwrap();
+    let second = approvers.get(1).unwrap();
+    let third = approvers.get(2).unwrap();
+    auth::assert_auth_trees(
+        &env,
+        &[(&first, &invoke), (&second, &invoke), (&third, &invoke)],
+    );
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
 }
 
@@ -314,13 +438,33 @@ fn non_member_approver_is_rejected() {
     let stranger = Address::generate(&env);
 
     let mut approvers = subset(&env, &f.releasers, &[0]);
-    approvers.push_back(stranger);
+    approvers.push_back(stranger.clone());
+    let member = approvers.get(0).unwrap();
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "release_with_approvals",
+        args: (f.escrow_id, approvers.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    // Even a valid signature from a non-member on this exact invocation does
+    // not count toward the threshold.
+    env.mock_auths(&[
+        MockAuth {
+            address: &member,
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &stranger,
+            invoke: &invoke,
+        },
+    ]);
     let result = f
         .client
         .try_release_with_approvals(&f.escrow_id, &approvers);
 
     assert_eq!(result, Err(Ok(Error::Unauthorized)));
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Funded);
+    assert_eq!(f.token.balance(&f.payee), 0);
 }
 
 #[test]
@@ -376,6 +520,7 @@ fn each_listed_approver_must_actually_authorize_the_invocation() {
         },
     ]);
     f.client.release_with_approvals(&f.escrow_id, &approvers);
+    auth::assert_auth_trees(&env, &[(&first, &invoke), (&second, &invoke)]);
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Released);
 }
 
@@ -401,11 +546,63 @@ fn refund_with_approvals_returns_funds_to_the_payer() {
     let env = Env::default();
     let f = quorum_escrow(&env, 3, 2, None);
     let approvers = subset(&env, &f.releasers, &[1, 2]);
+    let first = approvers.get(0).unwrap();
+    let second = approvers.get(1).unwrap();
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "refund_with_approvals",
+        args: (f.escrow_id, approvers.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[
+        MockAuth {
+            address: &first,
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &second,
+            invoke: &invoke,
+        },
+    ]);
 
     f.client.refund_with_approvals(&f.escrow_id, &approvers);
 
+    auth::assert_auth_trees(&env, &[(&first, &invoke), (&second, &invoke)]);
     assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Refunded);
     assert_eq!(f.token.balance(&f.payer), 1_000);
+    assert_eq!(f.token.balance(&f.payee), 0);
+}
+
+#[test]
+fn refund_with_approvals_non_member_auth_does_not_count() {
+    let env = Env::default();
+    let f = quorum_escrow(&env, 3, 2, None);
+    let stranger = Address::generate(&env);
+    let mut approvers = subset(&env, &f.releasers, &[1]);
+    approvers.push_back(stranger.clone());
+    let member = approvers.get(0).unwrap();
+    let invoke = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "refund_with_approvals",
+        args: (f.escrow_id, approvers.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[
+        MockAuth {
+            address: &member,
+            invoke: &invoke,
+        },
+        MockAuth {
+            address: &stranger,
+            invoke: &invoke,
+        },
+    ]);
+
+    let result = f.client.try_refund_with_approvals(&f.escrow_id, &approvers);
+
+    assert_eq!(result, Err(Ok(Error::Unauthorized)));
+    assert_eq!(f.client.get_status(&f.escrow_id), EscrowStatus::Funded);
+    assert_eq!(f.token.balance(&f.payer), 1_000 - AMOUNT);
     assert_eq!(f.token.balance(&f.payee), 0);
 }
 

@@ -1,11 +1,15 @@
 use docforum_escrow::{Error, EscrowContract, EscrowContractClient, EscrowStatus};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
+    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, String, Vec,
+    Address, Env, IntoVal, String, Vec,
 };
 
+#[path = "common/auth.rs"]
+mod auth;
+
 struct Fixture<'a> {
+    contract_id: Address,
     client: EscrowContractClient<'a>,
     token: TokenClient<'a>,
     payer: Address,
@@ -43,6 +47,7 @@ fn setup(env: &Env) -> Fixture<'_> {
         &None,
     );
     Fixture {
+        contract_id,
         client,
         token,
         payer,
@@ -201,6 +206,7 @@ fn setup_with_fee(env: &Env) -> (Fixture<'_>, Address) {
     );
     (
         Fixture {
+            contract_id,
             client,
             token,
             payer,
@@ -294,4 +300,31 @@ fn split_settlement_reclaims_the_record_like_other_settlements() {
         f.client.try_get_escrow(&f.id),
         Err(Ok(Error::NotFound))
     ));
+}
+
+#[test]
+fn settle_requires_the_exact_single_releaser_authorization_tree() {
+    let env = Env::default();
+    let f = setup(&env);
+    env.set_auths(&[]);
+    let settle = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "settle",
+        args: (f.id, f.releaser.clone(), 120i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &settle,
+    }]);
+    assert!(f.client.try_settle(&f.id, &f.releaser, &120).is_err());
+    assert_eq!(f.token.balance(&f.payee), 0);
+    env.mock_auths(&[MockAuth {
+        address: &f.releaser,
+        invoke: &settle,
+    }]);
+    f.client.settle(&f.id, &f.releaser, &120);
+    auth::assert_auth_tree(&env, &f.releaser, &settle);
+    assert_eq!(f.token.balance(&f.payee), 120);
+    assert_eq!(f.token.balance(&f.payer), 380);
 }
