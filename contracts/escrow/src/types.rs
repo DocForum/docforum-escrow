@@ -323,6 +323,9 @@ pub enum DataKey {
     // Milestone escrows only (issue #21, docs/adr/0016): tranche schedule and
     // per-tranche release flags.
     Milestones(u64),
+    // Issue #117: older deployments allowed to call `import_from`. Written at
+    // most once; absent means no source is trusted.
+    TrustedMigrationSources,
 }
 
 // Emitted by `pause` (docs/adr/0011). Carries the custodian that flipped

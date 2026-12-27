@@ -82,6 +82,26 @@
       "return": "Result<u64, Error>"
     },
     {
+      "name": "configure_migration_sources",
+      "args": "env: Env, admin: Address, sources: Vec<Address>,",
+      "return": "Result<(), Error>"
+    },
+    {
+      "name": "export_to",
+      "args": "env: Env, escrow_id: u64, new_contract: Address",
+      "return": "Result<u64, Error>"
+    },
+    {
+      "name": "export_to_with_approvals",
+      "args": "env: Env, escrow_id: u64, new_contract: Address, approvers: Vec<Address>,",
+      "return": "Result<u64, Error>"
+    },
+    {
+      "name": "import_from",
+      "args": "env: Env, source: Address, data: EscrowData",
+      "return": "Result<u64, Error>"
+    },
+    {
       "name": "create_milestone_escrow",
       "args": "env: Env, payer: Address, payee: Address, token: Address, amount: i128, condition_ref: String, releaser: Address, refund_after: Option<u64>, notify_payee: bool, refund_to: Option<Address>, fee_recipient: Option<Address>, fee_bps: Option<u32>, milestones: Vec<i128>,",
       "return": "Result<u64, Error>"
@@ -533,6 +553,14 @@
     {
       "name": "MilestoneTopUpUnsupported",
       "code": 2104
+    },
+    {
+      "name": "MigrationNotAllowed",
+      "code": 11700
+    },
+    {
+      "name": "MigrationInvalidSource",
+      "code": 11701
     }
   ]
 }
