@@ -1,0 +1,1 @@
+Issue #558 (Phase E6): added `useVesting(escrowId, options)` and `useEscrowActions.withdraw(escrowId)` to `@docforum/escrow-react`, along with `escrowKeys.vesting`, `getVesting`/`withdraw` on `EscrowClientLike`, `NothingToWithdraw` precondition handling, and raised the `@docforum/escrow-sdk` peer dependency range to `>=0.9.0 <1`.

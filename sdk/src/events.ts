@@ -1,4 +1,5 @@
 import { transactionHash } from "./prepare.js";
+import type { EscrowSnapshot } from "./event-snapshot.js";
 
 /** The contract lifecycle events that share one escrow-state snapshot payload. */
 export type EscrowLifecycleEventType = "created" | "released" | "refunded" | "cancelled";
@@ -96,7 +97,16 @@ export interface ScheduleCancelledEvent extends EscrowEventBase {
  * keep a `default` branch.
  */
 export type EscrowEvent =
-  | (EscrowEventBase & { type: EscrowLifecycleEventType; escrowId: bigint })
+  | (EscrowEventBase & {
+      type: EscrowLifecycleEventType;
+      escrowId: bigint;
+      /**
+       * The escrow state the event published, decoded from either snapshot
+       * layout (docs/adr/0017). Absent when `data` matches neither, such as
+       * a schema newer than this SDK; `data` is always kept.
+       */
+      snapshot?: EscrowSnapshot;
+    })
   | TopUpEvent
   | AcceptedEvent
   | RotatedEvent
