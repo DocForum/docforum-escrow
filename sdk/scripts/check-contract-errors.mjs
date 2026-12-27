@@ -90,6 +90,8 @@ const RETRY_GUIDANCE = {
   InvalidMilestoneIndex: "No",
   MilestoneAlreadyReleased: "No",
   MilestoneTopUpUnsupported: "No",
+  MigrationNotAllowed: "No",
+  MigrationInvalidSource: "No",
 };
 
 function parseEnumEntries(enumBody) {

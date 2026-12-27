@@ -75,10 +75,10 @@ pub struct EscrowData {
 }
 
 // Frozen V1 `EscrowData` layout (issue #37): every field set written by
-// builds before `spender` was added (issue #116). Storage-only (`export =
-// false`), used solely by [`StoredEscrow::V1`] and the untagged-legacy
+// builds before `spender` was added (issue #116). Storage-only (not
+// reachable from the interface), used solely by [`StoredEscrow::V1`] and the untagged-legacy
 // decode path to upgrade older entries in memory.
-#[contracttype(export = false)]
+#[contracttype]
 #[derive(Clone)]
 pub struct EscrowDataV1 {
     pub payer: Address,
@@ -273,7 +273,19 @@ pub struct MilestoneReleased {
     pub remaining: i128,
 }
 
-#[contracttype(export = false)]
+// Emitted after a streamed escrow pays its payee (issue #512).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Withdrawn {
+    #[topic]
+    pub escrow_id: u64,
+    #[topic]
+    pub payee: Address,
+    pub amount: i128,
+    pub withdrawn_total: i128,
+}
+
+#[contracttype]
 pub enum DataKey {
     Escrow(u64),
     NextId,
@@ -311,6 +323,9 @@ pub enum DataKey {
     // Milestone escrows only (issue #21, docs/adr/0016): tranche schedule and
     // per-tranche release flags.
     Milestones(u64),
+    // Issue #117: older deployments allowed to call `import_from`. Written at
+    // most once; absent means no source is trusted.
+    TrustedMigrationSources,
 }
 
 // Emitted by `pause` (docs/adr/0011). Carries the custodian that flipped

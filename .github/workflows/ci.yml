@@ -213,6 +213,7 @@ jobs:
         run: |
           cargo +nightly fuzz build lifecycle
           cargo +nightly fuzz build settlement
+          cargo +nightly fuzz build time_features
 
       # Issue #308: two targets share the old single-target budget (30 s on
       # PRs, 600 s nightly) instead of doubling it. Each runs even if the
@@ -234,6 +235,16 @@ jobs:
             cargo +nightly fuzz run settlement -- -max_total_time=300 -timeout=30
           else
             cargo +nightly fuzz run settlement -- -max_total_time=15 -timeout=30
+          fi
+
+      - name: Run time features fuzzer
+        if: success() || failure()
+        working-directory: contracts/escrow
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            cargo +nightly fuzz run time_features -- -max_total_time=300 -timeout=30
+          else
+            cargo +nightly fuzz run time_features -- -max_total_time=15 -timeout=30
           fi
 
       - name: Upload crash artifacts
@@ -437,8 +448,13 @@ jobs:
         working-directory: .
         run: node scripts/check-orphaned-snapshots.mjs
 
-      - name: cargo build --release (wasm)
-        run: cargo build --target wasm32v1-none --release
+      - name: Install pinned Stellar CLI
+        working-directory: .
+        run: bash scripts/install-stellar-cli.sh
+
+      - name: Build escrow contract (wasm)
+        working-directory: .
+        run: bash scripts/build-wasm.sh escrow
 
       - name: Confirm wasm artifact exists
         run: test -f target/wasm32v1-none/release/docforum_escrow.wasm
@@ -447,7 +463,8 @@ jobs:
         run: cargo test --manifest-path ../releaser-account/Cargo.toml
 
       - name: Build custom releaser account (wasm)
-        run: cargo build --manifest-path ../releaser-account/Cargo.toml --target wasm32v1-none --release
+        working-directory: .
+        run: bash scripts/build-wasm.sh releaser-account
 
       - name: Confirm custom account wasm exists
         run: test -f ../releaser-account/target/wasm32v1-none/release/docforum_releaser_account.wasm
@@ -462,7 +479,7 @@ jobs:
         run: cargo test --manifest-path ../examples/escrow-interface/Cargo.toml
 
       - name: Build escrow interface example contract (wasm)
-        run: cargo build --manifest-path ../examples/escrow-interface/Cargo.toml --target wasm32v1-none --release
+        run: stellar contract build --locked --manifest-path ../examples/escrow-interface/Cargo.toml
 
   fmt:
     name: Rust formatting (cargo fmt --check)
@@ -565,9 +582,6 @@ jobs:
           git config --global url."$mirror".insteadOf https://github.com/rust-lang/rust-clippy
 
       # Excluded detectors, each triaged in docs/supply-chain.md:
-      # - soroban-version: we pin soroban-sdk 27.0.6 for ABI compatibility
-      #   with the live testnet deployment; the 27 -> 28 upgrade is a
-      #   separate breaking contract change (ROADMAP Phase E4 follow-up).
       # - assert-violation: the contract uses Result/Error, never assert!;
       #   the detector only fires on the test suite's assertions.
       # - set-contract-storage: get_status/get_escrow are read-only and must
@@ -585,12 +599,17 @@ jobs:
           # on the same nightly. Pick versions that support that rustc.
           CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
         run: |
+          # soroban-sdk 30 refuses WASM builds that don't name a Stellar CLI.
+          # Scout runs cargo itself and only analyzes the result; every WASM
+          # that is tested or deployed comes from `stellar contract build`.
+          STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          export STELLAR_CLI_VERSION
           mkdir -p scout-report
           cargo scout-audit \
             --output-format md \
             --output-path scout-report/report.md \
             --cicd scout-report \
-            --exclude soroban-version,assert-violation,set-contract-storage,dos-unexpected-revert-with-storage
+            --exclude assert-violation,set-contract-storage,dos-unexpected-revert-with-storage
           cat scout-report/report.md >> "$GITHUB_STEP_SUMMARY"
           # Blocking. `--cicd` deletes scout-report/FAIL whenever there are no
           # findings, including when the crate failed to compile and nothing
@@ -662,11 +681,12 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Vulnerabilities and yanked crates fail the job. Unmaintained/unsound
-      # warnings are printed but do not fail: they all come from
-      # soroban-sdk 27.0.6's pinned graph and cannot be fixed here without an
-      # SDK bump. The two advisories that are ignored are explained in
-      # deny.toml and docs/supply-chain.md, and are ignored here for the same
-      # reason.
+      # warnings are printed but do not fail: they come from the pinned
+      # dependency graph of the upgraded `soroban-sdk` 30.1.0 and cannot be
+      # fixed here without another SDK bump. The two advisories that are
+      # ignored are explained in deny.toml and docs/supply-chain.md, and are
+      # ignored here for the same reason; removal is re-checked against the
+      # upgraded graph in the SDK-upgrade PR (issue #95).
       - run: cargo audit --deny yanked --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
 
   reproducible-wasm:
@@ -678,6 +698,12 @@ jobs:
 
       - name: Install WASM target
         run: rustup target add wasm32v1-none
+
+      - name: Install Stellar CLI runtime libraries
+        run: apt-get update && apt-get install -y --no-install-recommends libdbus-1-3 libudev1
+
+      - name: Install pinned Stellar CLI
+        run: bash scripts/install-stellar-cli.sh
 
       - name: Compare builds from two different checkout paths
         run: bash scripts/check-wasm-reproducibility.sh
@@ -729,17 +755,7 @@ jobs:
           key: ${{ runner.os }}-cargo-escrow-interface-example-${{ hashFiles('contracts/examples/escrow-interface/Cargo.lock') }}
 
       - name: Install pinned Stellar CLI
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^version=//p' scripts/stellar-cli-version)
-          checksum=$(sed -n 's/^linux-x86_64-sha256=//p' scripts/stellar-cli-version)
-          url="https://github.com/stellar/stellar-cli/releases/download/v${version}/stellar-cli-${version}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL -o /tmp/stellar-cli.tar.gz "$url"
-          echo "${checksum}  /tmp/stellar-cli.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
-          "$HOME/.local/bin/stellar" --version
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: bash scripts/install-stellar-cli.sh
 
       - name: Check generated SDK bindings
         run: ./scripts/check-generated-bindings.sh
@@ -833,14 +849,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/stellar-quickstart-image.tar
-          key: stellar-quickstart-sha256-4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+          key: stellar-quickstart-sha256-f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
 
       - name: Start local quickstart
         working-directory: .
         run: |
           set -euo pipefail
-          image="stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295"
-          cached="stellar-quickstart:4f8dfd"
+          image="stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c"
+          cached="stellar-quickstart:f71acf"
           if [ -f /tmp/stellar-quickstart-image.tar ]; then
             docker load -i /tmp/stellar-quickstart-image.tar
           else
@@ -851,9 +867,13 @@ jobs:
           docker run --rm -d --name stellar -p 8000:8000 \
             -e NETWORK=local -e ENABLE_SOROBAN_RPC=true "$cached"
 
+      - name: Install pinned Stellar CLI
+        working-directory: .
+        run: bash scripts/install-stellar-cli.sh
+
       - name: Build escrow contract WASM
-        working-directory: contracts/escrow
-        run: cargo build --target wasm32v1-none --release
+        working-directory: .
+        run: bash scripts/build-wasm.sh escrow
 
       # Waits for the quickstart RPC's getHealth (no fixed sleep), funds the
       # accounts, deploys the native SAC + escrow and exports the test vars.
@@ -1066,6 +1086,18 @@ jobs:
         if: steps.web-demo-changes.outputs.changed == 'true'
         working-directory: examples/web-demo
         run: npx vite build
+
+      # Issue #598: axe-core against the built demo with no contract configured;
+      # fails on serious or critical violations.
+      - name: Install Playwright browser
+        if: steps.web-demo-changes.outputs.changed == 'true'
+        working-directory: examples/web-demo
+        run: npx playwright install --with-deps chromium
+
+      - name: Accessibility check (axe)
+        if: steps.web-demo-changes.outputs.changed == 'true'
+        working-directory: examples/web-demo
+        run: npm run test:a11y
 
   # Issue #347, #615: the indexer has its own pinned dependencies and tests. The
   # job only does work when indexer/** or contracts/escrow/test_snapshots/**

@@ -19,7 +19,7 @@ same version, and `scripts/check-generated-bindings.sh` reads the same file).
 
 ```bash
 cd contracts/escrow
-cargo build --target wasm32v1-none --release
+stellar contract build --locked
 
 # Use the version from scripts/stellar-cli-version.
 stellar contract bindings typescript \

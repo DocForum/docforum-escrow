@@ -488,13 +488,14 @@ quickstart. The same flow locally:
 ```bash
 # 1. Start the pinned quickstart (same digest as CI).
 docker run --rm -d -p 8000:8000 \
-  stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295 \
+  stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c \
   --local
 
 # 2. Build the contract and deploy it to that quickstart. This installs the
 #    pinned Stellar CLI, waits for RPC health, funds the accounts and exports
 #    the variables the tests read. With GITHUB_ENV unset it prints them.
-cd contracts/escrow && cargo build --target wasm32v1-none --release && cd ../..
+bash scripts/install-stellar-cli.sh && export PATH="$HOME/.local/bin:$PATH"
+bash scripts/build-wasm.sh escrow
 bash scripts/deploy-local-integration.sh
 
 # 3. Run the integration-marked tests.
