@@ -1,4 +1,7 @@
-import { scValToNative } from "@stellar/stellar-sdk";
+// Not `@stellar/stellar-sdk`: its HTTP client needs browser globals such as
+// `Event` that SubQuery's sandbox lacks, so every event would fail. This is the
+// library SubQuery itself decodes events with.
+import { scValToNative } from "@stellar/stellar-base";
 import type { SorobanEvent } from "@subql/types-stellar";
 import { Contribution, Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
 import {
@@ -131,8 +134,10 @@ function decodePayees(raw: unknown, payee: string): { payees: string[]; basisPoi
 
 function attesterHex(raw: unknown): string | undefined {
   if (raw == null) return undefined;
-  if (raw instanceof Uint8Array) return Array.from(raw, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return undefined;
+  // Not `instanceof Uint8Array`: bytes that cross SubQuery's sandbox boundary can
+  // belong to another realm, where that check is false.
+  if (typeof raw !== "object" || typeof (raw as Uint8Array).length !== "number") return undefined;
+  return Array.from(raw as Uint8Array, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** Applies an `ESCROW` snapshot in any supported layout (see {@link decodeSnapshot}). */
