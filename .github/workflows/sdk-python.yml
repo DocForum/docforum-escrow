@@ -69,7 +69,7 @@ jobs:
         # NETWORK=local is the documented env-var equivalent of
         # `stellar/quickstart --local`, and RPC is exposed at /rpc on 8000.
         # Bump this together with scripts/stellar-cli-version.
-        image: stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+        image: stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
         env:
           NETWORK: local
           ENABLE_SOROBAN_RPC: "true"
@@ -99,9 +99,11 @@ jobs:
             contracts/escrow/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
 
+      - name: Install pinned Stellar CLI
+        run: bash scripts/install-stellar-cli.sh
+
       - name: Build escrow contract WASM
-        working-directory: contracts/escrow
-        run: cargo build --target wasm32v1-none --release
+        run: bash scripts/build-wasm.sh escrow
 
       # Installs the pinned CLI, waits for RPC health, funds the accounts and
       # deploys the native SAC + escrow. The variables the tests read land in

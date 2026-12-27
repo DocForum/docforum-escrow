@@ -190,12 +190,7 @@ submit() {
 if [[ -z "$wasm_path" ]]; then
   command -v cargo >/dev/null || die "cargo is required to build the account (or pass --wasm)."
   log "Building WASM (contracts/releaser-account)"
-  (
-    export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$repo_root=."
-    export SOURCE_DATE_EPOCH=0
-    cd "$repo_root/contracts/releaser-account"
-    cargo build --locked --target wasm32v1-none --release >&2
-  )
+  bash "$repo_root/scripts/build-wasm.sh" releaser-account >&2
   wasm_path="contracts/releaser-account/target/wasm32v1-none/release/docforum_releaser_account.wasm"
 fi
 [[ -f "$wasm_path" ]] || die "WASM not found: $wasm_path"
