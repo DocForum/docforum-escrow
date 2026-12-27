@@ -8,15 +8,15 @@ non-loopback RPC URL (see `scripts/load/src/config.ts`), and
 until the Phase E4 security review lands. Local numbers are for
 integration planning, not a production guarantee.
 
-Issue: #132 (Phase E7 — verification, testing & release engineering).
+Issues: #132, #607 (Phase E7 — verification, testing & release engineering).
 
 ## What is measured
 
 | Measurement | How |
 |---|---|
 | Throughput | Successful `create_escrow` / `release`+`refund` operations ÷ phase wall-clock time, reported as op/s. |
-| Latency distribution | Per-operation time from submission to confirmed ledger inclusion (SDK `signAndSend`, which includes RPC round trips), reported as min / p50 / p90 / p99 / max. |
-| Failures | Every thrown operation is counted and classified (`sequence`, `rpc-throughput`, `confirmation-timeout`, `insufficient-funds`, `contract-rejection`, `malformed`, `other`), with up to five example messages. |
+| Latency distribution | Per-logical-operation time, including simulation, confirmation and retry waits, reported as min / p50 / p90 / p99 / max. |
+| Failures | Every terminal operation failure is counted and classified (`sequence`, `rpc-throughput`, `confirmation-timeout`, `insufficient-funds`, `contract-rejection`, `malformed`, `other`), with up to five example messages. |
 | Correctness | After the run, every created escrow is re-read with `get_status` and must be in the terminal state the run intended (`Released` or `Refunded`). Duplicate ids also fail the run. A run that creates a thousand escrows quickly but leaves any of them `Funded` is a failed run. |
 
 The harness uses **channel accounts**: N funded source accounts, each
@@ -73,27 +73,61 @@ The same thing runs in GitHub Actions: **Actions → Load test (local
 network) → Run workflow**
 (`.github/workflows/load-test.yml`, `workflow_dispatch`). It boots
 Quickstart, deploys with `--allowed_tokens '[]'` and the deployer as `--pause_admin`, runs the harness, and
-uploads the report. The job summary shows the generated Markdown.
+uploads the report. The job summary shows the generated Markdown. For a
+paired reference comparison on one runner, enable `reference_pair`; it
+uses the documented fixed workload and deploys a fresh contract before
+the single-channel baseline. Leave it disabled for the normal configurable
+single run.
 
 ## Reference results
 
-No reference run is recorded here yet: the change that added this
-harness was developed in an environment without a Docker daemon, so it
-could not boot a local network. The manual workflow is the supported way
-to produce the numbers — paste its `load-report.md` (or a trimmed table)
-into this section and note the machine/commit it came from.
+Both reference configurations passed on 2026-12-21 in a single
+[GitHub Actions run](https://github.com/justkiki1/docforum-escrow/actions/runs/50755213571).
+The 20-channel configuration ran first, then the same runner and Quickstart
+instance deployed a fresh contract for the single-channel baseline. Both
+used 2,000 escrows, 5 payees, 1,000 stroops per escrow, a 0.1 refund share,
+and zero tolerated failures. Every created escrow was re-read and checked
+against its expected Released or Refunded state.
 
-A useful reference set is one run per row, all on the same machine and
-commit:
+Environment:
 
-| Escrows | Channels | Refund share | Create op/s | Settle op/s | Create p99 | Settle p99 | Failures | Verified |
+- Commit: `0b223294e9a7bcbb89e1548cd2dc5eb5fce63d25`
+- GitHub-hosted Ubuntu Linux x86_64 runner: AMD EPYC 9V45, 4 logical CPUs,
+  15 GiB RAM; Linux kernel 7.0.0-1024-azure.
+- Quickstart: `stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c`.
+- Stellar CLI 28.1.0; Node.js 22.24.0; Rust 1.96.0.
+- Native token, loopback RPC only, standalone local network.
+- Raw [1-channel JSON](performance/reference-2026-12-21/channels-1/load-report.json),
+  [20-channel JSON](performance/reference-2026-12-21/channels-20/load-report.json),
+  [Markdown reports, runner metadata and artifact links](performance/reference-2026-12-21/README.md).
+
+| Escrows | Channels | Refund share | Create op/s | Settle op/s | Create p99 | Settle p99 | Terminal failures | Verified |
 |---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 2000 | 1  | 0.1 | _to record_ | _to record_ | _to record_ | _to record_ | _to record_ | _to record_ |
-| 2000 | 20 | 0.1 | _to record_ | _to record_ | _to record_ | _to record_ | _to record_ | _to record_ |
+| 2000 | 1 | 0.1 | 0.91 | 0.91 | 2530.24 ms | 2530.37 ms | 0 | 2000/2000 |
+| 2000 | 20 | 0.1 | 0.99 | 13.57 | 101054.58 ms | 2559.02 ms | 0 | 2000/2000 |
 
-Expect the single-channel row to be materially slower in **both** phases
-and to show `sequence` failures if anything bypasses the one-in-flight
-rule. That is the contention measurement, not a bug in the harness.
+| Channels | Create duration (s) | Settle duration (s) | Create p50 (ms) | Create p90 (ms) | Settle p50 (ms) | Settle p90 (ms) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2193.81 | 2206.23 | 1023.16 | 1031.31 | 1024.41 | 1031.88 |
+| 20 | 2015.62 | 147.43 | 12977.99 | 50083.49 | 1038.15 | 1104.16 |
+
+Both runs completed 2,000 creates and 2,000 settlements with no terminal
+operation failures, zero state mismatches and zero duplicate IDs. The
+1-channel run needed no retries; the 20-channel run recorded 11,490
+confirmed stale-footprint create retries and 6 settlement preflight
+retries. Retries are reported separately from terminal failures.
+
+Using unrounded phase durations, 20 channels increased create throughput by
+only 1.09x but settlement throughput by 14.96x. Creation
+p99 rose substantially (2.53s to 101.05s); settlement p99 stayed close to
+2.55s. This confirms the single-source ceiling for settlement, but shows
+that creation is limited by contention on changing ledger footprints,
+even with multiple source accounts. The confirmed stale-footprint retries
+are a major observed bottleneck. For creation-heavy workloads, tune channel
+count empirically rather than assuming linear scaling and retain the
+confirmed-failure-only retry guard; investigate shared mutable storage
+before claiming further throughput gains. This is one local reference
+comparison, not a production throughput guarantee.
 
 ## Known bottlenecks and recommendations
 

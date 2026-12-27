@@ -58,6 +58,7 @@ const FIXTURE_REPORT: RunReport = {
       },
     },
   ],
+  retries: { createPreflight: 4, settlePreflight: 1, createFootprint: 2 },
   failures: {
     total: 3,
     byClass: {

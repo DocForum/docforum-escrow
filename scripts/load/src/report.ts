@@ -13,6 +13,7 @@ export interface RunReport {
   durationMs: number;
   config: Omit<LoadConfig, "amount"> & { amount: string };
   phases: PhaseResult[];
+  retries: { createPreflight: number; settlePreflight: number; createFootprint: number };
   failures: {
     total: number;
     byClass: Record<string, number>;
@@ -54,8 +55,8 @@ export function renderMarkdown(report: RunReport): string {
     );
   }
   lines.push("");
-  lines.push("Latency is measured per transaction from submission to confirmed ledger");
-  lines.push("inclusion (SDK `signAndSend`), so it includes RPC round trips.");
+  lines.push("Latency covers the whole logical operation, including simulation, confirmation and retry waits.");
+  lines.push(`Preflight retries: create ${report.retries.createPreflight}, settle ${report.retries.settlePreflight}; confirmed stale-footprint create retries: ${report.retries.createFootprint}.`);
   lines.push("");
   lines.push("## Failures");
   lines.push("");

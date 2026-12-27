@@ -102,6 +102,49 @@ export type EscrowStatus = {tag: "Funded", values: void} | {tag: "Released", val
 export type SettleAction = {tag: "Release", values: void} | {tag: "Refund", values: void};
 
 
+/**
+ * Options for `create_escrow_with_options` (issue #292).
+ */
+export interface EscrowOptions {
+  /**
+ * Fee bps (at most `MAX_FEE_BPS`); pair with `fee_recipient`.
+ */
+fee_bps: Option<u32>;
+  /**
+ * Fee recipient; pair with `fee_bps`.
+ */
+fee_recipient: Option<string>;
+  /**
+ * Call the payee release hook.
+ */
+notify_payee: boolean;
+  /**
+ * Refund deadline (unix seconds).
+ */
+refund_after: Option<u64>;
+  /**
+ * Refund destination; defaults to payer.
+ */
+refund_to: Option<string>;
+  /**
+ * Earliest release (unix seconds).
+ */
+release_not_before: Option<u64>;
+  /**
+ * Settlers; `threshold` must authorize.
+ */
+releasers: Array<string>;
+  /**
+ * Require payee acceptance.
+ */
+requires_acceptance: boolean;
+  /**
+ * Approvals required from `releasers`.
+ */
+threshold: u32;
+}
+
+
 
 export interface VestingSchedule {
   cliff: Option<u64>;
@@ -616,6 +659,12 @@ export interface Client {
   create_escrow_release_time: ({payer, payee, token, amount, condition_ref, releaser, refund_after, notify_payee, refund_to, release_not_before, fee_recipient, fee_bps}: {payer: string, payee: string, token: string, amount: i128, condition_ref: string, releaser: string, refund_after: Option<u64>, notify_payee: boolean, refund_to: Option<string>, release_not_before: Option<u64>, fee_recipient: Option<string>, fee_bps: Option<u32>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<u64>>>
 
   /**
+   * Construct and simulate a create_escrow_with_options transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Creates an escrow from `EscrowOptions` (issue #292).
+   */
+  create_escrow_with_options: ({payer, payee, token, amount, condition_ref, opts}: {payer: string, payee: string, token: string, amount: i128, condition_ref: string, opts: EscrowOptions}, options?: MethodOptions) => Promise<AssembledTransaction<Result<u64>>>
+
+  /**
    * Construct and simulate a create_escrow_with_releasers transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Same as `create_escrow`, with an immutable M-of-N `releasers` set and
    * `threshold` (docs/adr/0007; 1..=10 unique releasers).
@@ -875,6 +924,7 @@ export class Client extends ContractClient {
         "AAAAAQAAAAAAAAAAAAAADENvbnRyaWJ1dGlvbgAAAAIAAAAAAAAABmFtb3VudAAAAAAACwAAAAAAAAAIcmVmdW5kZWQAAAAB",
         "AAAAAgAAAAAAAAAAAAAADEVzY3Jvd1N0YXR1cwAAAAUAAAAAAAAAAAAAAAZGdW5kZWQAAAAAAAAAAAAAAAAACFJlbGVhc2VkAAAAAAAAAAAAAAAIUmVmdW5kZWQAAAAAAAAAAAAAAAlDYW5jZWxsZWQAAAAAAAAAAAAAAAAAABFQYXJ0aWFsbHlSZWxlYXNlZAAAAA==",
         "AAAAAgAAAAAAAAAAAAAADFNldHRsZUFjdGlvbgAAAAIAAAAAAAAAAAAAAAdSZWxlYXNlAAAAAAAAAAAAAAAABlJlZnVuZAAA",
+        "AAAAAQAAADZPcHRpb25zIGZvciBgY3JlYXRlX2VzY3Jvd193aXRoX29wdGlvbnNgIChpc3N1ZSAjMjkyKS4AAAAAAAAAAAANRXNjcm93T3B0aW9ucwAAAAAAAAkAAAA7RmVlIGJwcyAoYXQgbW9zdCBgTUFYX0ZFRV9CUFNgKTsgcGFpciB3aXRoIGBmZWVfcmVjaXBpZW50YC4AAAAAB2ZlZV9icHMAAAAD6AAAAAQAAAAjRmVlIHJlY2lwaWVudDsgcGFpciB3aXRoIGBmZWVfYnBzYC4AAAAADWZlZV9yZWNpcGllbnQAAAAAAAPoAAAAEwAAABxDYWxsIHRoZSBwYXllZSByZWxlYXNlIGhvb2suAAAADG5vdGlmeV9wYXllZQAAAAEAAAAfUmVmdW5kIGRlYWRsaW5lICh1bml4IHNlY29uZHMpLgAAAAAMcmVmdW5kX2FmdGVyAAAD6AAAAAYAAAAmUmVmdW5kIGRlc3RpbmF0aW9uOyBkZWZhdWx0cyB0byBwYXllci4AAAAAAAlyZWZ1bmRfdG8AAAAAAAPoAAAAEwAAACBFYXJsaWVzdCByZWxlYXNlICh1bml4IHNlY29uZHMpLgAAABJyZWxlYXNlX25vdF9iZWZvcmUAAAAAA+gAAAAGAAAAJVNldHRsZXJzOyBgdGhyZXNob2xkYCBtdXN0IGF1dGhvcml6ZS4AAAAAAAAJcmVsZWFzZXJzAAAAAAAD6gAAABMAAAAZUmVxdWlyZSBwYXllZSBhY2NlcHRhbmNlLgAAAAAAABNyZXF1aXJlc19hY2NlcHRhbmNlAAAAAAEAAAAkQXBwcm92YWxzIHJlcXVpcmVkIGZyb20gYHJlbGVhc2Vyc2AuAAAACXRocmVzaG9sZAAAAAAAAAQ=",
         "AAAABQAAAAAAAAAAAAAADVBheWVlUmVmdW5kZWQAAAAAAAABAAAADnBheWVlX3JlZnVuZGVkAAAAAAAEAAAAAAAAAAllc2Nyb3dfaWQAAAAAAAAGAAAAAQAAAAAAAAAFcGF5ZXIAAAAAAAATAAAAAQAAAAAAAAAFcGF5ZWUAAAAAAAATAAAAAQAAAAAAAAAGYW1vdW50AAAAAAALAAAAAAAAAAI=",
         "AAAAAQAAAAAAAAAAAAAAD1Zlc3RpbmdTY2hlZHVsZQAAAAADAAAAAAAAAAVjbGlmZgAAAAAAA+gAAAAGAAAAAAAAAANlbmQAAAAABgAAAAAAAAAFc3RhcnQAAAAAAAAG",
         "AAAAAQAAAAAAAAAAAAAAEE1pbGVzdG9uZVRyYW5jaGUAAAACAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAACHJlbGVhc2VkAAAAAQ==",
@@ -887,6 +937,7 @@ export class Client extends ContractClient {
         "AAAAAAAAALFDcmVhdGVzIGFuIGVzY3JvdyB0aGF0IHJlbGVhc2VzIGRpcmVjdGx5IHRvIHVwIHRvIGVpZ2h0IHVuaXF1ZQpyZWNpcGllbnRzIChzaGFyZXMgcG9zaXRpdmUsIHRvdGFsbGluZyAxMCwwMDAgYnBzOyByb3VuZGluZyBkdXN0IHRvCnRoZSBmaW5hbCByZWNpcGllbnQpLiBSZWZ1bmRzIHVzZSBgcmVmdW5kX3RvYC4AAAAAAAATY3JlYXRlX3NwbGl0X2VzY3JvdwAAAAALAAAAAAAAAAVwYXllcgAAAAAAABMAAAAAAAAABnBheWVlcwAAAAAD6gAAB9AAAAAKUGF5ZWVTaGFyZQAAAAAAAAAAAAV0b2tlbgAAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAAAAAANY29uZGl0aW9uX3JlZgAAAAAAABAAAAAAAAAACHJlbGVhc2VyAAAAEwAAAAAAAAAMcmVmdW5kX2FmdGVyAAAD6AAAAAYAAAAAAAAADG5vdGlmeV9wYXllZQAAAAEAAAAAAAAACXJlZnVuZF90bwAAAAAAA+gAAAATAAAAAAAAAA1mZWVfcmVjaXBpZW50AAAAAAAD6AAAABMAAAAAAAAAB2ZlZV9icHMAAAAD6AAAAAQAAAABAAAD6QAAAAYAAAAD",
         "AAAAAAAAADxDcmVhdGVzIGEgZml4ZWQtdG90YWwgZXNjcm93IHdpdGggYSBsaW5lYXIgdmVzdGluZyBzY2hlZHVsZS4AAAAWY3JlYXRlX3N0cmVhbWVkX2VzY3JvdwAAAAAACAAAAAAAAAAFcGF5ZXIAAAAAAAATAAAAAAAAAAVwYXllZQAAAAAAABMAAAAAAAAABXRva2VuAAAAAAAAEwAAAAAAAAAGYW1vdW50AAAAAAALAAAAAAAAAA1jb25kaXRpb25fcmVmAAAAAAAAEAAAAAAAAAAIcmVsZWFzZXIAAAATAAAAAAAAAAxyZWZ1bmRfYWZ0ZXIAAAPoAAAABgAAAAAAAAAIc2NoZWR1bGUAAAfQAAAAD1Zlc3RpbmdTY2hlZHVsZQAAAAABAAAD6QAAAAYAAAAD",
         "AAAAAAAAANVDcmVhdGVzIGEgc2luZ2xlLXJlbGVhc2VyIGVzY3JvdyB3aXRoIGFuIG9wdGlvbmFsIGVhcmxpZXN0IHJlbGVhc2UgdGltZS4KUmVsZWFzZSBpcyBhbGxvd2VkIGF0IHRoZSBjb25maWd1cmVkIHRpbWVzdGFtcC4gQWNjZXB0cyB0aGUgc2FtZQpvcHRpb25hbCBgZmVlX3JlY2lwaWVudGAvYGZlZV9icHNgIHBhaXIgYXMgYGNyZWF0ZV9lc2Nyb3dgCihkb2NzL2Fkci8wMDEwKS4AAAAAAAAaY3JlYXRlX2VzY3Jvd19yZWxlYXNlX3RpbWUAAAAAAAwAAAAAAAAABXBheWVyAAAAAAAAEwAAAAAAAAAFcGF5ZWUAAAAAAAATAAAAAAAAAAV0b2tlbgAAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAAAAAANY29uZGl0aW9uX3JlZgAAAAAAABAAAAAAAAAACHJlbGVhc2VyAAAAEwAAAAAAAAAMcmVmdW5kX2FmdGVyAAAD6AAAAAYAAAAAAAAADG5vdGlmeV9wYXllZQAAAAEAAAAAAAAACXJlZnVuZF90bwAAAAAAA+gAAAATAAAAAAAAABJyZWxlYXNlX25vdF9iZWZvcmUAAAAAA+gAAAAGAAAAAAAAAA1mZWVfcmVjaXBpZW50AAAAAAAD6AAAABMAAAAAAAAAB2ZlZV9icHMAAAAD6AAAAAQAAAABAAAD6QAAAAYAAAAD",
+        "AAAAAAAAADRDcmVhdGVzIGFuIGVzY3JvdyBmcm9tIGBFc2Nyb3dPcHRpb25zYCAoaXNzdWUgIzI5MikuAAAAGmNyZWF0ZV9lc2Nyb3dfd2l0aF9vcHRpb25zAAAAAAAGAAAAAAAAAAVwYXllcgAAAAAAABMAAAAAAAAABXBheWVlAAAAAAAAEwAAAAAAAAAFdG9rZW4AAAAAAAATAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAADWNvbmRpdGlvbl9yZWYAAAAAAAAQAAAAAAAAAARvcHRzAAAH0AAAAA1Fc2Nyb3dPcHRpb25zAAAAAAAAAQAAA+kAAAAGAAAAAw==",
         "AAAAAAAAAHtTYW1lIGFzIGBjcmVhdGVfZXNjcm93YCwgd2l0aCBhbiBpbW11dGFibGUgTS1vZi1OIGByZWxlYXNlcnNgIHNldCBhbmQKYHRocmVzaG9sZGAgKGRvY3MvYWRyLzAwMDc7IDEuLj0xMCB1bmlxdWUgcmVsZWFzZXJzKS4AAAAAHGNyZWF0ZV9lc2Nyb3dfd2l0aF9yZWxlYXNlcnMAAAAKAAAAAAAAAAVwYXllcgAAAAAAABMAAAAAAAAABXBheWVlAAAAAAAAEwAAAAAAAAAFdG9rZW4AAAAAAAATAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAADWNvbmRpdGlvbl9yZWYAAAAAAAAQAAAAAAAAAAlyZWxlYXNlcnMAAAAAAAPqAAAAEwAAAAAAAAAJdGhyZXNob2xkAAAAAAAABAAAAAAAAAAMcmVmdW5kX2FmdGVyAAAD6AAAAAYAAAAAAAAADG5vdGlmeV9wYXllZQAAAAEAAAAAAAAACXJlZnVuZF90bwAAAAAAA+gAAAATAAAAAQAAA+kAAAAGAAAAAw==",
         "AAAAAAAAAIZDcmVhdGVzIGFuIGVzY3JvdyB3aXRoIGFuIG9wdC1pbiBwYXllZSBhY2NlcHRhbmNlIGdhdGUuIEV4aXN0aW5nCmludGVncmF0aW9ucyBjYW4ga2VlcCB1c2luZyBgY3JlYXRlX2VzY3Jvd2AsIHdoaWNoIGRlZmF1bHRzIHRoaXMgb2ZmLgAAAAAAHWNyZWF0ZV9lc2Nyb3dfd2l0aF9hY2NlcHRhbmNlAAAAAAAACQAAAAAAAAAFcGF5ZXIAAAAAAAATAAAAAAAAAAVwYXllZQAAAAAAABMAAAAAAAAABXRva2VuAAAAAAAAEwAAAAAAAAAGYW1vdW50AAAAAAALAAAAAAAAAA1jb25kaXRpb25fcmVmAAAAAAAAEAAAAAAAAAAIcmVsZWFzZXIAAAATAAAAAAAAAAxyZWZ1bmRfYWZ0ZXIAAAPoAAAABgAAAAAAAAATcmVxdWlyZXNfYWNjZXB0YW5jZQAAAAABAAAAAAAAAAlyZWZ1bmRfdG8AAAAAAAPoAAAAEwAAAAEAAAPpAAAABgAAAAM=",
         "AAAAAAAAAQtDcmVhdGVzIGFuIGVzY3JvdyB3aXRoIG9wdGlvbmFsIG9uLWNoYWluIGlkZW1wb3RlbmN5IGZvciB0aGUKYChwYXllciwgY29uZGl0aW9uX3JlZilgIHBhaXIuIFdoZW4gYHVuaXF1ZV9yZWZgIGlzIHRydWUsIGEgZHVwbGljYXRlCnJldHVybnMgYER1cGxpY2F0ZUNvbmRpdGlvblJlZmA7IGNhbGwgYGdldF91bmlxdWVfZXNjcm93YCB0byByZWNvdmVyCnRoZSBvcmlnaW5hbCBpZC4gRXhpc3RpbmcgYGNyZWF0ZV9lc2Nyb3dgIGNhbGxlcnMgcmVtYWluIHVuY2hhbmdlZC4AAAAAHWNyZWF0ZV9lc2Nyb3dfd2l0aF91bmlxdWVuZXNzAAAAAAAADAAAAAAAAAAFcGF5ZXIAAAAAAAATAAAAAAAAAAVwYXllZQAAAAAAABMAAAAAAAAABXRva2VuAAAAAAAAEwAAAAAAAAAGYW1vdW50AAAAAAALAAAAAAAAAA1jb25kaXRpb25fcmVmAAAAAAAAEAAAAAAAAAAIcmVsZWFzZXIAAAATAAAAAAAAAAxyZWZ1bmRfYWZ0ZXIAAAPoAAAABgAAAAAAAAAMbm90aWZ5X3BheWVlAAAAAQAAAAAAAAAJcmVmdW5kX3RvAAAAAAAD6AAAABMAAAAAAAAADWZlZV9yZWNpcGllbnQAAAAAAAPoAAAAEwAAAAAAAAAHZmVlX2JwcwAAAAPoAAAABAAAAAAAAAAKdW5pcXVlX3JlZgAAAAAAAQAAAAEAAAPpAAAABgAAAAM=",
@@ -946,6 +997,7 @@ export class Client extends ContractClient {
         create_split_escrow: this.txFromJSON<Result<u64>>,
         create_streamed_escrow: this.txFromJSON<Result<u64>>,
         create_escrow_release_time: this.txFromJSON<Result<u64>>,
+        create_escrow_with_options: this.txFromJSON<Result<u64>>,
         create_escrow_with_releasers: this.txFromJSON<Result<u64>>,
         create_escrow_with_acceptance: this.txFromJSON<Result<u64>>,
         create_escrow_with_uniqueness: this.txFromJSON<Result<u64>>,
