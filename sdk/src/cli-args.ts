@@ -30,7 +30,7 @@ const TESTNET_PASSPHRASE = networks.testnet.networkPassphrase;
 const MAINNET_RPC = "https://soroban.stellar.org";
 const VALID_NETWORKS = Object.keys(networks);
 
-const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events"]);
+const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events", "version"]);
 const VALUE_OPTIONS = new Set([
   "network", "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
   "payee", "token", "tokens", "amount", "units", "condition-ref", "releaser", "refund-after",

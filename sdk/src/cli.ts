@@ -11,6 +11,8 @@ import { rpcTokenInfoSource, type TokenInfoSource } from "./amounts.js";
 import { parseArgs, parseOutputFormat, parseUnitsOption, resolveNetworkConfig, type Options } from "./cli-args.js";
 import { formatShowText, formatSolvencyText, parseCliAmount } from "./cli-amounts.js";
 import { checkSolvency, formatSolvencyPrometheus } from "./solvency.js";
+import { collectInfo, formatInfo, readSdkVersion } from "./cli-info.js";
+import { EscrowClient } from "./index.js";
 import { assertTransactionSucceeded } from "./transaction-lifecycle.js";
 
 export interface CliDeps {
@@ -107,8 +109,12 @@ export async function run(deps: CliDeps = {}): Promise<void> {
   const options = parseArgs(argv);
   const format = parseOutputFormat(options);
   const json = format === "json";
+  if (options.flags.has("version")) {
+    output(readSdkVersion(), false, log);
+    return;
+  }
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|accept|cancel|top-up|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --network <testnet|futurenet|local> --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\n  --network resolves the RPC URL, passphrase and contract id (from the latest verified deployment record, or DOCFORUM_LOCAL_* env vars for local); explicit flags override individual values.\nAmount options: --units <base|token> (default: base; applies to create and top-up)\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|accept|cancel|top-up|status|show|release|refund|list|check-solvency|info>"}\n\nCommon options: --network <testnet|futurenet|local> --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\n  --network resolves the RPC URL, passphrase and contract id (from the latest verified deployment record, or DOCFORUM_LOCAL_* env vars for local); explicit flags override individual values.\nAmount options: --units <base|token> (default: base; applies to create and top-up)\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer. info prints the contract version, pause state, token allowlist and next escrow id (read-only, no signer, --json supported). --version prints the SDK version and needs no --contract-id.`;
     output(help, false, log);
     return;
   }
@@ -230,6 +236,21 @@ export async function run(deps: CliDeps = {}): Promise<void> {
       });
       result = response.events;
       break;
+    }
+    case "info": {
+      const reader = new EscrowClient({ contractId, rpcUrl, networkPassphrase, allowMainnet: options.flags.has("allow-mainnet") });
+      const info = await collectInfo(
+        {
+          getContractVersion: () => reader.getContractVersion(),
+          isPaused: () => reader.isPaused(),
+          getPauseAdmin: () => reader.getPauseAdmin(),
+          getAllowedTokens: () => reader.getAllowedTokens(),
+          getNextEscrowId: async () => (await contract.next_escrow_id()).result,
+        },
+        { contractId, networkPassphrase },
+      );
+      output(json ? info : formatInfo(info), json, log);
+      return;
     }
     case "check-solvency": {
       const tokens = (options.values.tokens ?? "")
