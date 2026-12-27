@@ -29,10 +29,13 @@ use docforum_escrow::{
 };
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
     vec, Address, Env, IntoVal, String, Vec,
 };
+
+#[path = "common/auth.rs"]
+mod auth;
 
 const CREATED_AT: u64 = 1_000;
 const DEADLINE: u64 = 1_500;
@@ -1293,4 +1296,281 @@ fn quorum_pooled_creation_validates_the_funding_and_releaser_rules() {
         ),
         0
     );
+}
+
+// ---------------------------------------------------------------------------
+// Exact authorization trees (issue #522)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn create_pooled_escrow_records_only_the_creators_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    env.ledger().set_timestamp(CREATED_AT);
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let creator = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition = String::from_str(&env, "pooled-condition");
+
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_pooled_escrow",
+        args: (
+            creator.clone(),
+            payee.clone(),
+            token_id.clone(),
+            100i128,
+            condition.clone(),
+            releaser.clone(),
+            DEADLINE,
+        )
+            .into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &creator,
+        invoke: &create,
+    }]);
+
+    let id = client.create_pooled_escrow(
+        &creator, &payee, &token_id, &100, &condition, &releaser, &DEADLINE,
+    );
+
+    auth::assert_auth_tree(&env, &creator, &create);
+    assert_eq!(id, 0);
+    assert_eq!(client.get_escrow(&id).amount, 0);
+    assert_eq!(client.get_status(&id), EscrowStatus::Funded);
+}
+
+#[test]
+fn create_pooled_quorum_escrow_records_only_the_creators_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    env.ledger().set_timestamp(CREATED_AT);
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let creator = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releasers = vec![&env, Address::generate(&env), Address::generate(&env)];
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition = String::from_str(&env, "quorum-pooled");
+
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_pooled_quorum_escrow",
+        args: (
+            creator.clone(),
+            payee.clone(),
+            token_id.clone(),
+            100i128,
+            condition.clone(),
+            releasers.clone(),
+            2u32,
+            DEADLINE,
+        )
+            .into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &creator,
+        invoke: &create,
+    }]);
+
+    let id = client.create_pooled_quorum_escrow(
+        &creator, &payee, &token_id, &100, &condition, &releasers, &2, &DEADLINE,
+    );
+
+    auth::assert_auth_tree(&env, &creator, &create);
+    assert_eq!(client.get_escrow(&id).amount, 0);
+}
+
+#[test]
+fn create_pooled_release_deadline_records_only_the_creators_exact_tree() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture setup only
+    env.ledger().set_timestamp(CREATED_AT);
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let creator = Address::generate(&env);
+    let payee = Address::generate(&env);
+    let releaser = Address::generate(&env);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let condition = String::from_str(&env, "pooled-release-deadline");
+    let release_deadline = DEADLINE + 500;
+
+    let create = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "create_pooled_release_deadline",
+        args: (
+            creator.clone(),
+            payee.clone(),
+            token_id.clone(),
+            100i128,
+            condition.clone(),
+            releaser.clone(),
+            DEADLINE,
+            Some(release_deadline),
+        )
+            .into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &creator,
+        invoke: &create,
+    }]);
+
+    let id = client.create_pooled_release_deadline(
+        &creator,
+        &payee,
+        &token_id,
+        &100,
+        &condition,
+        &releaser,
+        &DEADLINE,
+        &Some(release_deadline),
+    );
+
+    auth::assert_auth_tree(&env, &creator, &create);
+    assert_eq!(
+        client.get_pooled(&id).release_deadline,
+        Some(release_deadline)
+    );
+}
+
+#[test]
+fn contribute_records_only_the_payers_tree_with_the_nested_transfer() {
+    let env = Env::default();
+    let f = setup(&env, 100); // setup leaves mock_all_auths on for fixture minting
+    let a = contributor(&f, &env, 30);
+
+    let transfer = MockAuthInvoke {
+        contract: &f.token.address,
+        fn_name: "transfer",
+        args: (a.clone(), f.contract_id.clone(), 30i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let contribute = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "contribute",
+        args: (f.id, a.clone(), 30i128).into_val(&env),
+        sub_invokes: &[transfer],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &a,
+        invoke: &contribute,
+    }]);
+
+    f.client.contribute(&f.id, &a, &30);
+
+    auth::assert_auth_tree(&env, &a, &contribute);
+    assert_eq!(f.token.balance(&a), 0);
+    assert_eq!(f.token.balance(&f.contract_id), 30);
+    assert_eq!(record_of(&f, &a).unwrap().amount, 30);
+}
+
+#[test]
+fn contribute_rejects_a_wrong_signer_with_the_exact_tree() {
+    let env = Env::default();
+    let f = setup(&env, 100);
+    let a = contributor(&f, &env, 30);
+    let stranger = Address::generate(&env);
+
+    let transfer = MockAuthInvoke {
+        contract: &f.token.address,
+        fn_name: "transfer",
+        args: (a.clone(), f.contract_id.clone(), 30i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let contribute = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "contribute",
+        args: (f.id, a.clone(), 30i128).into_val(&env),
+        sub_invokes: &[transfer],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &contribute,
+    }]);
+
+    assert!(matches!(
+        f.client.try_contribute(&f.id, &a, &30),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    ));
+    assert_eq!(f.token.balance(&a), 30);
+    assert_eq!(f.token.balance(&f.contract_id), 0);
+    assert!(record_of(&f, &a).is_none());
+}
+
+#[test]
+fn claim_refund_records_only_the_contributors_exact_tree() {
+    let env = Env::default();
+    let f = setup(&env, 100);
+    let a = contributor(&f, &env, 30);
+    f.client.contribute(&f.id, &a, &30);
+    advance_past_deadline(&env);
+
+    let claim = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "claim_refund",
+        args: (f.id, a.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &a,
+        invoke: &claim,
+    }]);
+
+    f.client.claim_refund(&f.id, &a);
+
+    auth::assert_auth_tree(&env, &a, &claim);
+    assert_eq!(f.token.balance(&a), 30);
+    assert_eq!(f.token.balance(&f.contract_id), 0);
+    assert!(record_of(&f, &a).unwrap().refunded);
+}
+
+#[test]
+fn claim_refund_rejects_a_wrong_signer_with_the_exact_tree() {
+    let env = Env::default();
+    let f = setup(&env, 100);
+    let a = contributor(&f, &env, 30);
+    let stranger = Address::generate(&env);
+    f.client.contribute(&f.id, &a, &30);
+    advance_past_deadline(&env);
+
+    let claim = MockAuthInvoke {
+        contract: &f.contract_id,
+        fn_name: "claim_refund",
+        args: (f.id, a.clone()).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &claim,
+    }]);
+
+    assert!(matches!(
+        f.client.try_claim_refund(&f.id, &a),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    ));
+    assert_eq!(f.token.balance(&a), 0);
+    assert_eq!(f.token.balance(&f.contract_id), 30);
+    assert!(!record_of(&f, &a).unwrap().refunded);
 }

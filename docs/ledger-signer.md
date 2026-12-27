@@ -2,7 +2,10 @@
 
 `LedgerSigner` is exposed from `@docforum/escrow-sdk/signers/ledger`. The
 adapter accepts an injected `@ledgerhq/hw-app-str` instance, so transport
-selection stays with the caller:
+selection stays with the caller. The signer subpaths
+(`signers/ledger` and `signers/wallets-kit`) are ESM-only, like
+`@docforum/escrow-sdk/testing`; only the package root has a CommonJS
+entry point:
 
 ```ts
 import TransportWebHID from "@ledgerhq/hw-transport-webhid";

@@ -1,0 +1,1 @@
+Issue #551: added `accept --escrow-id`, `cancel --escrow-id` and `top-up --escrow-id --amount` to the operator CLI with the same signer sources, confirmation, `--yes` and `--dry-run` handling as `release`/`refund`, plus clear messages for `AlreadyAccepted`, `AcceptanceNotConfigured`, `NotFunded` and `Paused`.

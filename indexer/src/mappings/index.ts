@@ -1,31 +1,27 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import type { SorobanEvent } from "@subql/types-stellar";
-import { Escrow, EscrowEvent } from "../entities";
+import { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod } from "../entities";
+import {
+  ESCROW_TOPIC_NAMESPACE,
+  PARTIAL_TOPICS,
+  SCHEDULE_TOPIC_NAMESPACE,
+  type PartialAction,
+} from "../topics";
 
 /** Lifecycle snapshots: topics are `("ESCROW", action, escrow_id)`. */
 const SNAPSHOT_ACTIONS = new Set(["created", "released", "refunded", "cancelled"]);
 
-/**
- * Events that change one field of an escrow without publishing a snapshot.
- * Their topics are `(action, escrow_id)` (issue #346).
- */
-type PartialAction = "pay_xfer" | "rotate" | "top_up" | "accepted" | "contrib" | "claimed";
-const PARTIAL_ACTIONS = new Set<string>([
-  "pay_xfer",
-  "rotate",
-  "top_up",
-  "accepted",
-  "contrib",
-  "claimed",
-]);
+const PARTIAL_ACTIONS = new Set<string>(PARTIAL_TOPICS);
 
-const ESCROW_TOPIC_NAMESPACE = "ESCROW";
+type ScheduleAction = "created" | "funded" | "cancel";
+const SCHEDULE_ACTIONS = new Set<string>(["created", "funded", "cancel"]);
 
 /**
  * Index one contract event. Lifecycle snapshots rewrite the stored escrow;
  * the narrower settlement/administration events update only the field they
- * carry. Unknown topics, malformed payloads and events for escrows this
- * indexer never saw (created before its start ledger) are ignored, never fatal.
+ * carry; recurring schedule events maintain RecurringSchedule. Unknown topics,
+ * malformed payloads and events for escrows this indexer never saw (created
+ * before its start ledger) are ignored, never fatal.
  */
 export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
   if (event.type !== "contract" || !event.contractId || event.topic.length < 2) return;
@@ -35,6 +31,10 @@ export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
 
   if (first === ESCROW_TOPIC_NAMESPACE && typeof second === "string" && SNAPSHOT_ACTIONS.has(second)) {
     await applySnapshot(event, second, third);
+    return;
+  }
+  if (first === SCHEDULE_TOPIC_NAMESPACE && typeof second === "string" && SCHEDULE_ACTIONS.has(second)) {
+    await applySchedule(event, second as ScheduleAction, third);
     return;
   }
   if (typeof first === "string" && PARTIAL_ACTIONS.has(first)) {
@@ -62,11 +62,20 @@ async function applySnapshot(event: SorobanEvent, action: string, rawId: unknown
   const releasers = rawReleasers.map(String);
   const threshold = toBigInt(rawThreshold) ?? 0n;
 
+  const existing = await Escrow.get(escrowId.toString());
   const record =
-    (await Escrow.get(escrowId.toString())) ??
+    existing ??
     // The generated entity constructor takes every non-nullable field, so seed
     // it with this snapshot and then apply the nullable ones below.
     new Escrow(escrowId.toString(), escrowId, String(payer), String(payee), String(token), amount, conditionRef, releasers, threshold, notifyPayee, requiresAcceptance, status, ledger);
+  if (!existing) {
+    // A schedule's `funded` event may have been processed before this period
+    // escrow's first snapshot; it left the link behind in SchedulePeriod. A
+    // stored record keeps whatever scheduleId it already has: snapshots never
+    // carry one, so they never clear it.
+    const period = await SchedulePeriod.get(escrowId.toString());
+    if (period) record.scheduleId = period.scheduleId;
+  }
   record.escrowId = escrowId;
   record.payer = String(payer);
   record.payee = String(payee);
@@ -184,8 +193,125 @@ function rotateReleaser(releasers: string[], oldReleaser: string, newReleaser: s
   return next.filter((releaser, position) => next.indexOf(releaser) === position);
 }
 
+/**
+ * Applies a recurring schedule event. `created` stores the schedule, `funded`
+ * advances it and links the new period escrow, `cancel` marks it cancelled.
+ * Malformed payloads, and `funded`/`cancel` for a schedule created before the
+ * start ledger, leave the schedule untouched; a `funded` period escrow is
+ * still linked, because that escrow is new and its snapshot is indexed.
+ */
+async function applySchedule(event: SorobanEvent, action: ScheduleAction, rawId: unknown): Promise<void> {
+  const scheduleId = toBigInt(rawId);
+  if (scheduleId === undefined) return;
+
+  const ledger = eventLedger(event);
+  if (ledger === null) return;
+
+  const raw = scValToNative(event.value);
+  if (!Array.isArray(raw)) return;
+
+  switch (action) {
+    case "created":
+      await applyScheduleCreated(scheduleId, raw, ledger);
+      return;
+    case "funded":
+      await applyScheduleFunded(scheduleId, raw, ledger);
+      return;
+    case "cancel":
+      await applyScheduleCancel(scheduleId, raw, ledger);
+      return;
+  }
+}
+
+/** `created`: `(payer, payee, token, amount, period_seconds, total_periods, first_due)`. */
+async function applyScheduleCreated(scheduleId: bigint, values: unknown[], ledger: bigint): Promise<void> {
+  if (values.length !== 7) return;
+  const [payer, payee, token, rawAmount, rawPeriodSeconds, rawTotalPeriods, rawFirstDue] = values;
+  const amount = toBigInt(rawAmount);
+  const periodSeconds = toBigInt(rawPeriodSeconds);
+  const totalPeriods = toBigInt(rawTotalPeriods);
+  const firstDue = toBigInt(rawFirstDue);
+  if (payer == null || payee == null || token == null) return;
+  if (amount === undefined || periodSeconds === undefined || totalPeriods === undefined || firstDue === undefined) return;
+
+  // A replayed `created` must not rewind a schedule that later events have
+  // already advanced or cancelled. Its terms never change on-chain, so a
+  // stored schedule is left as it is.
+  if (await RecurringSchedule.get(scheduleId.toString())) return;
+
+  await new RecurringSchedule(
+    scheduleId.toString(),
+    scheduleId,
+    String(payer),
+    String(payee),
+    String(token),
+    amount,
+    periodSeconds,
+    totalPeriods,
+    0n,
+    firstDue,
+    false,
+    ledger,
+  ).save();
+}
+
+/** `funded`: `(escrow_id, periods_funded, next_due)`. */
+async function applyScheduleFunded(scheduleId: bigint, values: unknown[], ledger: bigint): Promise<void> {
+  if (values.length !== 3) return;
+  const escrowId = toBigInt(values[0]);
+  const periodsFunded = toBigInt(values[1]);
+  const nextDue = toBigInt(values[2]);
+  if (escrowId === undefined || periodsFunded === undefined || nextDue === undefined) return;
+
+  // The link is stored by escrow id so the period escrow's `created` snapshot
+  // finds it if that snapshot is processed after this event.
+  await new SchedulePeriod(escrowId.toString(), escrowId, scheduleId, periodsFunded, ledger).save();
+
+  // If the snapshot was processed first, link the stored escrow now. Only the
+  // link changes, so updatedLedger stays the snapshot's.
+  const escrow = await Escrow.get(escrowId.toString());
+  if (escrow && escrow.scheduleId !== scheduleId) {
+    escrow.scheduleId = scheduleId;
+    await escrow.save();
+  }
+
+  const schedule = await RecurringSchedule.get(scheduleId.toString());
+  if (!schedule) return;
+  // periods_funded increases by exactly one per `fund_next`, so it orders
+  // these events even within one ledger: a replayed or out-of-order older
+  // `funded` never rewinds the count or the next due time.
+  if (periodsFunded <= schedule.periodsFunded) return;
+  schedule.periodsFunded = periodsFunded;
+  schedule.nextDue = nextDue;
+  if (ledger > schedule.updatedLedger) schedule.updatedLedger = ledger;
+  await schedule.save();
+}
+
+/** `cancel`: `(payer, periods_funded)`. Cancellation is final on-chain. */
+async function applyScheduleCancel(scheduleId: bigint, values: unknown[], ledger: bigint): Promise<void> {
+  if (values.length !== 2 || values[0] == null || toBigInt(values[1]) === undefined) return;
+
+  const schedule = await RecurringSchedule.get(scheduleId.toString());
+  if (!schedule) return;
+  // periods_funded is the count the contract already reported through
+  // `funded`, so only the flag changes. Period escrows already created are
+  // independent records and are not touched.
+  schedule.cancelled = true;
+  if (ledger > schedule.updatedLedger) schedule.updatedLedger = ledger;
+  await schedule.save();
+}
+
 async function recordEvent(event: SorobanEvent, escrowId: bigint, action: string, ledger: bigint): Promise<void> {
-  await new EscrowEvent(`${event.txHash}-${event.id}`, escrowId, action, event.txHash, ledger).save();
+  const timestamp = eventTimestamp(event);
+  if (timestamp === null) return;
+  await new EscrowEvent(`${event.txHash}-${event.id}`, escrowId, action, event.txHash, ledger, timestamp).save();
+}
+
+/** The event's ledger close time from SubQuery's `ledgerClosedAt`, or null when absent/invalid. */
+function eventTimestamp(event: SorobanEvent): Date | null {
+  if (typeof event.ledgerClosedAt !== "string" || event.ledgerClosedAt.length === 0) return null;
+  const timestamp = new Date(event.ledgerClosedAt);
+  return Number.isNaN(timestamp.getTime()) ? null : timestamp;
 }
 
 /** The event's ledger sequence, or null when SubQuery did not resolve it. */

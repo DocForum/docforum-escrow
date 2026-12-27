@@ -1,7 +1,9 @@
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { EscrowClient, Keypair } from "../../sdk/src/index.js";
-import { parseInputs } from "./inputs.js";
+import { READ_ONLY_MODES, parseInputs } from "./inputs.js";
+import { readEscrowForShow } from "./show.js";
+import { escrowToJson, summaryMarkdown, type SummaryData } from "./summary.js";
 
 function refuseForkPullRequest(): void {
   if (github.context.eventName !== "pull_request") return;
@@ -14,8 +16,17 @@ function refuseForkPullRequest(): void {
 }
 
 function rawInputs(): Record<string, string | undefined> {
-  const names = ["mode", "contract-id", "signer-secret", "payee", "token", "amount", "condition-ref", "releaser", "refund-after", "escrow-id", "rpc-url", "network-passphrase"];
+  const names = ["mode", "contract-id", "signer-secret", "payee", "token", "amount", "condition-ref", "releaser", "refund-after", "escrow-id", "summary-condition-ref", "rpc-url", "network-passphrase"];
   return Object.fromEntries(names.map((name) => [name, core.getInput(name)]));
+}
+
+async function writeSummary(data: SummaryData): Promise<void> {
+  try {
+    await core.summary.addRaw(summaryMarkdown(data), true).write();
+  } catch (error) {
+    // A missing summary file (for example when run outside Actions) must not fail the run.
+    core.warning(`Could not write the job summary: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 async function run(): Promise<void> {
@@ -29,10 +40,22 @@ async function run(): Promise<void> {
     verifyNetwork: true,
   });
 
-  if (inputs.mode === "status") {
+  const summary: SummaryData = { mode: inputs.mode, networkPassphrase: inputs.networkPassphrase, includeConditionRef: inputs.summaryConditionRef };
+
+  if (inputs.mode === "show") {
+    const shown = await readEscrowForShow(client, inputs.escrowId!);
+    core.setOutput("escrow-id", inputs.escrowId!.toString());
+    core.setOutput("status", shown.status);
+    core.setOutput("escrow", escrowToJson(shown.escrow));
+    await writeSummary({ ...summary, escrowId: inputs.escrowId!, status: shown.status, escrow: shown.escrow });
+    return;
+  }
+
+  if (READ_ONLY_MODES.includes(inputs.mode)) {
     const status = await client.getStatus(inputs.escrowId!);
     core.setOutput("escrow-id", inputs.escrowId!.toString());
     core.setOutput("status", status);
+    await writeSummary({ ...summary, escrowId: inputs.escrowId!, status });
     return;
   }
 
@@ -51,6 +74,7 @@ async function run(): Promise<void> {
     core.setOutput("tx-hash", created.txHash);
     core.setOutput("payer", signer.publicKey());
     core.setOutput("status", "Funded");
+    await writeSummary({ ...summary, escrowId: created.escrowId, status: "Funded", txHash: created.txHash });
     return;
   }
 
@@ -59,7 +83,9 @@ async function run(): Promise<void> {
     : await client.refund({ escrowId: inputs.escrowId!, caller: signer });
   core.setOutput("escrow-id", inputs.escrowId!.toString());
   core.setOutput("tx-hash", settled.txHash);
-  core.setOutput("status", inputs.mode === "release" ? "Released" : "Refunded");
+  const settledStatus = inputs.mode === "release" ? "Released" : "Refunded";
+  core.setOutput("status", settledStatus);
+  await writeSummary({ ...summary, escrowId: inputs.escrowId!, status: settledStatus, txHash: settled.txHash });
 }
 
 run().catch((error: unknown) => core.setFailed(error instanceof Error ? error.message : String(error)));

@@ -1,0 +1,1 @@
+- Added streamed vesting escrow support to the Python SDK (`create_streamed_escrow`, `get_vesting`, `withdraw`, `VestingSchedule`, `VestingInfo`, `WithdrawResult`) with client-side schedule validation and offline/integration tests (issue #564).

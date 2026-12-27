@@ -813,7 +813,7 @@ mirroring the contract's measured limits) — see issues #340, #341 and #344.
 
 The TypeScript SDK (`sdk/`) wraps the contract and is distributed as a tagged
 GitHub Release tarball; see [issue #4](https://github.com/DocForum/docforum-escrow/issues/4)
-and [ADR 0003](docs/adr/0003-sdk-distribution.md).
+and [ADR 0003](docs/adr/0003-sdk-distribution-github-release-tarball.md).
 
 SDK errors are typed by contract error code and common RPC failure category.
 See [`docs/sdk-errors.md`](docs/sdk-errors.md) for the error classes and a
