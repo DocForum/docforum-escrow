@@ -65,6 +65,7 @@ export {
   isEscrowPreconditionError,
   isEventCursorExpiredError,
   isNotFoundError,
+  isNotFoundOrNotFundedError,
   isTerminalStatus,
   isUserRejection,
   scheduleErrorCode,

@@ -66,6 +66,8 @@ impl EscrowContract {
         let refund_to = data.refund_to.clone();
         let notify_payee = data.notify_payee && payee_amount > 0;
 
+        Self::check_pool_balance(&env, &data.token, data.amount)?;
+
         data.status = EscrowStatus::Released;
         // Reclaim storage like every other settlement (docs/adr/0013): only
         // the `Status` entry remains. `settle` rejects pooled escrows, so

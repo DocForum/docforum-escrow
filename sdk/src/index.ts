@@ -133,6 +133,8 @@ export {
   type EscrowCounter,
   type EscrowHistogram,
   type EscrowInstrumentationEvent,
+  type EscrowInstrumentationEventOrRpcEvent,
+  type EscrowInstrumentationEventName,
   type EscrowMeter,
   type EscrowMetricAttributes,
   type EscrowSpan,
@@ -140,6 +142,7 @@ export {
   type EscrowSpanName,
   type EscrowTracer,
   type InstrumentationOptions,
+  type RpcInstrumentationEvent,
 } from "./instrumentation.js";
 export { EscrowIndexerClient } from "./indexer-client.js";
 export type { EscrowEventPage, EscrowIndexerClientConfig, EscrowPage, IndexedEscrow, IndexedEscrowEvent } from "./indexer-client.js";
@@ -373,15 +376,19 @@ export class EscrowClient {
             ? "auto"
             : "off";
     this.allowHttp = config.allowHttp ?? config.network?.allowHttp ?? false;
-    const providerConfigs = config.rpcProviders ?? [{ url: this.rpcUrl }];
-    this.rpcPool = config.rpcProviders
-      ? new RpcProviderPool(providerConfigs, { networkPassphrase: this.networkPassphrase, allowHttp: this.allowHttp })
-      : undefined;
-    this.rpc = new RpcServer(this.rpcUrl, { allowHttp: this.allowHttp });
-    this.ledgerClock = new LedgerClock(() => this.latestLedger());
     this.instrumentation = config.onEvent
       ? { ...config.instrumentation, onEvent: config.onEvent }
       : config.instrumentation;
+    const providerConfigs = config.rpcProviders ?? [{ url: this.rpcUrl }];
+    this.rpcPool = config.rpcProviders
+      ? new RpcProviderPool(providerConfigs, {
+          networkPassphrase: this.networkPassphrase,
+          allowHttp: this.allowHttp,
+          instrumentation: this.instrumentation,
+        })
+      : undefined;
+    this.rpc = new RpcServer(this.rpcUrl, { allowHttp: this.allowHttp });
+    this.ledgerClock = new LedgerClock(() => this.latestLedger());
     this.archivalBehavior = config.archivalBehavior ?? "error";
     this.restoreSigner = config.restoreSigner;
   }
@@ -3423,7 +3430,11 @@ export class EscrowClient {
       const unknownName = nativeTopics.find((v) => typeof v === "string") as string | undefined;
       const type = eventName;
       if (type && allowed && !allowed.has(type)) continue;
-      const rawId = nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
+      // A malformed schedule event keeps its unknown shape and, like a decoded
+      // one, has no escrow id: its numeric topic is a schedule id.
+      const rawId = nativeTopics[0] === "schedule"
+        ? undefined
+        : nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
       const escrowId = rawId === undefined ? undefined : BigInt(rawId);
       if (params.escrowId !== undefined && escrowId !== params.escrowId) continue;
       if (type && escrowId !== undefined) events.push({ ...base, type, escrowId });
