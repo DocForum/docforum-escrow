@@ -27,7 +27,7 @@ interface SnapshotEventRecord {
   failed_call?: boolean;
   event?: {
     contract_id?: string;
-    type_?: string;
+    type?: string;
     body?: {
       v0?: {
         topics?: SnapshotScVal[];
@@ -144,7 +144,7 @@ export function loadSnapshotEvents(
   records.forEach((record, index) => {
     if (record.failed_call) return;
     const ev = record.event;
-    if (!ev || ev.type_ !== "contract" || !ev.contract_id) return;
+    if (!ev || ev.type !== "contract" || !ev.contract_id) return;
     if (tokenContracts.has(ev.contract_id)) return;
     const v0 = ev.body?.v0;
     if (!v0 || !Array.isArray(v0.topics) || v0.data === undefined) return;

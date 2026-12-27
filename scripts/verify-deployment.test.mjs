@@ -33,7 +33,7 @@ printf %s "$FAKE_LOCAL_WASM" > contracts/escrow/target/wasm32v1-none/release/doc
 set -euo pipefail
 printf '%s\\n' "$*" >> "$FAKE_STUB_LOG"
 if [[ "\${1:-}" == "--version" ]]; then
-  echo "stellar \${STUB_CLI_VERSION:-28.1.0} (test stub)"
+  echo "stellar \${STUB_CLI_VERSION:-30.1.0} (test stub)"
   exit 0
 fi
 if [[ "\${1:-}" == "contract" && "\${2:-}" == "fetch" ]]; then
@@ -185,7 +185,7 @@ test("checks the pinned CLI version before touching the network", () => {
   const dir = fixture();
   const result = run(dir, [contractId], { STUB_CLI_VERSION: "99.0.0" });
   assert.equal(result.status, 2, result.output);
-  assert.match(result.stderr, /Expected Stellar CLI 28\.1\.0, found 99\.0\.0/);
+  assert.match(result.stderr, /Expected Stellar CLI 30\.1\.0, found 99\.0\.0/);
   assert.doesNotMatch(result.output, /Local build SHA-256/);
 });
 

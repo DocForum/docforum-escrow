@@ -65,7 +65,7 @@ function fixture({
 set -euo pipefail
 printf '%s\\n' "$*" >> "$FAKE_STUB_LOG"
 case "\${1:-}" in
-  --version) echo "stellar 28.1.0 (test stub)"; exit 0 ;;
+  --version) echo "stellar 30.1.0 (test stub)"; exit 0 ;;
   keys)
     if [[ "\${2:-}" == "address" ]]; then echo "${DEPLOYER}"; fi
     exit 0

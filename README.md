@@ -261,7 +261,7 @@ cd docforum-escrow/contracts/escrow
 cargo test
 
 # Build the deployable contract
-cargo build --target wasm32v1-none --release
+stellar contract build --locked
 # → target/wasm32v1-none/release/docforum_escrow.wasm
 ```
 
@@ -463,17 +463,17 @@ release. Download both files and verify the artifact with
 `sha256sum -c docforum_escrow.wasm.sha256`.
 
 To compare a fresh source build with a deployed contract, use Linux or
-macOS with Rust 1.96.0, Docker, and Stellar CLI 28.1.0. The CLI archive
+macOS with Rust 1.96.0, Docker, and Stellar CLI 30.1.0. The CLI archive
 version and Linux x86-64 SHA-256 are recorded in
 [`scripts/stellar-cli-version`](scripts/stellar-cli-version). For the
 Linux x86-64 release archive, verify its checksum before extracting it:
 
 ```bash
-curl -fsSLO https://github.com/stellar/stellar-cli/releases/download/v28.1.0/stellar-cli-28.1.0-x86_64-unknown-linux-gnu.tar.gz
-echo 'c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462  stellar-cli-28.1.0-x86_64-unknown-linux-gnu.tar.gz' | sha256sum -c -
+curl -fsSLO https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz
+echo '3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b  stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz' | sha256sum -c -
 ```
 
-On other systems, install Stellar CLI 28.1.0 using its official
+On other systems, install Stellar CLI 30.1.0 using its official
 instructions and check `stellar --version` before continuing.
 
 From the repository root, run the verifier with the contract ID. It builds
@@ -511,7 +511,7 @@ with the GitHub CLI:
 gh attestation verify docforum_escrow.wasm -R DocForum/docforum-escrow
 ```
 
-The SDK tarball attached to an `sdf-v*` release is attested the same way;
+The SDK tarball attached to an `sdk-v*` release is attested the same way;
 verify it with
 `gh attestation verify docforum-escrow-sdk-<version>.tgz -R DocForum/docforum-escrow`.
 `sha256sum -c` still detects corruption in transit;

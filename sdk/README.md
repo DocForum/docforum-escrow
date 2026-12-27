@@ -140,6 +140,26 @@ if (!result.matches) {
 The helpers are client-side only, target testnet, and do not change the escrow
 contract surface: the contract still sees one account address.
 
+# Discovering where the id range ends
+
+Contract escrow ids are dense and start at 0, so `next_escrow_id()` is the whole
+index a dashboard without its own indexer needs. `client.nextEscrowId()` wraps
+it: `0n` means no escrow exists yet and `n` means ids `[0, n)` were all
+assigned. `client.getRecentEscrows(count, { before? })` reads that counter once
+and walks ids downwards through the batched `getEscrows` read path, chunked
+(one `getLedgerEntries` call per 200 ids) with bounded concurrency so a large
+`count` cannot flood the RPC. It returns `{ id, escrow, status }` entries
+newest-first; a settled escrow whose stored record was reclaimed
+(docs/adr/0013) contributes `escrow: undefined` with its terminal `status`,
+which `getStatus` still answers. Fewer than `count` entries come back when the
+walked range is shorter.
+
+```ts
+const nextId = await client.nextEscrowId();          // 0n means no escrows yet
+const recent = await client.getRecentEscrows(20);    // newest first
+const page = await client.getRecentEscrows(20, { before: recent.at(-1)!.id });
+```
+
 # Token-aware amounts
 
 Amounts are raw `bigint` values in the token's smallest unit. The decimals of a SEP-41 token are not guaranteed to be 7 (XLM and most Stellar assets are 7, but arbitrary tokens may differ). Converting by hand is error-prone, and a wrong decimal count means paying 10× or 0.1× the intended amount. Use the amount helpers instead.

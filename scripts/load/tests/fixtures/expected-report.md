@@ -14,8 +14,8 @@
 | create | 100 | 98 | 2 | 5.5 | 17.82 | 410.5 | 520.25 | 610 | 640.75 |
 | settle | 98 | 97 | 1 | 4.25 | 22.82 | 310 | 420 | 500 | 530 |
 
-Latency is measured per transaction from submission to confirmed ledger
-inclusion (SDK `signAndSend`), so it includes RPC round trips.
+Latency covers the whole logical operation, including simulation, confirmation and retry waits.
+Preflight retries: create 4, settle 1; confirmed stale-footprint create retries: 2.
 
 ## Failures
 
