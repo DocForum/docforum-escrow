@@ -133,6 +133,8 @@ export {
   type EscrowCounter,
   type EscrowHistogram,
   type EscrowInstrumentationEvent,
+  type EscrowInstrumentationEventOrRpcEvent,
+  type EscrowInstrumentationEventName,
   type EscrowMeter,
   type EscrowMetricAttributes,
   type EscrowSpan,
@@ -140,6 +142,7 @@ export {
   type EscrowSpanName,
   type EscrowTracer,
   type InstrumentationOptions,
+  type RpcInstrumentationEvent,
 } from "./instrumentation.js";
 export { EscrowIndexerClient } from "./indexer-client.js";
 export type { EscrowEventPage, EscrowIndexerClientConfig, EscrowPage, IndexedEscrow, IndexedEscrowEvent } from "./indexer-client.js";
@@ -210,6 +213,7 @@ export * from "./client-config.js";
 export * from "./contract-version.js";
 export * from "./escrow-types.js";
 export * from "./events.js";
+export * from "./event-snapshot.js";
 export * from "./fees.js";
 export * from "./ledger-time.js";
 export * from "./lifecycle.js";
@@ -245,6 +249,7 @@ import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthor
 import { type PrepareRotateReleaserParams, type PrepareRotateReleaserWithApprovalsParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
 import { type ApproveScheduleAllowanceParams, type CancelScheduleParams, type CreateScheduleParams, type FundNextOptions, type RecurringSchedule, ScheduleParamsError } from "./recurring.js";
 import { RpcProviderPool } from "./rpc-providers.js";
+import { decodeEscrowSnapshot } from "./event-snapshot.js";
 import { assertTransactionSucceeded, resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
 
 /** Contract `Error::NotPooled` code (`contracts/escrow/src/errors.rs`). */
@@ -419,15 +424,19 @@ export class EscrowClient {
             ? "auto"
             : "off";
     this.allowHttp = config.allowHttp ?? config.network?.allowHttp ?? false;
-    const providerConfigs = config.rpcProviders ?? [{ url: this.rpcUrl }];
-    this.rpcPool = config.rpcProviders
-      ? new RpcProviderPool(providerConfigs, { networkPassphrase: this.networkPassphrase, allowHttp: this.allowHttp })
-      : undefined;
-    this.rpc = new RpcServer(this.rpcUrl, { allowHttp: this.allowHttp });
-    this.ledgerClock = new LedgerClock(() => this.latestLedger());
     this.instrumentation = config.onEvent
       ? { ...config.instrumentation, onEvent: config.onEvent }
       : config.instrumentation;
+    const providerConfigs = config.rpcProviders ?? [{ url: this.rpcUrl }];
+    this.rpcPool = config.rpcProviders
+      ? new RpcProviderPool(providerConfigs, {
+          networkPassphrase: this.networkPassphrase,
+          allowHttp: this.allowHttp,
+          instrumentation: this.instrumentation,
+        })
+      : undefined;
+    this.rpc = new RpcServer(this.rpcUrl, { allowHttp: this.allowHttp });
+    this.ledgerClock = new LedgerClock(() => this.latestLedger());
     this.archivalBehavior = config.archivalBehavior ?? "error";
     this.restoreSigner = config.restoreSigner;
   }
@@ -617,7 +626,15 @@ export class EscrowClient {
     } catch (error) {
       throw toEscrowError(error, "simulation");
     }
-    if (tx.isReadCall) {
+    let isReadCall: boolean;
+    try {
+      isReadCall = tx.isReadCall;
+    } catch (error) {
+      // Stellar SDK defers a failed simulation error until the transaction
+      // result is inspected; surface it as the typed contract error here.
+      throw toEscrowError(error, "simulation");
+    }
+    if (isReadCall) {
       throw new Error(`${method} was simulated as a read call; no transaction was sent.`);
     }
     await tracePhase(this.instrumentation, "sign", attributes, async () => {
@@ -2801,6 +2818,7 @@ export class EscrowClient {
       contractId: this.contractId,
       rpcUrl: this.rpcUrl,
       networkPassphrase: this.networkPassphrase,
+      allowHttp: this.allowHttp,
       publicKey,
     });
   }
@@ -3559,10 +3577,19 @@ export class EscrowClient {
       const unknownName = nativeTopics.find((v) => typeof v === "string") as string | undefined;
       const type = eventName;
       if (type && allowed && !allowed.has(type)) continue;
-      const rawId = nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
+      // A malformed schedule event keeps its unknown shape and, like a decoded
+      // one, has no escrow id: its numeric topic is a schedule id.
+      const rawId = nativeTopics[0] === "schedule"
+        ? undefined
+        : nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
       const escrowId = rawId === undefined ? undefined : BigInt(rawId);
       if (params.escrowId !== undefined && escrowId !== params.escrowId) continue;
-      if (type && escrowId !== undefined) events.push({ ...base, type, escrowId });
+      if (type && escrowId !== undefined) {
+        // Schema 1 or 2 (issue #291, docs/adr/0017); omitted when the payload
+        // matches neither, e.g. a newer schema than this SDK knows.
+        const snapshot = decodeEscrowSnapshot(data);
+        events.push({ ...base, type, escrowId, ...(snapshot ? { snapshot } : {}) });
+      }
       else events.push({ ...base, type: "unknown", ...(unknownName ? { eventName: unknownName } : {}), ...(escrowId !== undefined ? { escrowId } : {}), topics: nativeTopics });
     }
     return { events, nextCursor: response.cursor };
