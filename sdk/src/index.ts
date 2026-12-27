@@ -580,7 +580,15 @@ export class EscrowClient {
     } catch (error) {
       throw toEscrowError(error, "simulation");
     }
-    if (tx.isReadCall) {
+    let isReadCall: boolean;
+    try {
+      isReadCall = tx.isReadCall;
+    } catch (error) {
+      // Stellar SDK defers a failed simulation error until the transaction
+      // result is inspected; surface it as the typed contract error here.
+      throw toEscrowError(error, "simulation");
+    }
+    if (isReadCall) {
       throw new Error(`${method} was simulated as a read call; no transaction was sent.`);
     }
     await tracePhase(this.instrumentation, "sign", attributes, async () => {
@@ -2674,6 +2682,7 @@ export class EscrowClient {
       contractId: this.contractId,
       rpcUrl: this.rpcUrl,
       networkPassphrase: this.networkPassphrase,
+      allowHttp: this.allowHttp,
       publicKey,
     });
   }
