@@ -10,6 +10,12 @@ export const ESCROW_TOPIC_NAMESPACE = "ESCROW" as const;
  *   accepted  -> (escrow_id) (payee, accepted_at)
  *   contrib   -> (escrow_id) (payer, amount, funded)
  *   claimed   -> (escrow_id) (contributor, refund_amount)
+ *   settled   -> (escrow_id) (payee_amount, payer_amount)
+ *   refund_deadline_extended -> (escrow_id) { old_deadline, new_deadline }
+ *
+ * `settle` publishes no ESCROW snapshot, because the record is reclaimed on
+ * settlement (docs/adr/0013). The last topic is a `#[contractevent]`, so its
+ * payload is a map rather than a tuple (issue #593).
  */
 export const PARTIAL_TOPICS = [
   "pay_xfer",
@@ -18,6 +24,8 @@ export const PARTIAL_TOPICS = [
   "accepted",
   "contrib",
   "claimed",
+  "settled",
+  "refund_deadline_extended",
 ] as const;
 
 export type PartialAction = (typeof PARTIAL_TOPICS)[number];

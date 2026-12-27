@@ -77,14 +77,17 @@ type Escrow struct {
 	RequiresAcceptance bool
 	AcceptedAt         *uint64
 	// Payees lists the direct release recipients and their basis-point shares
-	// (ADR 0014). Only decoded by GetEscrow; event snapshots do not carry this
-	// field (#291). Older deployments that predate split payouts leave it nil.
+	// (ADR 0014). Schema-1 event snapshots do not carry it; schema-2 snapshots
+	// do (#291). Older deployments that predate split payouts leave it nil.
 	Payees []PayeeShare
 	// Attester is the optional 32-byte ed25519 public key authorised to sign
 	// attestation-based releases (#42). nil means no attester is configured
-	// (or an older deployment that lacks the field). Only decoded by GetEscrow;
-	// event snapshots do not carry this field (#291).
+	// (or an older deployment that lacks the field). Schema-1 event snapshots
+	// do not carry it; schema-2 snapshots do (#291).
 	Attester []byte
+	// Spender is the third party that funded the escrow through an allowance
+	// (create_escrow_from, #116). Only schema-2 event snapshots set it.
+	Spender *string
 }
 
 // CreateEscrowParams are the arguments for CreateEscrow. Payer is optional: when

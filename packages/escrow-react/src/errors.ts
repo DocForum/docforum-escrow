@@ -96,6 +96,26 @@ export function preconditionFailure(
 }
 
 /**
+ * True when a `withdraw` call failed because there is nothing claimable yet
+ * (contract error #50 / `NothingToWithdraw`). Detected structurally so no
+ * runtime SDK import is needed.
+ */
+export function isNothingToWithdrawError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as {
+    name?: unknown;
+    code?: unknown;
+    contractError?: unknown;
+  };
+  return (
+    candidate.contractError === "NothingToWithdraw" ||
+    candidate.code === "NothingToWithdraw" ||
+    candidate.code === 50 ||
+    candidate.name === "NothingToWithdrawError"
+  );
+}
+
+/**
  * True for the SDK's `NotFoundError` or `NotFundedError` (contract codes 1 and
  * 4) — the error `getEscrow` raises both for an unknown id and for a settled
  * escrow whose full record has been reclaimed (ADR 0013).

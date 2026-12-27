@@ -576,8 +576,8 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Emits a complete state snapshot for indexers, with releaser sets
-    /// preserved for M-of-N escrows.
+    /// Emits a full-state snapshot for indexers: every `EscrowData` field in
+    /// the versioned grouped layout (docs/adr/0017 has the rationale).
     pub(crate) fn publish_state(
         env: &Env,
         action: soroban_sdk::Symbol,
@@ -591,26 +591,43 @@ impl EscrowContract {
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
             EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
+        // `(payee, bps)` pairs; the ordinary single full share to `payee` is
+        // published empty to stay inside the batch budgets (docs/adr/0017).
+        let mut payees: soroban_sdk::Vec<(Address, u32)> = soroban_sdk::Vec::new(env);
+        let single_default = data.payees.len() == 1
+            && data
+                .payees
+                .first()
+                .is_some_and(|share| share.payee == data.payee && share.basis_points == 10_000);
+        if !single_default {
+            for share in data.payees.iter() {
+                payees.push_back((share.payee, share.basis_points));
+            }
+        }
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
             (
-                data.payer.clone(),
-                data.payee.clone(),
-                data.token.clone(),
-                data.amount,
-                data.condition_ref.clone(),
-                data.releasers.clone(),
-                data.threshold,
-                data.refund_after,
-                data.notify_payee,
-                data.requires_acceptance,
-                data.accepted_at,
-                status,
-                // The fee is one nested (recipient, bps) pair: soroban-sdk's
-                // event payloads support tuples of at most 13 values, and
-                // keeping the pair atomic matches how it is stored
-                // (docs/adr/0010).
+                EVENT_SCHEMA_VERSION,
+                (
+                    data.payer.clone(),
+                    data.payee.clone(),
+                    data.token.clone(),
+                    data.amount,
+                    data.condition_ref.clone(),
+                    status,
+                ),
+                (data.releasers.clone(), data.threshold),
+                (data.refund_after, data.refund_to.clone()),
+                (
+                    data.release_not_before,
+                    data.requires_acceptance,
+                    data.accepted_at,
+                    data.notify_payee,
+                ),
+                payees,
                 (data.fee_recipient.clone(), data.fee_bps),
+                data.attester.clone(),
+                data.spender.clone(),
             ),
         );
     }
