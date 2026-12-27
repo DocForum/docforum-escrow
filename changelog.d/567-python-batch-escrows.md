@@ -1,3 +1,4 @@
-Issue #567: added Python SDK on-chain `create_escrows` and `settle_many`
-helpers. Creates chunk atomically at 16 items, settlement chunks at 12
-operations, and maps per-operation settlement errors to typed SDK errors.
+Issue #567: the Python SDK now wraps the contract's batch entry points.
+`create_escrows` sends up to 16 escrows per transaction and `settle_many` up to
+12 operations, with a typed error per rejected operation. If a later chunk
+fails, `BatchInterruptedError` carries the results already committed.
