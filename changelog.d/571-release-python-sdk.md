@@ -1,0 +1,1 @@
+- ci(release): add tag-driven Python SDK release workflow (`.github/workflows/release-python.yml`) with OIDC trusted publishing, provenance attestation, and `workflow_dispatch` dry-run support (#571).
