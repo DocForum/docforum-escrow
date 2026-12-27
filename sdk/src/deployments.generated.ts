@@ -191,6 +191,68 @@ export const KNOWN_DEPLOYMENTS: DeploymentsDocument = {
         "contract": "https://stellar.expert/explorer/testnet/contract/CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H",
         "tx": "https://stellar.expert/explorer/testnet/tx/"
       }
+    },
+    {
+      "network": "testnet",
+      "networkPassphrase": "Test SDF Network ; September 2015",
+      "rpcUrl": "https://soroban-testnet.stellar.org",
+      "contractId": "CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z",
+      "wasmHash": "b47d40694857caa74a6490958b12a836854f1e03467ee41777640370333e5656",
+      "gitSha": "a8e58e443fe5fa349a0e9f4c9cb67dcd44374194",
+      "deployedAt": "2026-12-12T20:15:51.789Z",
+      "uploadTxHash": "14fc724a0a624922e5b6839f41f1d5e7db821c71bebc1c63724fdf98a45a6b75",
+      "deployTxHash": "56f0ba6859b05d7f8679b372355fefb94c62753c915c154951f453176990ca9a",
+      "allowedTokens": [
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+      ],
+      "verification": [
+        {
+          "case": "create",
+          "result": "Passed",
+          "escrowId": 0,
+          "txHash": "83677da1efe19bbe8c9b4ba09bb97f87623fb9fd58f2af4dd1369f4146259396",
+          "expected": "Funded"
+        },
+        {
+          "case": "release",
+          "result": "Passed",
+          "escrowId": 0,
+          "txHash": "2ec752162d360a76de23168482de4ca756e83472287e114b42ab1bd6718bfd8a",
+          "expected": "Released"
+        },
+        {
+          "case": "refund",
+          "result": "Passed",
+          "escrowId": 1,
+          "txHash": "8da994345a5536f9a4ec4e4c1c872c3cb3f5959f9ad6d40e457f20b764126a84",
+          "expected": "Refunded"
+        },
+        {
+          "case": "reject_stranger_release",
+          "result": "Passed",
+          "escrowId": 2,
+          "txHash": null,
+          "expected": "Error(Contract, #3) Unauthorized"
+        },
+        {
+          "case": "reject_double_release",
+          "result": "Passed",
+          "escrowId": 0,
+          "txHash": null,
+          "expected": "Error(Contract, #4) NotFunded"
+        },
+        {
+          "case": "reject_non_positive_amount",
+          "result": "Passed",
+          "escrowId": null,
+          "txHash": null,
+          "expected": "Error(Contract, #2) InvalidAmount"
+        }
+      ],
+      "explorer": {
+        "contract": "https://stellar.expert/explorer/testnet/contract/CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z",
+        "tx": "https://stellar.expert/explorer/testnet/tx/"
+      }
     }
   ]
 };

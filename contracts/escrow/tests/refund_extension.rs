@@ -182,6 +182,56 @@ fn extension_records_the_payers_and_releasers_exact_trees() {
 }
 
 #[test]
+fn self_releaser_extension_requires_the_payer_once() {
+    let env = Env::default();
+    env.mock_all_auths(); // fixture funding only
+    env.ledger().set_timestamp(CREATED_AT);
+    let token_id = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let payer = Address::generate(&env);
+    let payee = Address::generate(&env);
+    StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
+    let contract_id = env.register(
+        EscrowContract,
+        (Vec::<Address>::new(&env), Address::generate(&env)),
+    );
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let escrow_id = client.create_escrow(
+        &payer,
+        &payee,
+        &token_id,
+        &300,
+        &String::from_str(&env, "self-releaser-extension"),
+        &payer,
+        &Some(DEADLINE),
+        &false,
+        &None,
+        &None,
+        &None,
+    );
+    let new_deadline = DEADLINE + 100;
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "extend_refund_after",
+        args: (escrow_id, new_deadline).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[MockAuth {
+        address: &payer,
+        invoke: &invoke,
+    }]);
+
+    client.extend_refund_after(&escrow_id, &new_deadline);
+
+    auth::assert_auth_tree(&env, &payer, &invoke);
+    assert_eq!(
+        client.get_escrow(&escrow_id).refund_after,
+        Some(new_deadline)
+    );
+}
+
+#[test]
 fn extension_fails_when_only_the_payer_signs() {
     let env = Env::default();
     env.mock_all_auths(); // fixture funding only

@@ -5,7 +5,7 @@
 ![Stack](https://img.shields.io/badge/contract-Rust%20%2F%20Soroban-orange.svg)
 ![Network](https://img.shields.io/badge/network-testnet%20only-important.svg)
 
-**🔗 Live on testnet:** [`CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H`](https://stellar.expert/explorer/testnet/contract/CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H) — contract 3.0.0 from upstream main (storage reclaim for settled escrows, split payouts, vesting, split settlement, storage TTL, refund-deadline extension), verified with real create, release and refund calls. History and transaction links: [`docs/testnet-deployments.md`](docs/testnet-deployments.md).
+**🔗 Live on testnet:** [`CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z`](https://stellar.expert/explorer/testnet/contract/CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z) — contract 3.5.0 from upstream main (pooled and pooled M-of-N escrows, attestation-based release, recurring schedules, payer-scoped idempotency, batch create and settle, emergency pause), verified with real create, release and refund calls. History and transaction links: [`docs/testnet-deployments.md`](docs/testnet-deployments.md).
 
 A [Soroban](https://developers.stellar.org/docs/build/smart-contracts) (Stellar) smart contract for conditional payment escrow — lock funds, and release them to the payee only when release is authorized, or return them to the payer on refund. Paired with a TypeScript client SDK, `@docforum/escrow-sdk`.
 
@@ -131,6 +131,8 @@ sequenceDiagram
 — it never calls this contract as a running network service, and this
 repo never crosses back into `docforum-core`'s database or domain model.
 
+**On-chain batch mode.** `createEscrows(items, { mode: "onchain" })` / `settleMany(ops, { mode: "onchain" })` submits chunks through the contract's `create_escrows` (up to `MAX_BATCH_SIZE = 16`) and `settle_many` (up to `MAX_SETTLE_OPS = 12`) entry points, grouping by signer/caller and mapping per-op results back to input order. Default mode remains `"sequential"`. A failing opted-in payee callback reverts a whole `settle_many` call, so `settleMany` retries a reverted chunk one transaction per op, keeping a hostile payee from blocking other releases (issue #367, docs/adr/0012).
+
 ### `waitForStatus` helper for settlement confirmation
 
 Integrators that hand settlement to another party (a relayer, an M-of-N
@@ -239,6 +241,7 @@ scripts/
   check-generated-bindings.sh   CI/regeneration check for the generated bindings
   check-sdk-constants.mjs       CI check that SDK limits mirror the contract source (issue #333)
   stellar-cli-version           Pinned generator version (+ release checksum)
+  load/                         Local-network load test (create + settle at volume; see docs/performance.md)
 docs/adr/                Architecture decision records
 .github/                 CI workflow, issue/PR templates
 ```
@@ -282,6 +285,21 @@ const { txHash } = await client.submitRelayed("release", authorization, relayer)
 
 Keep the serialized authorization private until submission and do not
 retry it after its expiration ledger.
+
+Rotating a single releaser needs auth from both the current releaser and the
+payer, usually on different machines. `prepareRotateReleaser` simulates the
+call for a submitter that holds neither key; each party signs only its own
+`rotate_releaser` auth entry; the submitter merges the copies and sends:
+
+```ts
+const rotation = await client.prepareRotateReleaser({ escrowId, newReleaser, source: submitter.publicKey() });
+const byReleaser = await releaserClient.signRotationAuth(rotation, releaser);
+const byPayer = await payerClient.signRotationAuth(rotation, payer);
+const { txHash } = await client.submitRotation([byReleaser, byPayer], submitter);
+```
+
+Both signatures expire at `rotation.expiresAtLedger`; `signRotationAuth` and
+`submitRotation` throw `AuthorizationExpiredError` once it has passed.
 
 ### Milestone escrows
 
@@ -388,9 +406,9 @@ Rules worth knowing before integrating:
   `"Funded"` for a failed round (status describes settlement), so poll
   `getPooled()` (`fundingTarget`, `fundingDeadline`, `releaseDeadline`) plus the escrow's
   `amount` to tell open / succeeded / failed apart.
-- The live testnet deployment predates these entry points; pooled
-  functions work locally until the next redeploy
+- The live testnet deployment (contract 3.5.0) includes these entry points
   ([`docs/testnet-deployments.md`](docs/testnet-deployments.md)).
+- `client.getPooledPhase(escrowId)` / `pooledPhase(escrow, pooled, ledgerTime)`: combines `getEscrow`, `getPooled`, and the latest ledger close time (`getLedgerTime`) to return `{ phase, remaining, deadline }` where `phase` is `"open" | "funded" | "failed" | "released"`, matching the contract's `>=` deadline boundary.
 
 ### Recurring escrows
 
@@ -462,7 +480,7 @@ From the repository root, run the verifier with the contract ID. It builds
 the current source and cross-checks the deployed WASM against its record:
 
 ```bash
-bash scripts/verify-deployment CB7WHNBNHEVPFTGDOWHFMDOWKLTA2Z4CBR3KZGYIVSSJNUT3OGWYSW2H
+bash scripts/verify-deployment CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z
 ```
 
 Matching SHA-256 values mean the deployed bytes equal this source build.
@@ -795,7 +813,7 @@ mirroring the contract's measured limits) — see issues #340, #341 and #344.
 
 The TypeScript SDK (`sdk/`) wraps the contract and is distributed as a tagged
 GitHub Release tarball; see [issue #4](https://github.com/DocForum/docforum-escrow/issues/4)
-and [ADR 0003](docs/adr/0003-sdk-distribution.md).
+and [ADR 0003](docs/adr/0003-sdk-distribution-github-release-tarball.md).
 
 SDK errors are typed by contract error code and common RPC failure category.
 See [`docs/sdk-errors.md`](docs/sdk-errors.md) for the error classes and a
@@ -864,6 +882,7 @@ key-management records.
 |---|---|
 | [`ARCHITECTURE_ESSENTIALS.md`](ARCHITECTURE_ESSENTIALS.md) | Stack, contract surface, hard rules (no PHI ever, tests required for contract changes, testnet-only until security review). |
 | [`ROADMAP.md`](ROADMAP.md) | Phase breakdown and current status. |
+| [`docs/performance.md`](docs/performance.md) | Local-network load test: how to run it, what it measures, correctness verification, and channel-account guidance. |
 | [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) | Rules for coding agents working in this repo — read `README.md` + `ARCHITECTURE_ESSENTIALS.md` first; you should rarely need `docforum-core`'s docs to work here. |
 | [`docs/formal-verification.md`](docs/formal-verification.md) | Formal-verification spike for invariants I1–I3: what `certora/escrow.spec` covers, the assumptions it relies on, and its current status (specified, not yet machine-checked). |
 | [`docs/adr/0001-generic-escrow-not-healthcare-specific.md`](docs/adr/0001-generic-escrow-not-healthcare-specific.md) | Why the contract stays domain-blind. |

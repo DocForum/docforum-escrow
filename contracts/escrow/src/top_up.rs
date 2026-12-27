@@ -27,6 +27,13 @@ impl EscrowContract {
         if env.storage().persistent().has(&DataKey::Vesting(escrow_id)) {
             return Err(Error::StreamTopUpUnsupported);
         }
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Milestones(escrow_id))
+        {
+            return Err(Error::MilestoneTopUpUnsupported);
+        }
         if data.payer != payer {
             return Err(Error::Unauthorized);
         }

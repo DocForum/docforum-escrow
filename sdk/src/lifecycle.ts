@@ -100,6 +100,7 @@ export type EscrowPreconditionCode =
   | "NotFunded"
   | "Unauthorized"
   | "InvalidNewPayee"
+  | "InvalidRefundExtension"
   | "AcceptanceNotConfigured"
   | "AlreadyAccepted"
   | SettlementReason;
@@ -123,14 +124,26 @@ export class EscrowPreconditionError extends Error {
 }
 
 /** Contract functions the prepare/submit flow can carry. */
-export type LifecycleMethod = "top_up" | "accept" | "cancel" | "transfer_payee";
+export type LifecycleMethod =
+  | "top_up"
+  | "accept"
+  | "cancel"
+  | "transfer_payee"
+  | "extend_refund_after";
 
 /** One lifecycle call, described without any signer. */
 export type LifecycleCall =
   | { method: "top_up"; escrowId: bigint; payer: string; amount: bigint }
   | { method: "accept"; escrowId: bigint; payee: string }
   | { method: "cancel"; escrowId: bigint; payer: string }
-  | { method: "transfer_payee"; escrowId: bigint; currentPayee: string; newPayee: string };
+  | { method: "transfer_payee"; escrowId: bigint; currentPayee: string; newPayee: string }
+  | {
+      method: "extend_refund_after";
+      escrowId: bigint;
+      payer: string;
+      releaser: string;
+      newDeadline: bigint;
+    };
 
 /**
  * A simulated lifecycle transaction in transit between signers. Plain JSON

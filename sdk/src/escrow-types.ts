@@ -5,7 +5,12 @@ import { type EscrowSigner } from "./signers/types.js";
  * and carried on {@link Escrow.status}: `Funded` after creation, then `Released`
  * (paid to the payee), `Refunded` (returned to `refundTo`), or `Cancelled`.
  */
-export type EscrowStatus = "Funded" | "Released" | "Refunded" | "Cancelled";
+export type EscrowStatus =
+  | "Funded"
+  | "Released"
+  | "Refunded"
+  | "Cancelled"
+  | "PartiallyReleased";
 
 /**
  * Statuses an escrow never leaves. A settled escrow's record is reclaimed
@@ -26,6 +31,8 @@ export interface ExtendRefundAfterParams {
   payer: EscrowSigner;
   /** The escrow's single releaser. Signs its own auth entry. */
   releaser: EscrowSigner;
+  /** See `LifecycleCallOptions.checkPreconditions`. Default `true`. */
+  checkPreconditions?: boolean;
 }
 
 /** Everything the contract stores about one escrow — what `getEscrow` returns. */

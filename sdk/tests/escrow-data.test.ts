@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import { ArchivedEntryError, EscrowClient } from "../src/index.js";
+import { ArchivedEntryError, EscrowClient, NotFoundError } from "../src/index.js";
 import { decodeEscrowDataFromScVal, escrowDataKey, escrowLedgerKey } from "../src/escrow-data.js";
 
 function field(name: string, value: xdr.ScVal): xdr.ScMapEntry {
@@ -77,6 +77,28 @@ describe("get_escrow cross-version decoding", () => {
     expect(legacy.acceptedAt).toBeUndefined();
   });
 
+  it("keeps the protocol fee pair, and leaves it undefined when absent", () => {
+    const { record } = legacyEscrowRecord();
+    const feeRecipient = Keypair.random().publicKey();
+    const withFee = decodeEscrowDataFromScVal(xdr.ScVal.scvMap([
+      ...record.map()!,
+      field("fee_bps", nativeToScVal(250, { type: "u32" })),
+      field("fee_recipient", new Address(feeRecipient).toScVal()),
+    ]));
+    expect(withFee.feeBps).toBe(250);
+    expect(withFee.feeRecipient).toBe(feeRecipient);
+
+    const noFee = decodeEscrowDataFromScVal(xdr.ScVal.scvMap([
+      ...record.map()!,
+      field("fee_bps", xdr.ScVal.scvVoid()),
+      field("fee_recipient", xdr.ScVal.scvVoid()),
+    ]));
+    for (const escrow of [noFee, decodeEscrowDataFromScVal(record)]) {
+      expect(escrow.feeBps).toBeUndefined();
+      expect(escrow.feeRecipient).toBeUndefined();
+    }
+  });
+
   it("falls back to name-based decoding when the generated spec mis-aligns a legacy record", async () => {
     const { record, payer } = legacyEscrowRecord();
     const layoutError = new TypeError(
@@ -120,6 +142,39 @@ describe("get_escrow cross-version decoding", () => {
     );
 
     await expect(client.getEscrow(5n)).rejects.toBe(layoutError);
+  });
+
+  it("maps a contract error from a reclaimed escrow to its typed code", async () => {
+    const fakeTx = {
+      simulation: {
+        id: "1",
+        latestLedger: 1,
+        events: [],
+        _parsed: true,
+        error: "HostError: Error(Contract, #1)",
+      },
+      simulationData: { result: undefined },
+      get result(): never {
+        throw new Error("");
+      },
+    };
+    const client = Object.assign(
+      new EscrowClient({
+        contractId: Keypair.random().publicKey(),
+        rpcUrl: "https://127.0.0.1:1",
+      }),
+      {
+        contractClient: () => ({
+          get_escrow: async () => fakeTx,
+          get_status: async () => ({ result: { unwrap: () => ({ tag: "Cancelled" }) } }),
+        }),
+      }
+    );
+
+    await expect(client.getEscrow(6n)).rejects.toBeInstanceOf(NotFoundError);
+    // Lifecycle preconditions report it as the call's own NotFunded error.
+    await expect(client.accept({ escrowId: 6n, payee: Keypair.random() }))
+      .rejects.toMatchObject({ code: "NotFunded" });
   });
 });
 

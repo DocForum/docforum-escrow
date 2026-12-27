@@ -1,0 +1,1 @@
+Issue #611: added a recurring-schedule keeper runbook covering schedule discovery, polling, payer allowance and keeper fee funding, error handling, downtime catch-up, and overdue alerts. No contract or SDK behavior changed.

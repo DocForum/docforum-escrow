@@ -46,8 +46,23 @@ fn clawed_back_pool_is_rejected_before_release_state_changes() {
         client.try_release(&escrow_id, &releaser),
         Err(Ok(Error::PoolInsufficient))
     );
+    assert_eq!(
+        client.try_refund(&escrow_id, &releaser),
+        Err(Ok(Error::PoolInsufficient))
+    );
+    assert_eq!(
+        client.try_settle(&escrow_id, &releaser, &100),
+        Err(Ok(Error::PoolInsufficient))
+    );
     assert_eq!(client.get_status(&escrow_id), EscrowStatus::Funded);
     assert_eq!(token.balance(&contract_id), 0);
+    // The shortfall stays visible: nothing held, 300 still owed.
+    assert_eq!(client.solvency(&token_id.address()), (0, 300));
+
+    // Once the pool is topped back up, the same escrow settles normally.
+    asset.mint(&contract_id, &300);
+    client.release(&escrow_id, &releaser);
+    assert_eq!(token.balance(&payee), 300);
 }
 
 #[test]

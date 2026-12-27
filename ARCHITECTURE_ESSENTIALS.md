@@ -33,16 +33,17 @@ release_with_approvals(escrow_id, approvers) -> result   // IMPLEMENTED (Phase E
 settle(escrow_id, caller, payee_amount) -> result   // IMPLEMENTED (Phase E5, split settlement) — single releaser only, funded only; pays payee_amount (0..=amount, else InvalidSettlementAmount 35) to payee and the rest to refund_to; applies the release-time and acceptance gates
 refund(escrow_id, caller) -> result    // releaser (threshold 1), stored payee voluntarily while Funded, or anyone after timeout; always pays stored `refund_to` (ADR 0009/0010)
 refund_with_approvals(escrow_id, approvers) -> result    // IMPLEMENTED (Phase E5, issue #119) — same approval rules as release_with_approvals
-settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>) -> Vec<Result<(), Error>> // IMPLEMENTED (Phase E5, issue #29, ADR 0012) — caller authorizes once; each op gets exactly the checks of release/refund against that escrow's own releasers; best-effort, one result per op in input order (Err = untouched; same escrow twice → second NotFunded); a post-transfer failure (payee callback) reverts the whole batch; at most MAX_SETTLE_OPS = 12 (BatchTooLarge); not deployed on testnet yet
+settle_many(caller, ops: Vec<(escrow_id, Release|Refund)>) -> Vec<Result<(), Error>> // IMPLEMENTED (Phase E5, issue #29, ADR 0012) — caller authorizes once; each op gets exactly the checks of release/refund against that escrow's own releasers; best-effort, one result per op in input order (Err = untouched; same escrow twice → second NotFunded); a post-transfer failure (payee callback) reverts the whole batch; at most MAX_SETTLE_OPS = 12 (BatchTooLarge)
 top_up(escrow_id, payer, amount) -> result // IMPLEMENTED (issue #26) — original payer only, funded state only; emits `top_up`
 transfer_payee(escrow_id, current_payee, new_payee) -> result // IMPLEMENTED (Phase E5, issue #45) — current payee only, funded state only; new_payee may not be the contract address or the payer; rotation tool, not key-loss recovery
-create_pooled_escrow(creator, payee, token, funding_target, condition_ref, releaser, funding_deadline) -> escrow_id // IMPLEMENTED (Phase E5, issue #113, ADR 0011) — pooled escrow; amount starts at 0, `funding_target` > 0 and a strictly-future `funding_deadline` are fixed at creation; not deployed on testnet yet
+create_pooled_escrow(creator, payee, token, funding_target, condition_ref, releaser, funding_deadline) -> escrow_id // IMPLEMENTED (Phase E5, issue #113, ADR 0011) — pooled escrow; amount starts at 0, `funding_target` > 0 and a strictly-future `funding_deadline` are fixed at creation
+create_pooled_quorum_escrow(creator, payee, token, funding_target, condition_ref, releasers, threshold, funding_deadline) -> escrow_id // IMPLEMENTED (issue #290) — pooled M-of-N settlement; same funding, allowlist and pause gates as create_pooled_escrow; release_with_approvals/settle_many only after full funding
 contribute(escrow_id, payer, amount) -> () // IMPLEMENTED (issue #113) — permissionless before the deadline, up to the target only; balance-delta verified (`transfer_in_exact`) and recorded per payer, accumulating across repeats
 claim_refund(escrow_id, contributor) -> () // IMPLEMENTED (issue #113) — pull-based refund, contributor's own auth, only from a failed round (deadline passed, target unmet), pays exactly the recorded amount once (`AlreadyRefunded` after)
 get_pooled(escrow_id) -> PooledData  // read-only: funding_target, funding_deadline — errors NotPooled (26) on non-pooled ids
 get_contribution(escrow_id, contributor) -> Option<Contribution> // read-only: one contributor's record (amount, refunded); None if never contributed
 rotate_releaser(escrow_id, caller, new_releaser) -> result // IMPLEMENTED (issue #23) — single-releaser escrow only; current releaser and payer authorize; funded only
-solvency(token) -> (balance, liabilities) // IMPLEMENTED (Phase E5, issue #39) — read-only; liabilities = sum of `amount` over Funded escrows in `token`, kept in persistent `Liability(token)` (TTL re-extended on every write) and updated in the same invocation as every create/top_up/contribute (+) and release/refund/cancel/claim_refund (−); not deployed on testnet yet
+solvency(token) -> (balance, liabilities) // IMPLEMENTED (Phase E5, issue #39) — read-only; liabilities = sum of `amount` over Funded escrows in `token`, kept in persistent `Liability(token)` (TTL re-extended on every write) and updated in the same invocation as every create/top_up/contribute (+) and release/refund/cancel/claim_refund (−)
 create_schedule(payer, payee, token, amount, condition_ref, releaser, refund_after_seconds, period_seconds, total_periods, first_due) -> schedule_id // IMPLEMENTED (Phase E5, issue #115, ADR 0015) — recurring escrows funded through SEP-41 allowances; payer authorizes once, any keeper funds due periods; payer may cancel
 fund_next(schedule_id) -> escrow_id // IMPLEMENTED (Phase E5, issue #115) — keeper-triggered; pulls exactly one period amount with transfer_from under the payer's allowance and creates a normal escrow; fails early, on exhaustion, or when complete/cancelled
 cancel_schedule(schedule_id, payer) -> () // IMPLEMENTED (Phase E5, issue #115) — payer only; period escrows already created are unaffected
@@ -70,9 +71,9 @@ still enforces those roles on-chain.
 ## Events
 
 The contract emits lifecycle events on every successful `create_escrow*`,
-`release*`, and `refund*` call (issue #9, addresses threat-model T7).
-Error paths emit nothing — an event is a signal that a state change
-actually committed.
+`release*` and `refund*` call (issue #9, addresses threat-model T7), but not
+on `settle`, which publishes only its own `settled` event (below). Error
+paths emit nothing — an event is a signal that a state change actually committed.
 
 Lifecycle events share the same full-state snapshot shape used by the
 indexer:
@@ -96,6 +97,11 @@ Other emitted events (not lifecycle):
 - `top_up`   — topic `("top_up", escrow_id)`,   payload `(added, new_total)`
 - `rotate`   — topic `("rotate", escrow_id)`,   payload `(old_releaser, new_releaser)`
 - `accepted` — topic `("accepted", escrow_id)`, payload `(payee, accepted_at)`
+- `pay_xfer` — topic `("pay_xfer", escrow_id)`, payload `(old_payee, new_payee)`
+- `contrib`  — topic `("contrib", escrow_id)`,  payload `(payer, amount, funded)`
+- `claimed`  — topic `("claimed", escrow_id)`,  payload `(contributor, refund_amount)`
+- `PayeeRefunded` — topic `("payee_refunded", escrow_id, payer, payee)`, payload `{ amount }`
+- `Paused`/`Unpaused` — topic `("paused", admin)` / `("unpaused", admin)`, payload `{}`
 
 No new contract-level role came in with the M-of-N work: `releasers` is
 escrow data chosen by the payer at creation and immutable afterwards. There is
@@ -118,9 +124,6 @@ custodian's signature, are not idempotent (`AlreadyPaused`/`NotPaused`),
 and emit `Paused`/`Unpaused` events. There is no timelock on either
 direction and no unpause backdoor. Any future deposit path **must** apply
 the same check in the same PR.
-escrow data chosen by the payer at creation and immutable afterwards. There is still no admin, no owner and no upgrade path — OpenZeppelin's
-pausable/upgradeable/access modules were evaluated and rejected in
-`docs/adr/0006` precisely because they would add one.
 
 Pooled escrows (Phase E5, issue #113, `docs/adr/0011`) are additive: they
 live behind `create_pooled_escrow` and two appended storage keys
@@ -281,6 +284,11 @@ client.prepareCreateEscrow({ payer: publicKey, ... });       // { xdr, hash, val
 client.submitSigned(signedXdr, { expectedHash?, feeBumpSigner?, maxFee? }); // { txHash, innerTxHash, escrowId? } — throws PreparedTransactionExpiredError / StaleSequenceError / SignedTransactionMismatchError
 client.prepareRelease({ escrowId, releaser }); client.prepareRefund(...);  // unsigned, for cold keys / multisig releasers; ~1 day window (issue #59)
 client.mergeSignatures([signedXdr, ...]);                         // one envelope from separately signed copies; rejects a different transaction
+// Channel accounts (issue #132): one in-flight transaction per source key.
+// Used by scripts/load/ and exported for integrators doing volume.
+import { ChannelAccountPool } from "@docforum/escrow-sdk";
+const pool = new ChannelAccountPool(channelKeypairs);
+await pool.run(async (channel) => client.createEscrow({ payer: channel, releaser: channel.publicKey(), ... }));
 client.signAuthEntries(preparedXdr, keypair, { validUntilLedger? }); // when source != releaser; returns { xdr, hash, signedEntries }
 client.canRelease({ escrowId, caller });      // { ok, reasons } — no signature, no transaction; reasons[0] is the contract's error (issue #332)
 client.canRefund({ escrowId, caller });       // { ok, reasons } — also covers the payee-voluntary and timeout refund paths
@@ -369,6 +377,13 @@ and diffs the result (`scripts/check-generated-bindings.sh`, issue #121). See
 wrapper) — consumers import from the package root, never from
 `src/generated/` directly. The package publishes ESM and CommonJS entry
 points with declarations for both; browser-aware bundlers use its ESM entry.
+
+`ChannelAccountPool` (`sdk/src/channel-accounts.ts`) hands out exclusive use of
+funded source accounts so concurrent submissions do not contend on one sequence
+number; it does no network I/O itself. `scripts/load/` is the local-network
+throughput harness built on it — local only, never public testnet (see
+`docs/performance.md`).
+
 Known contract ids per network come from the
 repo-root `deployments.json` (written by `scripts/deploy`), bundled as
 `src/deployments.generated.ts` and exposed as `knownContractId` /
@@ -481,8 +496,8 @@ change was involved.
 
 ### GitHub Action
 
-The reusable [`action/`](action) runs `create`, `release`, `refund`, and
-`status` modes with the SDK. It defaults to Stellar testnet, masks the signer
+The reusable [`action/`](action) runs `create`, `release`, `refund`, `show`, and `status`
+modes with the SDK, writes a job summary, defaults to Stellar testnet, masks the signer
 secret, rejects mainnet configuration, and refuses fork-origin `pull_request`
 events before reading secrets. The generated `action/dist/` bundle is not
 committed; workflows must install `sdk/` and `action/` dependencies and build

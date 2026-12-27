@@ -50,6 +50,30 @@ Mainnet passphrases are rejected unless `--allow-mainnet` is passed explicitly.
 
 <!-- scripts/deploy inserts new records below this line -->
 
+## `docforum_escrow` — 2026-12-12 (`a8e58e4`, recorded by `scripts/deploy`)
+
+| | |
+|---|---|
+| Network | testnet (`Test SDF Network ; September 2015`) |
+| Contract ID | `CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z` |
+| Explorer | https://stellar.expert/explorer/testnet/contract/CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z |
+| WASM hash | `b47d40694857caa74a6490958b12a836854f1e03467ee41777640370333e5656` |
+| WASM upload tx | https://stellar.expert/explorer/testnet/tx/14fc724a0a624922e5b6839f41f1d5e7db821c71bebc1c63724fdf98a45a6b75 |
+| Deploy tx | https://stellar.expert/explorer/testnet/tx/56f0ba6859b05d7f8679b372355fefb94c62753c915c154951f453176990ca9a |
+| Source commit | `a8e58e4` (`a8e58e443fe5fa349a0e9f4c9cb67dcd44374194`) |
+| Constructor `allowed_tokens` | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+
+### Scripted live verification
+
+The on-chain WASM was fetched after deployment and matched the hash above.
+
+- `create` escrow 0: Passed, expected Funded; [transaction](https://stellar.expert/explorer/testnet/tx/83677da1efe19bbe8c9b4ba09bb97f87623fb9fd58f2af4dd1369f4146259396).
+- `release` escrow 0: Passed, expected Released; [transaction](https://stellar.expert/explorer/testnet/tx/2ec752162d360a76de23168482de4ca756e83472287e114b42ab1bd6718bfd8a).
+- `refund` escrow 1: Passed, expected Refunded; [transaction](https://stellar.expert/explorer/testnet/tx/8da994345a5536f9a4ec4e4c1c872c3cb3f5959f9ad6d40e457f20b764126a84).
+- `reject_stranger_release` escrow 2: Passed, expected Error(Contract, #3) Unauthorized; rejected in simulation, not submitted.
+- `reject_double_release` escrow 0: Passed, expected Error(Contract, #4) NotFunded; rejected in simulation, not submitted.
+- `reject_non_positive_amount`: Passed, expected Error(Contract, #2) InvalidAmount; rejected in simulation, not submitted.
+
 ## `docforum_escrow` — 2026-11-18 (`2bbc6b1`, recorded by `scripts/deploy`)
 
 | | |

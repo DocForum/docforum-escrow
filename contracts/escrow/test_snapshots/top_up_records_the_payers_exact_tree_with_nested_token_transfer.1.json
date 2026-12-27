@@ -314,7 +314,7 @@
               "val": {
                 "vec": [
                   {
-                    "symbol": "V1"
+                    "symbol": "V2"
                   },
                   {
                     "map": [
@@ -450,6 +450,12 @@
                         "val": {
                           "bool": false
                         }
+                      },
+                      {
+                        "key": {
+                          "symbol": "spender"
+                        },
+                        "val": "void"
                       },
                       {
                         "key": {

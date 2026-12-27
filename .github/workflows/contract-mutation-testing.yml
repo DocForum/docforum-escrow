@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
@@ -32,7 +32,7 @@ jobs:
           workspaces: contracts/escrow -> target
 
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-mutants@27.1.0
 
@@ -42,15 +42,22 @@ jobs:
         working-directory: .
         run: node scripts/mutation-baseline.mjs validate
 
-      # cargo-mutants exits 4 when mutants are missed, which is expected: the
-      # baseline step below decides whether those survivors are accepted, and
-      # reports them either way. Any other non-zero status is a real failure.
+      # cargo-mutants exits 2 when mutants are missed and 3 when some timed
+      # out. Both are expected outcomes: the baseline step below decides
+      # whether the survivors are accepted, and reports them either way. Any
+      # other non-zero status (4: the unmutated tree fails its tests; 1 or 70:
+      # usage or internal error) is a real failure.
+      #
+      # `--output DIR` creates `DIR/mutants.out`, so `.` puts the report at
+      # contracts/escrow/mutants.out, where the baseline script and the
+      # artifact upload read it. (`--output mutants.out` nested it one level
+      # deeper, so the baseline check never found missed.txt.)
       - name: Run mutation tests
         run: |
           set +e
-          cargo mutants --in-place --output mutants.out
+          cargo mutants --in-place --output .
           status=$?
-          if [ "$status" -ne 0 ] && [ "$status" -ne 4 ]; then
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && [ "$status" -ne 3 ]; then
             echo "::error::cargo mutants failed with exit status $status"
             exit "$status"
           fi
@@ -58,8 +65,11 @@ jobs:
       # Issue #314: a survivor that is not in
       # contracts/escrow/.cargo/mutants-baseline.txt fails the run, and every
       # survivor is listed in the job summary with the baseline line to add.
+      # Issue #585: always(), so the counts table and the new survivors land
+      # in the job summary even when an earlier step failed; the script
+      # writes a summary on its own failure paths too.
       - name: Fail on survivors outside the baseline
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         working-directory: .
         run: node scripts/mutation-baseline.mjs check
 

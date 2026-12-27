@@ -1,0 +1,1 @@
+Issue #587 (Phase E7): added the missing docs to the README Documentation table through a docs.d fragment, and extended the surface-docs check so CI fails when a doc under docs/ is not linked from the README. No contract or SDK change.

@@ -59,6 +59,7 @@ export function lifecycleCallSigner(call: LifecycleCall): string {
   return call.payer;
 }
 
+
 /** The rejection value for an aborted wait: the signal's reason, or a standard `AbortError`. */
 export function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("This operation was aborted", "AbortError");
@@ -181,6 +182,29 @@ export function decodeNonLifecycleEvent(topics: unknown[], data: unknown): Decod
     case "refund_deadline_extended": {
       const f = allDefined({ escrowId, oldDeadline: asBigInt(map.old_deadline), newDeadline: asBigInt(map.new_deadline) });
       fields = f && { type: "refundDeadlineExtended", ...f };
+      break;
+    }
+    case "schedule": {
+      // Topics are ("schedule", <created|funded|cancel>, schedule_id): the
+      // schedule id sits in the third slot, so it is never an escrow id.
+      const scheduleId = asBigInt(t2);
+      const u32 = (v: unknown): number | undefined => {
+        const n = asBigInt(v);
+        return n !== undefined && n >= 0n && n <= 0xffffffffn ? Number(n) : undefined;
+      };
+      if (t1 === "created") {
+        const f = allDefined({
+          scheduleId, payer: asAddress(tuple[0]), payee: asAddress(tuple[1]), token: asAddress(tuple[2]),
+          amount: asBigInt(tuple[3]), periodSeconds: asBigInt(tuple[4]), totalPeriods: u32(tuple[5]), firstDue: asBigInt(tuple[6]),
+        });
+        fields = f && { type: "scheduleCreated", ...f };
+      } else if (t1 === "funded") {
+        const f = allDefined({ scheduleId, fundedEscrowId: asBigInt(tuple[0]), periodsFunded: u32(tuple[1]), nextDue: asBigInt(tuple[2]) });
+        fields = f && { type: "scheduleFunded", ...f };
+      } else if (t1 === "cancel") {
+        const f = allDefined({ scheduleId, payer: asAddress(tuple[0]), periodsFunded: u32(tuple[1]) });
+        fields = f && { type: "scheduleCancelled", ...f };
+      }
       break;
     }
     case "paused":
