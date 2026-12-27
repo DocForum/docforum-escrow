@@ -21,6 +21,11 @@ both deployments unchanged. The old id receives a `Cancelled` tombstone because
 the existing status enum has no historical “migrated” state; the migration
 event carries the old and new ids.
 
+The indexer and the SDK event decoders ignore the `migrate` action for now. A
+migrated escrow keeps its last indexed state on the old deployment, and does
+not appear on the new one until its next lifecycle event. Read `get_status` and
+`get_escrow` from the contracts when that matters.
+
 Pooled, streamed and milestone escrows are rejected by this first protocol. They
 have additional contributor, vesting or tranche records that cannot be safely reconstructed
 from one `EscrowData` payload. They need a separate versioned payload and
