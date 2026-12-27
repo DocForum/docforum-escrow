@@ -19,6 +19,7 @@ exception, when there is one, is chained as ``__cause__``.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from .contract_version import (
     SUPPORTED_CONTRACT_VERSION_MAX,
@@ -26,6 +27,7 @@ from .contract_version import (
 )
 
 __all__ = [
+    "BatchInterruptedError",
     "CONTRACT_ERROR_NAMES",
     "EscrowError",
     "ContractError",
@@ -236,6 +238,23 @@ class UnsupportedContractVersionError(EscrowError):
             f"contract {contract_id} is version {version}; this SDK supports "
             f">={SUPPORTED_CONTRACT_VERSION_MIN} <{SUPPORTED_CONTRACT_VERSION_MAX}"
         )
+
+
+class BatchInterruptedError(EscrowError):
+    """A later chunk of a batch call failed after earlier chunks committed.
+
+    ``completed`` holds the results of the committed chunks, in input order:
+    escrow ids for ``create_escrows``, ``SettleOutcome`` values for
+    ``settle_many``. The failure itself is ``cause`` (also ``__cause__``).
+    To resume, retry the inputs from index ``len(completed)`` onwards. If
+    ``cause`` is a :class:`RequestTimeoutError`, the failed chunk may still land,
+    so check the chain before retrying it.
+    """
+
+    def __init__(self, function: str, completed: list[Any], cause: EscrowError) -> None:
+        self.completed = completed
+        self.cause = cause
+        super().__init__(f"{function}: stopped after {len(completed)} committed items: {cause}")
 
 
 class SimulationFailure(EscrowError):

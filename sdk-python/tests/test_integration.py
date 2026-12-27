@@ -446,3 +446,26 @@ def test_extend_deadline_then_rotate_releaser(
     client.extend_refund_after(own, deadline + 600, payer=payer, releaser=payer)
     client.rotate_releaser(own, replacement.public_key, releaser=payer, payer=payer)
     assert client.get_escrow(own).releasers == (replacement.public_key,)
+
+
+def test_batch_create_twenty_then_mixed_settle(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    item = escrow.CreateItem(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        amount=AMOUNT,
+        condition_ref="sdk-python-it-batch",
+        releaser=payer.public_key,
+    )
+    created = client.create_escrows([item] * 20)
+    assert len(set(created)) == 20
+
+    release, refund = escrow.SettleAction.RELEASE, escrow.SettleAction.REFUND
+    # 21 ops, so two chunks; the repeated id is already settled by then.
+    ops = [(i, release if n % 2 else refund) for n, i in enumerate(created)]
+    outcomes = client.settle_many([*ops, (created[0], release)])
+    assert [o.ok for o in outcomes] == [True] * 20 + [False]
+    assert isinstance(outcomes[-1].error, escrow.NotFundedError)
+    assert client.get_status(created[0]) is EscrowStatus.REFUNDED
+    assert client.get_status(created[1]) is EscrowStatus.RELEASED

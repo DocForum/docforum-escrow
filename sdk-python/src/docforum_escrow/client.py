@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, Literal, overload
 
 from stellar_sdk import (
@@ -39,6 +39,7 @@ from stellar_sdk import (
     StrKey,
     TransactionBuilder,
     TransactionEnvelope,
+    scval,
     xdr,
 )
 from stellar_sdk.auth import authorize_entry
@@ -62,6 +63,7 @@ from .contract_version import (
     is_supported_contract_version,
 )
 from .errors import (
+    BatchInterruptedError,
     EscrowError,
     EventCursorExpiredError,
     InvalidArgumentError,
@@ -82,12 +84,15 @@ from .events import EscrowEvent, EventPage, decode_event
 from .types import (
     Contribution,
     CreateEscrowResult,
+    CreateItem,
     CreateScheduleResult,
     Escrow,
     EscrowStatus,
     FundNextResult,
     PooledData,
     RecurringSchedule,
+    SettleAction,
+    SettleOutcome,
     SolvencyReport,
     TxResult,
     VestingInfo,
@@ -95,7 +100,14 @@ from .types import (
     WithdrawResult,
 )
 
-__all__ = ["EscrowClient", "MAX_GET_ESCROWS", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
+__all__ = [
+    "EscrowClient",
+    "MAX_BATCH_SIZE",
+    "MAX_GET_ESCROWS",
+    "MAX_SETTLE_OPS",
+    "TESTNET_RPC_URL",
+    "TESTNET_PASSPHRASE",
+]
 
 TESTNET_RPC_URL = "https://soroban-testnet.stellar.org"
 TESTNET_PASSPHRASE = Network.TESTNET_NETWORK_PASSPHRASE
@@ -105,6 +117,10 @@ _PUBLIC_PASSPHRASE = Network.PUBLIC_NETWORK_PASSPHRASE
 _READ_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 #: ``MAX_RELEASERS`` in ``contracts/escrow/src/constants.rs``.
 MAX_RELEASERS = 10
+#: ``MAX_BATCH_SIZE`` in ``contracts/escrow/src/constants.rs``.
+MAX_BATCH_SIZE = 16
+#: ``MAX_SETTLE_OPS`` in ``contracts/escrow/src/constants.rs``.
+MAX_SETTLE_OPS = 12
 #: ``MAX_GET_ESCROWS`` in ``contracts/escrow/src/constants.rs``.
 MAX_GET_ESCROWS = 24
 #: Upper bound on the configurable auth-entry lifetime, in ledgers (~17 hours).
@@ -754,6 +770,52 @@ class EscrowClient:
 
     # ── recurring schedules (ADR 0015) ──
 
+    def create_escrows(self, items: Sequence[CreateItem], *, payer: str | None = None) -> list[int]:
+        """Create many escrows, up to ``MAX_BATCH_SIZE`` per transaction.
+
+        Returns the new ids in input order. Every item is validated before
+        anything is sent. Each chunk is atomic: it creates all of its escrows or
+        none. If a later chunk fails, the earlier ones stay committed and
+        :class:`~docforum_escrow.errors.BatchInterruptedError` carries their ids;
+        if the first chunk fails, its own error is raised.
+        """
+        encoded = self._encode_batch("items", items, sv.create_item)
+        source = sv.address("payer", self._actor("payer", payer))
+        ids: list[int] = []
+        for start in range(0, len(encoded), MAX_BATCH_SIZE):
+            chunk = encoded[start : start + MAX_BATCH_SIZE]
+            value = self._invoke_chunk("create_escrows", source, chunk, ids)
+            created = sv.decode_u64_list(value)
+            if len(created) != len(chunk):
+                raise ValueError(f"create_escrows returned {len(created)} ids for {len(chunk)}")
+            ids.extend(created)
+        return ids
+
+    def settle_many(
+        self, ops: Sequence[tuple[int, SettleAction]], *, caller: str | None = None
+    ) -> list[SettleOutcome]:
+        """Release or refund many escrows, up to ``MAX_SETTLE_OPS`` per transaction.
+
+        Returns one outcome per operation, in input order. The contract settles
+        what it can: a rejected operation has its typed error in ``error`` and
+        leaves that escrow untouched. A failing payee callback or token transfer
+        reverts its whole chunk instead. If that happens after earlier chunks
+        committed, :class:`~docforum_escrow.errors.BatchInterruptedError` carries
+        their outcomes; if it happens in the first chunk, its own error is raised.
+        """
+        encoded = self._encode_batch("ops", ops, sv.settle_op)
+        source = sv.address("caller", self._actor("caller", caller))
+        outcomes: list[SettleOutcome] = []
+        for start in range(0, len(encoded), MAX_SETTLE_OPS):
+            chunk = encoded[start : start + MAX_SETTLE_OPS]
+            value = self._invoke_chunk("settle_many", source, chunk, outcomes)
+            results = sv.decode_settle_results(value)
+            if len(results) != len(chunk):
+                raise ValueError(f"settle_many returned {len(results)} results for {len(chunk)}")
+            for (escrow_id, action), error in zip(ops[start:], results, strict=False):
+                outcomes.append(SettleOutcome(escrow_id, action, error))
+        return outcomes
+
     def create_schedule(
         self,
         *,
@@ -1228,6 +1290,25 @@ class EscrowClient:
     ) -> TxResult:
         response, _ = self._invoke(function, args, extra_signers, source_signer=source_signer)
         return TxResult(tx_hash=response.transaction_hash or "", ledger=response.ledger)
+
+    @staticmethod
+    def _encode_batch(
+        name: str, values: Sequence[Any], encode: Callable[[str, Any], xdr.SCVal]
+    ) -> list[xdr.SCVal]:
+        if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+            raise InvalidArgumentError(f"{name} must be a sequence")
+        return [encode(f"{name}[{index}]", value) for index, value in enumerate(values)]
+
+    def _invoke_chunk(
+        self, function: str, source: xdr.SCVal, chunk: list[xdr.SCVal], completed: Sequence[Any]
+    ) -> xdr.SCVal:
+        try:
+            _, value = self._invoke(function, [source, scval.to_vec(chunk)])
+        except EscrowError as exc:
+            if completed:
+                raise BatchInterruptedError(function, list(completed), exc) from exc
+            raise
+        return value
 
     def _settle(self, function: str, escrow_id: int, caller: str | None) -> TxResult:
         caller = self._actor("caller", caller)

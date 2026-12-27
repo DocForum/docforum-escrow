@@ -37,6 +37,8 @@ const MIRRORED = [
 const MIRRORED_PYTHON = [
   { contract: "MAX_RELEASERS", name: "MAX_RELEASERS" },
   { contract: "MAX_GET_ESCROWS", name: "MAX_GET_ESCROWS" },
+  { contract: "MAX_BATCH_SIZE", name: "MAX_BATCH_SIZE" },
+  { contract: "MAX_SETTLE_OPS", name: "MAX_SETTLE_OPS" },
   { contract: "MAX_CONDITION_REF_LEN", name: "MAX_CONDITION_REF_LEN" },
 ];
 

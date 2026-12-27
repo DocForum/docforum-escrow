@@ -119,6 +119,10 @@ client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
 client.release_with_approvals(escrow_id, approvers) -> TxResult
 client.refund_with_approvals(escrow_id, approvers) -> TxResult
 
+# On-chain batches (ADR 0012), chunked into as few transactions as possible.
+client.create_escrows(items, *, payer=None) -> list[int]        # signer = payer
+client.settle_many(ops, *, caller=None) -> list[SettleOutcome]  # signer = caller
+
 # Recurring schedules (ADR 0015). Create, fund and cancel as in the TS SDK.
 client.create_schedule(*, payee, token, amount, condition_ref, period_seconds,
                        total_periods, first_due, releaser=None,
@@ -360,6 +364,36 @@ Differences from the TypeScript SDK:
 - `WithdrawResult` includes `ledger` alongside `amount` and `tx_hash`.
 - Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
   included; read on-chain state with `get_vesting`.
+
+### Batches
+
+`create_escrows` takes `CreateItem` values and `settle_many` takes
+`(escrow_id, SettleAction)` tuples:
+
+```python
+from docforum_escrow import BatchInterruptedError, SettleAction
+
+try:
+    outcomes = client.settle_many([(i, SettleAction.RELEASE) for i in escrow_ids])
+except BatchInterruptedError as exc:
+    outcomes = exc.completed              # earlier chunks that committed
+    remaining = escrow_ids[len(outcomes):]  # retry from here once exc.cause is fixed
+
+failed = [o for o in outcomes if not o.ok]  # o.error is the typed contract error
+```
+
+- Each transaction holds up to `MAX_BATCH_SIZE` (16) creates or
+  `MAX_SETTLE_OPS` (12) settlements. All inputs are checked before the first
+  one is sent.
+- `create_escrows` is atomic per chunk. `settle_many` is best-effort per
+  operation, but a failing payee callback or token transfer reverts its chunk.
+- If the first chunk fails, its own error is raised. If a later one fails,
+  `BatchInterruptedError` is raised with the committed results. When its `cause`
+  is a `RequestTimeoutError`, the failed chunk may still land, so check the
+  chain before retrying.
+- **Difference from the TypeScript SDK:** both calls always use the contract's
+  batch entry points, there is no one-transaction-per-item mode, and a reverted
+  chunk is not retried item by item.
 
 ### Bulk reads
 

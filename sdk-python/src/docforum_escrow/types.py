@@ -6,16 +6,21 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .errors import ContractError
+
 __all__ = [
     "CreateEscrowResult",
     "CreateScheduleResult",
     "Escrow",
     "EscrowStatus",
     "Contribution",
+    "CreateItem",
     "FundNextResult",
     "PayeeShare",
     "PooledData",
     "RecurringSchedule",
+    "SettleAction",
+    "SettleOutcome",
     "SolvencyReport",
     "TxResult",
     "VestingInfo",
@@ -81,6 +86,42 @@ class TxResult:
 
     tx_hash: str
     ledger: int | None = None
+
+
+@dataclass(frozen=True)
+class CreateItem:
+    """One escrow in a ``create_escrows`` batch."""
+
+    payee: str
+    token: str
+    amount: int
+    condition_ref: str
+    releaser: str
+    refund_after: int | None = None
+
+
+class SettleAction(str, Enum):
+    """What one ``settle_many`` operation does."""
+
+    RELEASE = "Release"
+    REFUND = "Refund"
+
+
+@dataclass(frozen=True)
+class SettleOutcome:
+    """The contract's result for one ``settle_many`` operation.
+
+    ``error`` is ``None`` when this call settled the escrow. Otherwise it is the
+    typed contract error, and the escrow was not touched.
+    """
+
+    escrow_id: int
+    action: SettleAction
+    error: ContractError | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
 
 
 @dataclass(frozen=True)

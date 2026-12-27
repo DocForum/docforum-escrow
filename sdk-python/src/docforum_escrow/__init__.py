@@ -9,7 +9,14 @@
 <EscrowStatus.FUNDED: 'Funded'>
 """
 
-from .client import MAX_GET_ESCROWS, TESTNET_PASSPHRASE, TESTNET_RPC_URL, EscrowClient
+from .client import (
+    MAX_BATCH_SIZE,
+    MAX_GET_ESCROWS,
+    MAX_SETTLE_OPS,
+    TESTNET_PASSPHRASE,
+    TESTNET_RPC_URL,
+    EscrowClient,
+)
 from .contract_version import SUPPORTED_CONTRACT_VERSION_MAX, SUPPORTED_CONTRACT_VERSION_MIN
 from .errors import *  # noqa: F403 - the error classes are part of the public API
 from .errors import __all__ as _errors_all
@@ -17,6 +24,7 @@ from .events import EscrowEvent, EventPage
 from .types import (
     Contribution,
     CreateEscrowResult,
+    CreateItem,
     CreateScheduleResult,
     Escrow,
     EscrowStatus,
@@ -24,6 +32,8 @@ from .types import (
     PayeeShare,
     PooledData,
     RecurringSchedule,
+    SettleAction,
+    SettleOutcome,
     SolvencyReport,
     TxResult,
     VestingInfo,
@@ -37,11 +47,14 @@ __all__ = [
     "EscrowClient",
     "EscrowEvent",
     "EventPage",
+    "MAX_BATCH_SIZE",
     "MAX_GET_ESCROWS",
+    "MAX_SETTLE_OPS",
     "TESTNET_RPC_URL",
     "TESTNET_PASSPHRASE",
     "Contribution",
     "CreateEscrowResult",
+    "CreateItem",
     "CreateScheduleResult",
     "Escrow",
     "EscrowStatus",
@@ -49,6 +62,8 @@ __all__ = [
     "PayeeShare",
     "PooledData",
     "RecurringSchedule",
+    "SettleAction",
+    "SettleOutcome",
     "SolvencyReport",
     "SUPPORTED_CONTRACT_VERSION_MIN",
     "SUPPORTED_CONTRACT_VERSION_MAX",

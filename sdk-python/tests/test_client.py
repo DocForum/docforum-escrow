@@ -29,6 +29,7 @@ RUST_TO_SCV = {
     "Vec<Address>": xdr.SCValType.SCV_VEC,
     "VestingSchedule": xdr.SCValType.SCV_MAP,
     "Vec<u64>": xdr.SCValType.SCV_VEC,
+    "Vec<CreateItem>": xdr.SCValType.SCV_VEC,
 }
 
 
@@ -1822,3 +1823,133 @@ def test_multi_party_amendments_validate_preconditions_before_request(
         else:
             client(server).extend_refund_after(7, new_deadline, payer=payer, releaser=releaser)
     assert "prepare" not in [kind for kind, _ in server.calls]
+
+
+class ChunkServer(FakeServer):
+    """Answers each transaction in turn: a return value, or a contract error code."""
+
+    def __init__(self, *answers: xdr.SCVal | int) -> None:
+        super().__init__()
+        self.answers = list(answers)
+
+    def poll_transaction(self, tx_hash: str, max_attempts: int = 30) -> Any:
+        answer = self.answers.pop(0)
+        if isinstance(answer, int):
+            self.final_status = GetTransactionStatus.FAILED
+            self.failed_events = [contract_error_event(answer)]
+        else:
+            self.return_value = answer
+        return super().poll_transaction(tx_hash, max_attempts)
+
+
+def batch_args(server: FakeServer) -> list[tuple[str, list[xdr.SCVal]]]:
+    calls = []
+    for kind, tx in server.calls:
+        if kind == "prepare":
+            invoke = tx.transaction.operations[0].host_function.invoke_contract
+            calls.append((invoke.function_name.sc_symbol.decode(), list(invoke.args)))
+    return calls
+
+
+def ids(*values: int) -> xdr.SCVal:
+    return scval.to_vec([scval.to_uint64(value) for value in values])
+
+
+def settle_result(code: int | None) -> xdr.SCVal:
+    """``Result<(), Error>`` as the contract returns it: void, or an SCV_ERROR."""
+    if code is None:
+        return scval.to_void()
+    return xdr.SCVal(
+        xdr.SCValType.SCV_ERROR,
+        error=xdr.SCError(xdr.SCErrorType.SCE_CONTRACT, contract_code=xdr.Uint32(code)),
+    )
+
+
+def create_item(**overrides: Any) -> escrow.CreateItem:
+    fields: dict[str, Any] = {
+        "payee": NEW_PAYEE,
+        "token": TOKEN_ID,
+        "amount": 10,
+        "condition_ref": "batch",
+        "releaser": NEW_PAYEE,
+    }
+    return escrow.CreateItem(**{**fields, **overrides})
+
+
+def test_batch_limits_match_the_contract() -> None:
+    source = (REPO / "contracts/escrow/src/constants.rs").read_text()
+    for name in ("MAX_BATCH_SIZE", "MAX_SETTLE_OPS"):
+        match = re.search(rf"pub const {name}: u32 = (\d+);", source)
+        assert match is not None
+        assert getattr(escrow, name) == int(match.group(1))
+
+
+def test_create_escrows_chunks_and_keeps_input_order(keypair: Keypair) -> None:
+    server = ChunkServer(ids(*range(16)), ids(16))
+    items = [create_item(amount=n + 1, refund_after=99 if n else None) for n in range(17)]
+
+    assert client(server, keypair).create_escrows(items) == list(range(17))
+
+    calls = batch_args(server)
+    assert [(fn, len(args[1].vec.sc_vec)) for fn, args in calls] == [
+        ("create_escrows", 16),
+        ("create_escrows", 1),
+    ]
+    assert_matches_spec(*calls[0])
+    first, second = (scval.to_native(v) for v in calls[0][1][1].vec.sc_vec[:2])
+    assert list(first) == ["amount", "condition_ref", "payee", "refund_after", "releaser", "token"]
+    assert (first["amount"], first["refund_after"]) == (1, None)
+    assert (second["amount"], second["refund_after"]) == (2, 99)
+
+
+def test_settle_many_decodes_void_and_error_results(keypair: Keypair) -> None:
+    results = [settle_result(None)] * 11 + [settle_result(4)]
+    server = ChunkServer(scval.to_vec(results), scval.to_vec([settle_result(3)]))
+    ops = [(n, escrow.SettleAction.RELEASE) for n in range(12)] + [(12, escrow.SettleAction.REFUND)]
+
+    outcomes = client(server, keypair).settle_many(ops)
+
+    assert [(o.escrow_id, o.action) for o in outcomes] == ops
+    assert [o.ok for o in outcomes] == [True] * 11 + [False, False]
+    assert isinstance(outcomes[11].error, escrow.NotFundedError)
+    assert isinstance(outcomes[12].error, escrow.UnauthorizedError)
+    calls = batch_args(server)
+    assert [(fn, len(args[1].vec.sc_vec)) for fn, args in calls] == [
+        ("settle_many", 12),
+        ("settle_many", 1),
+    ]
+    assert scval.to_native(calls[1][1][1]) == [[12, ["Refund"]]]
+
+
+def test_interrupted_batches_report_what_committed(keypair: Keypair) -> None:
+    server = ChunkServer(ids(*range(16)), 44)
+    with pytest.raises(escrow.BatchInterruptedError) as created:
+        client(server, keypair).create_escrows([create_item()] * 17)
+    assert created.value.completed == list(range(16))
+    assert isinstance(created.value.cause, escrow.ContractError)
+    assert created.value.cause.code == 44
+
+    settled = ChunkServer(scval.to_vec([settle_result(None)] * 12), 9)
+    ops = [(n, escrow.SettleAction.RELEASE) for n in range(13)]
+    with pytest.raises(escrow.BatchInterruptedError) as stopped:
+        client(settled, keypair).settle_many(ops)
+    assert [o.escrow_id for o in stopped.value.completed] == list(range(12))
+
+
+def test_first_chunk_failure_raises_its_own_error(keypair: Keypair) -> None:
+    with pytest.raises(escrow.UnauthorizedError):
+        client(ChunkServer(3), keypair).create_escrows([create_item()])
+
+
+def test_batches_validate_every_item_before_sending(keypair: Keypair) -> None:
+    server = FakeServer()
+    c = client(server, keypair)
+    with pytest.raises(escrow.InvalidArgumentError, match=r"items\[16\]"):
+        c.create_escrows([create_item()] * 16 + [create_item(amount=0)])
+    with pytest.raises(escrow.InvalidArgumentError, match=r"ops\[1\]"):
+        c.settle_many([(1, escrow.SettleAction.RELEASE), (2, "Release")])  # type: ignore[list-item]
+    with pytest.raises(escrow.InvalidArgumentError, match="payer"):
+        c.create_escrows([create_item()], payer=NEW_PAYEE)
+    assert c.create_escrows([]) == []
+    assert c.settle_many([]) == []
+    assert server.calls == []
