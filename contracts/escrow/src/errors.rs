@@ -163,13 +163,9 @@ pub enum Error {
     MilestoneAlreadyReleased = 2103,
     /// Milestone escrows have a fixed schedule total; `top_up` is rejected (issue #21).
     MilestoneTopUpUnsupported = 2104,
-    /// The migration request was not made by an allowlisted source deployment
-    /// or did not identify the current contract as the caller (issue #117).
-    MigrationUnauthorized = 11700,
-    /// The escrow shape is not supported by the first migration protocol.
-    MigrationUnsupported = 11701,
-    /// The destination received malformed escrow data (issue #117).
-    MigrationInvalidData = 11702,
-    /// The exact amount could not be moved from the old deployment.
-    MigrationBalanceMismatch = 11703,
+    /// The escrow can't be migrated: it isn't `Funded`, its terms are invalid,
+    /// or it is pooled, streamed or milestone-based (issue #117).
+    MigrationNotAllowed = 11700,
+    /// This deployment doesn't trust the source contract (issue #117).
+    MigrationInvalidSource = 11701,
 }

@@ -426,3 +426,23 @@ def test_pooled_round_funds_and_releases(
 
     client.release(escrow_id)
     assert client.get_status(escrow_id) is EscrowStatus.RELEASED
+
+
+def test_extend_deadline_then_rotate_releaser(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    releaser, replacement = funded_keypair(), funded_keypair()
+    deadline = int(time.time()) + 3_600
+    escrow_id = create(client, payee, releaser=releaser.public_key, refund_after=deadline)
+
+    client.extend_refund_after(escrow_id, deadline + 600, payer=payer, releaser=releaser)
+    assert client.get_escrow(escrow_id).refund_after == deadline + 600
+
+    client.rotate_releaser(escrow_id, replacement.public_key, releaser=releaser, payer=payer)
+    assert client.get_escrow(escrow_id).releasers == (replacement.public_key,)
+
+    # One account in both roles signs once.
+    own = create(client, payee, refund_after=deadline)
+    client.extend_refund_after(own, deadline + 600, payer=payer, releaser=payer)
+    client.rotate_releaser(own, replacement.public_key, releaser=payer, payer=payer)
+    assert client.get_escrow(own).releasers == (replacement.public_key,)

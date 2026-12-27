@@ -383,7 +383,6 @@ impl EscrowContract {
             }
             (EscrowStatus::Released, None) => (data.amount, 0),
             (EscrowStatus::Refunded | EscrowStatus::Cancelled, None) => (0, data.amount),
-            (EscrowStatus::Migrated, _) => return Err(Error::NotFunded),
             (EscrowStatus::Funded | EscrowStatus::PartiallyReleased, _) => {
                 return Err(Error::NotFunded);
             }
@@ -415,6 +414,8 @@ impl EscrowContract {
         // `fee` is non-zero only on release, where `payee_amount == amount`
         // and the fee floors to at most 10 % of it.
         let payout = payee_amount.checked_sub(fee).ok_or(Error::InvalidFee)?;
+
+        Self::check_pool_balance(env, &data.token, data.amount)?;
 
         // Effects before interactions: the state write lands before any
         // token call, so a re-entrant token cannot see a still-`Funded`
@@ -570,14 +571,13 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("released"),
             EscrowStatus::Refunded => symbol_short!("refunded"),
             EscrowStatus::Cancelled => symbol_short!("cancelled"),
-            EscrowStatus::Migrated => symbol_short!("migrated"),
         };
         Self::publish_state(env, action, escrow_id, data);
         Ok(())
     }
 
-    /// Emits a complete state snapshot for indexers, with releaser sets
-    /// preserved for M-of-N escrows.
+    /// Emits a full-state snapshot for indexers: every `EscrowData` field in
+    /// the versioned grouped layout (docs/adr/0017 has the rationale).
     pub(crate) fn publish_state(
         env: &Env,
         action: soroban_sdk::Symbol,
@@ -589,29 +589,45 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("Released"),
             EscrowStatus::Refunded => symbol_short!("Refunded"),
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
-            EscrowStatus::Migrated => symbol_short!("Migrated"),
             EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
+        // `(payee, bps)` pairs; the ordinary single full share to `payee` is
+        // published empty to stay inside the batch budgets (docs/adr/0017).
+        let mut payees: soroban_sdk::Vec<(Address, u32)> = soroban_sdk::Vec::new(env);
+        let single_default = data.payees.len() == 1
+            && data
+                .payees
+                .first()
+                .is_some_and(|share| share.payee == data.payee && share.basis_points == 10_000);
+        if !single_default {
+            for share in data.payees.iter() {
+                payees.push_back((share.payee, share.basis_points));
+            }
+        }
         env.events().publish(
             (symbol_short!("ESCROW"), action, id),
             (
-                data.payer.clone(),
-                data.payee.clone(),
-                data.token.clone(),
-                data.amount,
-                data.condition_ref.clone(),
-                data.releasers.clone(),
-                data.threshold,
-                data.refund_after,
-                data.notify_payee,
-                data.requires_acceptance,
-                data.accepted_at,
-                status,
-                // The fee is one nested (recipient, bps) pair: soroban-sdk's
-                // event payloads support tuples of at most 13 values, and
-                // keeping the pair atomic matches how it is stored
-                // (docs/adr/0010).
+                EVENT_SCHEMA_VERSION,
+                (
+                    data.payer.clone(),
+                    data.payee.clone(),
+                    data.token.clone(),
+                    data.amount,
+                    data.condition_ref.clone(),
+                    status,
+                ),
+                (data.releasers.clone(), data.threshold),
+                (data.refund_after, data.refund_to.clone()),
+                (
+                    data.release_not_before,
+                    data.requires_acceptance,
+                    data.accepted_at,
+                    data.notify_payee,
+                ),
+                payees,
                 (data.fee_recipient.clone(), data.fee_bps),
+                data.attester.clone(),
+                data.spender.clone(),
             ),
         );
     }
@@ -798,7 +814,6 @@ impl EscrowContract {
             EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled => {
                 Err(Error::NotFunded)
             }
-            EscrowStatus::Migrated => Err(Error::NotFunded),
         }
     }
 
@@ -840,6 +855,23 @@ impl EscrowContract {
             if data.amount != pooled.funding_target {
                 return Err(Error::FundingIncomplete);
             }
+        }
+        Ok(())
+    }
+
+    /// Issue #38: every payout checks first that the contract still holds
+    /// `amount` of `token`. A clawback or a rebasing token can leave the
+    /// shared pool short after creation (threat model T5); without this the
+    /// payout fails with an opaque token error. On `PoolInsufficient` the
+    /// invocation rolls back and the escrow stays as it was.
+    pub(crate) fn check_pool_balance(
+        env: &Env,
+        token: &Address,
+        amount: i128,
+    ) -> Result<(), Error> {
+        let balance = token::Client::new(env, token).balance(&env.current_contract_address());
+        if balance < amount {
+            return Err(Error::PoolInsufficient);
         }
         Ok(())
     }

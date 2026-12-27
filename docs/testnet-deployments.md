@@ -383,7 +383,7 @@ contract's own (`0`–`3`).
 
 ```bash
 stellar keys generate --network testnet --fund <alias>   # once, or reuse an existing funded identity
-cargo build --target wasm32v1-none --release
+stellar contract build --locked
 stellar contract deploy \
   --wasm target/wasm32v1-none/release/docforum_escrow.wasm \
   --source <alias> \

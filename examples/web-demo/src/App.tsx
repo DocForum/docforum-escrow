@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   useEscrow,
   useEscrowActions,
@@ -49,15 +49,31 @@ const TESTNET_XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYS
 
 const code = { fontFamily: "ui-monospace, monospace", overflowWrap: "anywhere" } as const;
 const muted = { color: "#555" } as const;
-const errorText = { color: "#b91c1c" } as const;
 const row = { display: "grid", gridTemplateColumns: "11rem 1fr", gap: "0.25rem 1rem", margin: 0 } as const;
 const cell = { margin: 0 } as const;
+const errorText = { color: "#b91c1c", margin: "0.75rem 0" } as const;
 const notice = {
   borderLeft: "4px solid #b45309",
   background: "#fffbeb",
   padding: "0.5rem 0.75rem",
   margin: "0.75rem 0",
 } as const;
+
+// Visually hidden but still read by screen readers (live announcements).
+const srOnly = {
+  position: "absolute",
+  width: 1,
+  height: 1,
+  margin: -1,
+  padding: 0,
+  overflow: "hidden",
+  clip: "rect(0 0 0 0)",
+  whiteSpace: "nowrap",
+  border: 0,
+} as const;
+
+/** Seconds left at which assistive tech is told the refund is about to open. */
+const REFUND_SOON_SECONDS = 60;
 
 /** Splits a translated string around one `{name}` slot so markup can fill it. */
 function withSlot(t: Translate, key: Parameters<Translate>[0], name: string, node: ReactNode) {
@@ -268,10 +284,25 @@ export function App() {
   const [locale, setLocale] = useState<Locale>(detectLocale);
   const t = useMemo(() => createTranslator(locale), [locale]);
   type Render = (t: Translate) => string;
-  const [walletStatus, setWalletStatusRaw] = useState<Render>(() => (tr: Translate) => tr("walletNotConnected"));
-  const setWalletStatus = (render: Render) => setWalletStatusRaw(() => render);
-  const [lastAction, setLastActionRaw] = useState<Render>();
-  const setLastAction = (render: Render | undefined) => setLastActionRaw(() => render);
+  // `failed` messages are rendered outside the polite live regions and
+  // receive focus, so a failure is announced once, by the focus move.
+  type Outcome = { render: Render; failed: boolean };
+  const [walletStatus, setWalletStatusRaw] = useState<Outcome>({
+    render: (tr: Translate) => tr("walletNotConnected"),
+    failed: false,
+  });
+  const setWalletStatus = (render: Render, failed = false) => setWalletStatusRaw({ render, failed });
+  const [lastAction, setLastActionRaw] = useState<Outcome>();
+  const setLastAction = (render: Render | undefined, failed = false) =>
+    setLastActionRaw(render === undefined ? undefined : { render, failed });
+  const walletErrorRef = useRef<HTMLParagraphElement>(null);
+  const actionErrorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (walletStatus.failed) walletErrorRef.current?.focus();
+  }, [walletStatus]);
+  useEffect(() => {
+    if (lastAction?.failed) actionErrorRef.current?.focus();
+  }, [lastAction]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -330,6 +361,35 @@ export function App() {
     amountValidation,
   });
 
+  // Screen readers hear only threshold changes, never the per-second count.
+  const refundPhase: "none" | "pending" | "soon" | "open" = !timeline.hasDeadline
+    ? "none"
+    : timeline.expired
+      ? "open"
+      : Math.ceil((timeline.remainingMs ?? 0) / 1000) <= REFUND_SOON_SECONDS
+        ? "soon"
+        : "pending";
+  const [refundAnnouncement, setRefundAnnouncement] = useState("");
+  const phaseRef = useRef<{ key: string; phase: typeof refundPhase }>();
+  useEffect(() => {
+    const key = escrowId?.toString() ?? "";
+    const previous = phaseRef.current;
+    phaseRef.current = { key, phase: refundPhase };
+    // Stay silent on first load, when switching escrows and when data first arrives.
+    // A deadline appearing already-open (data just loaded) is not a transition.
+    if (
+      previous === undefined ||
+      previous.key !== key ||
+      previous.phase === refundPhase ||
+      previous.phase === "none"
+    ) {
+      setRefundAnnouncement("");
+      return;
+    }
+    if (refundPhase === "open") setRefundAnnouncement(t("refundNowOpen"));
+    else if (refundPhase === "soon") setRefundAnnouncement(t("refundOpensSoon", { seconds: REFUND_SOON_SECONDS }));
+  }, [refundPhase, escrowId, t]);
+
   // Both actions exist only while the escrow is Funded, configured for
   // acceptance, and not yet accepted — exactly the window the contract allows.
   const acceptancePending =
@@ -348,7 +408,7 @@ export function App() {
       setWalletStatus((tr) => tr("walletConnectedAs", { address: connected.address }));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setWalletStatus(() => message);
+      setWalletStatus(() => message, true);
     }
   }
 
@@ -374,11 +434,11 @@ export function App() {
         setLastAction((tr) => tr("rejectedInWallet"));
       } else {
         const { error } = result;
-        setLastAction((tr) => refusal(tr, error));
+        setLastAction((tr) => refusal(tr, error), true);
       }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setLastAction(() => message);
+      setLastAction(() => message, true);
     }
   }
 
@@ -386,19 +446,19 @@ export function App() {
     event.preventDefault();
     setLastAction(undefined);
     if (!signer) {
-      setLastAction((tr) => tr("connectFirst"));
+      setLastAction((tr) => tr("connectFirst"), true);
       return;
     }
     if (createTokenState.status !== "ready") {
-      setLastAction((tr) => tr("waitTokenMetadata"));
+      setLastAction((tr) => tr("waitTokenMetadata"), true);
       return;
     }
     if (amountValidation.status !== "valid") {
       if (amountValidation.status === "invalid") {
         const invalid = amountValidation;
-        setLastAction((tr) => renderValidationMessage(invalid, tr));
+        setLastAction((tr) => renderValidationMessage(invalid, tr), true);
       } else {
-        setLastAction((tr) => tr("waitTokenMetadata"));
+        setLastAction((tr) => tr("waitTokenMetadata"), true);
       }
       return;
     }
@@ -430,11 +490,11 @@ export function App() {
         setLastAction((tr) => tr("rejectedInWallet"));
       } else {
         const { error } = result;
-        setLastAction((tr) => refusal(tr, error));
+        setLastAction((tr) => refusal(tr, error), true);
       }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setLastAction(() => message);
+      setLastAction(() => message, true);
     }
   }
 
@@ -474,7 +534,12 @@ export function App() {
       <section>
         <h2>{t("walletHeading")}</h2>
         <button onClick={onConnect}>{t("connectWallet")}</button>
-        <p>{walletStatus(t)}</p>
+        <div role="status">{!walletStatus.failed && <p>{walletStatus.render(t)}</p>}</div>
+        {walletStatus.failed && (
+          <p ref={walletErrorRef} tabIndex={-1} style={errorText}>
+            {walletStatus.render(t)}
+          </p>
+        )}
       </section>
 
       <section>
@@ -622,7 +687,7 @@ export function App() {
           {t("refresh")}
         </button>
 
-        {configured && escrowId !== undefined && isPending && <p>{t("loading")}</p>}
+        <div role="status">{configured && escrowId !== undefined && isPending && <p>{t("loading")}</p>}</div>
         {escrowId !== undefined && error && <p role="alert">{error.message}</p>}
         {escrowId !== undefined && escrow && (
           <>
@@ -633,6 +698,7 @@ export function App() {
                 value: renderEscrowAmount(escrow.amount, escrowTokenState, t, locale),
               })}
             </p>
+            {/* Not a live region: it changes every second. Threshold changes are announced below. */}
             <p>
               {t("refundDeadlineLabel")}{" "}
               {timeline.hasDeadline
@@ -661,27 +727,62 @@ export function App() {
             {escrow.requiresAcceptance && escrow.status === "Funded" && escrow.acceptedAt !== undefined && (
               <p style={muted}>{t("cancelUnavailable")}</p>
             )}
-            <button disabled={!releaseCheckResult?.ok} onClick={() => void act("release")}>
+            <button
+              disabled={!releaseCheckResult?.ok}
+              aria-describedby={
+                [
+                  !acceptanceSatisfied ? "release-hint" : undefined,
+                  releaseCheckResult?.reason ? "release-blocked" : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onClick={() => void act("release")}
+            >
               {t("release")}
             </button>{" "}
-            <button disabled={!refundCheckResult?.ok} onClick={() => void act("refund")}>
+            <button
+              disabled={!refundCheckResult?.ok}
+              aria-describedby={refundCheckResult?.reason ? "refund-blocked" : undefined}
+              onClick={() => void act("refund")}
+            >
               {t("refund")}
             </button>{" "}
             {acceptancePending && (
               <>
-                <button disabled={!isPayee} onClick={() => void act("accept")}>
+                <button
+                  disabled={!isPayee}
+                  aria-describedby={!isPayee ? "accept-hint" : undefined}
+                  onClick={() => void act("accept")}
+                >
                   {t("accept")}
                 </button>{" "}
-                <button disabled={!isPayer} onClick={() => void act("cancel")}>
+                <button
+                  disabled={!isPayer}
+                  aria-describedby={!isPayer ? "cancel-hint" : undefined}
+                  onClick={() => void act("cancel")}
+                >
                   {t("cancel")}
                 </button>
               </>
             )}
-            {acceptancePending && !isPayee && <p style={muted}>{t("acceptOnlyPayee")}</p>}
-            {acceptancePending && !isPayer && <p style={muted}>{t("cancelOnlyPayer")}</p>}
-            {!acceptanceSatisfied && <p style={muted}>{t("releaseWaitsAcceptance")}</p>}
+            {acceptancePending && !isPayee && (
+              <p id="accept-hint" style={muted}>
+                {t("acceptOnlyPayee")}
+              </p>
+            )}
+            {acceptancePending && !isPayer && (
+              <p id="cancel-hint" style={muted}>
+                {t("cancelOnlyPayer")}
+              </p>
+            )}
+            {!acceptanceSatisfied && (
+              <p id="release-hint" style={muted}>
+                {t("releaseWaitsAcceptance")}
+              </p>
+            )}
             {releaseCheckResult?.reason && (
-              <p style={muted}>
+              <p id="release-blocked" style={muted}>
                 {t("settlementBlocked", {
                   action: t("release"),
                   code: releaseCheckResult.reason,
@@ -690,7 +791,7 @@ export function App() {
               </p>
             )}
             {refundCheckResult?.reason && (
-              <p style={muted}>
+              <p id="refund-blocked" style={muted}>
                 {t("settlementBlocked", {
                   action: t("refund"),
                   code: refundCheckResult.reason,
@@ -698,10 +799,20 @@ export function App() {
                 })}
               </p>
             )}
-            {actions.isPending && <p>{t("waitingWallet")}</p>}
-            {lastAction && <p>{lastAction(t)}</p>}
           </>
         )}
+        <div role="status">
+          {actions.isPending && <p>{t("waitingWallet")}</p>}
+          {lastAction && !lastAction.failed && <p>{lastAction.render(t)}</p>}
+        </div>
+        {lastAction?.failed && (
+          <p ref={actionErrorRef} tabIndex={-1} style={errorText}>
+            {lastAction.render(t)}
+          </p>
+        )}
+        <div role="status" style={srOnly}>
+          {refundAnnouncement}
+        </div>
       </section>
     </main>
   );

@@ -12,12 +12,15 @@ This directory contains a finite TLA+ model of the escrow contract's actual beha
 - Payee acceptance gating for `requires_acceptance`
 - Payer cancellation before acceptance on acceptance-gated escrows
 - Current-payee authorization and payee conservation for `transfer_payee`
+- `extend_refund_after`: payer and the single releaser move an active, not-yet-reached deadline strictly later (ADR 0004)
+- `rotate_releaser` and `rotate_releaser_with_approvals`: the releaser changes while `Funded`; the quorum variant replaces one member and keeps set size and threshold
 - `top_up` by the original payer while `Funded`, tracked in `totalFunded` (created amount plus all top-ups)
 - Split settlement via `settle` for single-releaser, single-payee escrows: `payeeAmount` to the payee, the remainder to `refund_to`, under the same release-time and acceptance gates as `release`
 - Fund conservation across creation, top-ups and split payouts: paid to payee plus paid to refund plus still held equals created plus top-ups
 - Authorization checks for the releaser and timeout cases
 - Mutual exclusion of cancel and release eligibility
-- Same-ledger race windows where timeout refund and release can both become eligible at the same ledger time
+- Same-ledger race windows where timeout refund and release can both become eligible at the same ledger time, and that exactly one of them settles
+- The refund deadline never decreases, and an open timeout refund can never be taken away
 
 ## What it intentionally omits
 
@@ -55,12 +58,52 @@ schedule.
 
 ## Verified result
 
-The model checked successfully with TLC 2.19 (official release v1.7.4):
+The model checked successfully with TLC (official release v1.7.4, the version CI pins):
 
-- 1635 states generated
-- 492 distinct states found
+- 113802 states generated
+- 23334 distinct states found
 - 0 states left on queue
+- search depth 12, about 2 seconds on one core
 - model checking completed without invariants or properties failing
+
+The configuration uses `Actors = {A1, A2, A3, A4}`, `MaxTime = 5`, `MaxAmount = 3`,
+and a quorum escrow of `QuorumSet = {A3, A4}` with `QuorumThreshold = 2`. Creation
+chooses nondeterministically between a single-releaser and the quorum escrow, and
+between no deadline and any deadline strictly in the future, so the quorum and
+amendment actions are reachable (they were not before: every escrow was created
+single-releaser with no deadline).
+
+## What is checked
+
+Invariants: `TypeOK`, `NoDoubleSettlement`, `FundConservation`, `LedgerMonotonic`,
+`TerminalStateConsistency`, `PayoutDestinationSafety`, `CurrentPayeeConservation`,
+`ReleaserSetValid`.
+
+Properties (action properties over every step): `MutualExclusion`,
+`SameLedgerRace`, `RefundDeadlineMonotonic` (a deadline never decreases or
+disappears), `TimeoutStaysEnabled` (once the deadline is reached the timeout
+refund stays open until the escrow settles, so `extend_refund_after` cannot
+revive a passed deadline), `ReleaserRotationPreservesShape` (rotation swaps one
+releaser; set size and threshold are unchanged).
+
+## Contract behavior worth knowing
+
+Written down here rather than changed, because the model follows the contract:
+
+- A releaser can still release after the refund deadline (ADR 0004: the timeout
+  adds a refund path, it never removes the releaser's right). So release and
+  timeout refund are both enabled once the deadline is reached, and the earlier
+  statement of `SameLedgerRace` (`~(ReleaseEnabled /\ TimeoutEnabled)`) was only
+  true because the model could not create a deadline. It is now stated as what
+  the contract guarantees: when both are enabled, exactly one settles and pays
+  only its own destination.
+- `rotate_releaser` and `rotate_releaser_with_approvals` compare the new releaser
+  with the stored payee (`data.payee`, as `transfer_payee` may have changed it),
+  not with the other split recipients in `payeeSet`. A split recipient other than
+  the primary payee can be appointed releaser. The model mirrors that.
+- `extend_refund_after` has no upper bound on the new deadline and does not
+  compare it with `release_not_before`; the model bounds deadlines only by
+  `MaxTime`.
 
 ## Same-ledger race modeling
 
@@ -87,6 +130,9 @@ Do not weaken invariants to hide a real contract behavior difference.
 | `CancelEscrow` | `cancel` | `contracts/escrow/src/release_refund.rs` | Payer cancellation is limited to funded, unaccepted acceptance escrows |
 | `AcceptEscrow` | `accept` | `contracts/escrow/src/lib.rs` | Optional payee authorization for release gating |
 | `TransferPayee` | `transfer_payee` | `contracts/escrow/src/payee_transfer.rs` | The current payee may change the stored payee while funded; payout destinations remain the conserved `payeeSet`, and the new payee cannot be the payer |
+| `ExtendRefundAfter` | `extend_refund_after` | `contracts/escrow/src/refund_extension.rs` | Funded, an existing deadline not yet reached, strictly later new value, threshold 1; payer and the single releaser authorize |
+| `RotateReleaser` | `rotate_releaser` | `contracts/escrow/src/releasers.rs` | Single-releaser escrows; caller is the current releaser, payer consents, new releaser differs from the current one and from the stored payee |
+| `RotateReleaserWithApprovals` | `rotate_releaser_with_approvals` | `contracts/escrow/src/releasers.rs` | At least `threshold` current members approve (the outgoing one counts); replaces one member, size and threshold unchanged; new is not a member or the stored payee |
 | `TopUp` | `top_up` | `contracts/escrow/src/top_up.rs` | Original payer only, `Funded` only, positive delta; `totalFunded` tracks created plus top-ups |
 | `Settle` | `settle` | `contracts/escrow/src/settle.rs` | Single releaser and single payee, `0 <= payeeAmount <= amount`, remainder to `refund_to` only, release-time and acceptance gates honoured, terminal |
 | `AdvanceLedger` | Soroban ledger timestamp | `contracts/escrow/src/lib.rs` | Represents time progression; the contract itself uses the ledger timestamp |
@@ -103,5 +149,8 @@ When the contract changes any of the following, update this spec and re-run TLC:
 - payout recipient safety for single and split payees
 - top-up guards and split-settlement amounts
 - quorum settlement
+| RefundDeadlineMonotonic | `extend_refund_after` | contracts/escrow/src/refund_extension.rs | The deadline only moves later, never earlier or to none |
+| TimeoutStaysEnabled | `extend_refund_after` | contracts/escrow/src/refund_extension.rs | A reached deadline cannot be extended away |
+| ReleaserRotationPreservesShape | rotation | contracts/escrow/src/releasers.rs | One member swapped; set size and threshold unchanged |
 | PayoutDestinationSafety | release and refund actions | contracts/escrow/src/lib.rs | Release destinations stay inside the fixed payee set; refunds use only refund_to |
 

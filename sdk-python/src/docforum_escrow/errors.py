@@ -107,6 +107,8 @@ __all__ = [
     "InvalidMilestoneIndexError",
     "MilestoneAlreadyReleasedError",
     "MilestoneTopUpUnsupportedError",
+    "MigrationNotAllowedError",
+    "MigrationInvalidSourceError",
 ]
 
 # The contract's `Error` enum. tests/test_errors.py checks this against
@@ -176,6 +178,8 @@ CONTRACT_ERROR_NAMES: dict[int, str] = {
     2102: "InvalidMilestoneIndex",
     2103: "MilestoneAlreadyReleased",
     2104: "MilestoneTopUpUnsupported",
+    11700: "MigrationNotAllowed",
+    11701: "MigrationInvalidSource",
 }
 
 
@@ -717,6 +721,20 @@ class MilestoneTopUpUnsupportedError(ContractError):
 
     code = 2104
     contract_error = "MilestoneTopUpUnsupported"
+
+
+class MigrationNotAllowedError(ContractError):
+    """Contract error 11700: ``MigrationNotAllowed``."""
+
+    code = 11700
+    contract_error = "MigrationNotAllowed"
+
+
+class MigrationInvalidSourceError(ContractError):
+    """Contract error 11701: ``MigrationInvalidSource``."""
+
+    code = 11701
+    contract_error = "MigrationInvalidSource"
 
 
 _CLASSES: dict[int, type[ContractError]] = {

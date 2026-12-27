@@ -1,4 +1,7 @@
-The Python SDK now wraps the escrow's `rotate_releaser` and
-`extend_refund_after` multi-party amendments. Both methods require the local
-payer and releaser keypairs and sign the required Soroban authorization
- entries before submitting the transaction.
+---
+file: README.md
+section: Python client
+---
+The Python client also covers the two-party amendments (issue #568):
+`rotate_releaser` and `extend_refund_after` take the payer's and releaser's
+keypairs and sign both authorizations.

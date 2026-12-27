@@ -29,6 +29,10 @@ pub const MAX_BATCH_SIZE: u32 = 16;
 /// every `cargo test`. See docs/adr/0012.
 pub const MAX_SETTLE_OPS: u32 = 12;
 
+/// Schema version of the `ESCROW` snapshot payload, its first value. Bump
+/// only for a change an existing decoder would misread (docs/adr/0017).
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
+
 /// Maximum number of escrow records returned by one `get_escrows` call.
 /// Measured against the read-only simulation budget with the full
 /// `EscrowData` shape; callers should chunk larger dashboards queries.
@@ -55,3 +59,6 @@ pub const ESCROW_GRACE_PERIOD_LEDGERS: u32 = 518_400;
 pub const MAX_NETWORK_TTL_LEDGERS: u32 = 6_312_000;
 pub const SETTLED_ESCROW_TTL_THRESHOLD: u32 = 120_960;
 pub const SETTLED_ESCROW_EXTEND_TO: u32 = 518_400;
+
+/// Most older deployments one deployment can trust for `import_from` (issue #117).
+pub const MAX_MIGRATION_SOURCES: u32 = 10;
