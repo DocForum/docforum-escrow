@@ -57,7 +57,8 @@ type EscrowAction =
       ttlLedgers?: number;
     }
   | { kind: "signExtendRefundAfter"; prepared: PreparedLifecycleCall }
-  | { kind: "submitExtendRefundAfter"; prepared: PreparedLifecycleCall; escrowId?: bigint };
+  | { kind: "submitExtendRefundAfter"; prepared: PreparedLifecycleCall; escrowId?: bigint }
+  | { kind: "withdraw"; escrowId: bigint };
 
 /**
  * A user rejection is a normal outcome: it resolves, it doesn't reject.
@@ -112,7 +113,7 @@ export function useEscrowActions(signer?: EscrowSigner) {
   };
 
   const mutation = useMutation<
-    EscrowActionResult<CreateResult | TxResult | PreparedLifecycleCall>,
+    EscrowActionResult<CreateResult | TxResult | PreparedLifecycleCall | WithdrawResult>,
     Error,
     EscrowAction
   >({
@@ -217,6 +218,14 @@ export function useEscrowActions(signer?: EscrowSigner) {
             return {
               status: "success",
               data: await client.submitLifecycleCall(action.prepared, activeSigner, "extend_refund_after"),
+            };
+          case "withdraw":
+            return {
+              status: "success",
+              data: await client.withdraw({
+                escrowId: action.escrowId,
+                payee: activeSigner,
+              }),
             };
         }
       } catch (error) {
@@ -342,6 +351,9 @@ export function useEscrowActions(signer?: EscrowSigner) {
       ...(escrowId !== undefined ? { escrowId } : {}),
     }) as Promise<EscrowActionResult<TxResult>>;
 
+  const withdraw = (escrowId: bigint) =>
+    mutation.mutateAsync({ kind: "withdraw", escrowId }) as Promise<EscrowActionResult<WithdrawResult>>;
+
   return {
     ...mutation,
     createEscrow,
@@ -360,5 +372,6 @@ export function useEscrowActions(signer?: EscrowSigner) {
     prepareExtendRefundAfter,
     signExtendRefundAfter,
     submitExtendRefundAfter,
+    withdraw,
   };
 }

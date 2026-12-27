@@ -22,6 +22,9 @@ import type {
   ScheduleState,
   SettlementApprovalsParams,
   SettlementCheck,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
 } from "@docforum/escrow-sdk";
 
 export type { Escrow, EscrowSigner, EscrowStatus };
@@ -42,6 +45,9 @@ export type {
   ReleaseOrRefundParams,
   SettlementApprovalsParams,
   SettlementCheck,
+  VestingInfo,
+  VestingSchedule,
+  WithdrawParams,
 };
 
 /**
@@ -82,6 +88,8 @@ export type EscrowClientLike = Pick<
   | "fundNext"
   | "cancelSchedule"
   | "approveScheduleAllowance"
+  | "getVesting"
+  | "withdraw"
 > & {
   subscribe?: EscrowClient["subscribe"];
 };
@@ -134,10 +142,10 @@ export interface EscrowPreconditionErrorInfo {
   readonly name: "EscrowPreconditionError";
   /**
    * Which rule refused the call, e.g. `AlreadyAccepted`, `InvalidNewPayee` or
-   * `InvalidRefundExtension`, or, for a schedule action, the contract refusing
+   * `InvalidRefundExtension`, `NothingToWithdraw` for a stream, or, for a schedule action, the contract refusing
    * `fund_next` / `cancel_schedule` (see {@link SchedulePreconditionCode}).
    */
-  readonly code: EscrowPreconditionCode | SchedulePreconditionCode;
+  readonly code: EscrowPreconditionCode | SchedulePreconditionCode | "NothingToWithdraw";
   /** The contract function the call would have invoked. */
   readonly method: string;
   readonly message: string;

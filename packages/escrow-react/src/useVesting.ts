@@ -45,13 +45,13 @@ export function useVesting(
   return useQuery({
     queryKey: escrowKeys.vesting(clientKey, escrowId),
     queryFn: async () => {
-      const [vesting, escrow] = await Promise.all([
+      // getStatus, not getEscrow: the full record is reclaimed at settlement,
+      // while the status and vesting state stay readable.
+      const [vesting, status] = await Promise.all([
         client.getVesting(escrowId),
-        options.status !== undefined ? Promise.resolve(undefined) : client.getEscrow(escrowId),
+        options.status !== undefined ? Promise.resolve(undefined) : client.getStatus(escrowId),
       ]);
-      if (escrow) {
-        latestStatusRef.current = escrow.status;
-      }
+      if (status !== undefined) latestStatusRef.current = status;
       return vesting;
     },
     enabled: options.enabled ?? true,
