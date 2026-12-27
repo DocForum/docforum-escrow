@@ -136,12 +136,10 @@ reason and exit condition in `docs/supply-chain.md`.
   has not been run or recorded yet.
 - [x] Rest of the `docs/threat-model.md` §6 pre-mainnet checklist, scoped
   into issues: [#8](https://github.com/DocForum/docforum-escrow/issues/8) write status before transfer + reject
-  contract-self addresses (closed), [#9](https://github.com/DocForum/docforum-escrow/issues/9) events (closed; see
-  `contracts/escrow/tests/events.rs` and `ARCHITECTURE_ESSENTIALS.md § Events`),
-  [#10](https://github.com/DocForum/docforum-escrow/issues/10) storage TTL (closed; see
-  `contracts/escrow/tests/ttl.rs` and `ARCHITECTURE_ESSENTIALS.md § Storage TTL & Archival`),
-  [#15](https://github.com/DocForum/docforum-escrow/issues/15) integrator trust-model docs
-  (closed; see the completed item below).
+  contract-self addresses (closed), [#9](https://github.com/DocForum/docforum-escrow/issues/9) events (closed;
+  see `contracts/escrow/tests/events.rs` and `ARCHITECTURE_ESSENTIALS.md § Events`),
+  [#10](https://github.com/DocForum/docforum-escrow/issues/10) storage TTL (closed; see `contracts/escrow/tests/ttl.rs` and `ARCHITECTURE_ESSENTIALS.md § Storage TTL & Archival`), [#15](https://github.com/DocForum/docforum-escrow/issues/15) integrator trust-model
+  docs (closed; see the completed item below).
 - [x] Integrator trust-model docs (issue #15): added a "Trust model for
   integrators" section to `README.md` covering T8, T5, T9 and the
   caller-supplied `contractId`, plus `condition_ref` privacy warnings on
