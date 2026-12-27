@@ -588,6 +588,11 @@ jobs:
           # on the same nightly. Pick versions that support that rustc.
           CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
         run: |
+          # soroban-sdk 30 refuses WASM builds that don't name a Stellar CLI.
+          # Scout runs cargo itself and only analyzes the result; every WASM
+          # that is tested or deployed comes from `stellar contract build`.
+          STELLAR_CLI_VERSION="$(sed -n 's/^version=//p' "$GITHUB_WORKSPACE/scripts/stellar-cli-version")"
+          export STELLAR_CLI_VERSION
           mkdir -p scout-report
           cargo scout-audit \
             --output-format md \
