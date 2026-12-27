@@ -51,6 +51,13 @@ or `Cancelled` (payer withdrawal before acceptance) — and an escrow that is
 already terminal is never polled. Pass `pollIntervalMs={0}` to disable polling
 entirely.
 
+When a previously fetched escrow settles and the contract reclaims its full
+record (ADR 0013), `getEscrow(id)` rejects with `NotFoundError` /
+`NotFundedError`. `useEscrow` falls back to `getStatus(id)` and, once a
+terminal status is returned, resolves to the last known snapshot with that
+updated terminal `status` and stops polling. An id that has never been seen
+still surfaces `NotFoundError`.
+
 ```tsx
 const { data: escrow, isPending, error } = useEscrow(escrowId);
 ```
