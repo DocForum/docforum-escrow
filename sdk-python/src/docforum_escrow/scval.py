@@ -15,9 +15,11 @@ from stellar_sdk import Address, scval, xdr
 
 from .errors import InvalidArgumentError, InvalidVestingScheduleError
 from .types import (
+    Contribution,
     Escrow,
     EscrowStatus,
     PayeeShare,
+    PooledData,
     SolvencyReport,
     VestingInfo,
     VestingSchedule,
@@ -258,6 +260,51 @@ _KNOWN_FIELDS = {
     "fee_recipient",
     "fee_bps",
 }
+
+
+def decode_pooled(value: xdr.SCVal) -> PooledData:
+    """``PooledData`` (a struct map). A missing ``release_deadline`` decodes as ``None``."""
+    data = to_native(value)
+    if not isinstance(data, dict):
+        raise ValueError("PooledData must decode to a map")
+    try:
+        target = data["funding_target"]
+        deadline = data["funding_deadline"]
+        release = data.get("release_deadline")
+        if isinstance(target, bool) or not isinstance(target, int):
+            raise ValueError("PooledData.funding_target must be an int")
+        if isinstance(deadline, bool) or not isinstance(deadline, int):
+            raise ValueError("PooledData.funding_deadline must be an int")
+        if release is not None and (isinstance(release, bool) or not isinstance(release, int)):
+            raise ValueError("PooledData.release_deadline must be an int or None")
+        return PooledData(
+            funding_target=target,
+            funding_deadline=deadline,
+            release_deadline=release,
+        )
+    except KeyError as exc:
+        raise ValueError(f"PooledData is missing field {exc.args[0]!r}") from exc
+
+
+def decode_contribution(value: xdr.SCVal) -> Contribution | None:
+    """``Option<Contribution>``: void is ``None``; a map decodes to ``Contribution``."""
+    if value.type == xdr.SCValType.SCV_VOID:
+        return None
+    data = to_native(value)
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("Contribution must decode to a map")
+    try:
+        amount = data["amount"]
+        refunded = data["refunded"]
+        if isinstance(amount, bool) or not isinstance(amount, int):
+            raise ValueError("Contribution.amount must be an int")
+        if not isinstance(refunded, bool):
+            raise ValueError("Contribution.refunded must be a bool")
+        return Contribution(amount=amount, refunded=refunded)
+    except KeyError as exc:
+        raise ValueError(f"Contribution is missing field {exc.args[0]!r}") from exc
 
 
 def decode_escrow(value: xdr.SCVal) -> Escrow:

@@ -15,10 +15,12 @@ from .errors import *  # noqa: F403 - the error classes are part of the public A
 from .errors import __all__ as _errors_all
 from .events import EscrowEvent, EventPage
 from .types import (
+    Contribution,
     CreateEscrowResult,
     Escrow,
     EscrowStatus,
     PayeeShare,
+    PooledData,
     SolvencyReport,
     TxResult,
     VestingInfo,
@@ -35,10 +37,12 @@ __all__ = [
     "MAX_GET_ESCROWS",
     "TESTNET_RPC_URL",
     "TESTNET_PASSPHRASE",
+    "Contribution",
     "CreateEscrowResult",
     "Escrow",
     "EscrowStatus",
     "PayeeShare",
+    "PooledData",
     "SolvencyReport",
     "SUPPORTED_CONTRACT_VERSION_MIN",
     "SUPPORTED_CONTRACT_VERSION_MAX",
