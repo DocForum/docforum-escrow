@@ -40,6 +40,25 @@ function safeEndpoint(url: string): string {
   }
 }
 
+/**
+ * Copy of `error` that is safe to hand to an instrumentation backend: RPC
+ * client errors can quote the configured URL, whose query string may carry an
+ * API key. Only the message is kept; the stack repeats it, so it is dropped.
+ */
+function safeError(error: unknown, urls: readonly string[]): Error {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const url of urls) {
+    message = message.split(url).join(safeEndpoint(url));
+    let query = "";
+    try { query = new URL(url).search; } catch { query = url.includes("?") ? url.slice(url.indexOf("?")) : ""; }
+    if (query.length > 1) message = message.split(query).join("").split(query.slice(1)).join("[redacted]");
+  }
+  const safe = new Error(message);
+  safe.name = errorClass(error);
+  safe.stack = `${safe.name}: ${message}`;
+  return safe;
+}
+
 function errorClass(error: unknown): string {
   const name = error instanceof Error ? error.constructor?.name || error.name : "Error";
   return /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name) ? name : "Error";
@@ -47,7 +66,7 @@ function errorClass(error: unknown): string {
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, url: string): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`RPC health check timed out for ${url}.`)), timeoutMs);
+    const timer = setTimeout(() => reject(new Error(`RPC health check timed out for ${safeEndpoint(url)}.`)), timeoutMs);
     promise.then(
       (value) => { clearTimeout(timer); resolve(value); },
       (error) => { clearTimeout(timer); reject(error); },
@@ -90,9 +109,10 @@ export class RpcProviderPool {
 
   private readonly instrumentation?: InstrumentationOptions;
 
-  private emit(event: RpcInstrumentationEvent): void {
+  private emit(rawEvent: RpcInstrumentationEvent): void {
     const options = this.instrumentation;
     if (!isInstrumentationEnabled(options)) return;
+    const event = rawEvent.error === undefined ? rawEvent : { ...rawEvent, error: safeError(rawEvent.error, this.urls) };
     if (options.onEvent) {
       try { options.onEvent(event); } catch { /* observability must not affect RPC calls */ }
     }
