@@ -14,6 +14,9 @@ pub enum EscrowStatus {
     // One or more milestone tranches have been released while at least one
     // tranche remains unreleased (issue #21, docs/adr/0016). Non-terminal.
     PartiallyReleased,
+    // The funded record was atomically moved to another allowlisted
+    // deployment with the payer and releaser(s)' consent (issue #117).
+    Migrated,
 }
 
 // What one `settle_many` operation does to its escrow (issue #29).
@@ -287,6 +290,10 @@ pub enum DataKey {
     // Milestone escrows only (issue #21, docs/adr/0016): tranche schedule and
     // per-tranche release flags.
     Milestones(u64),
+    // Deployments explicitly trusted to import escrows from this contract.
+    MigrationSource(Address),
+    // Destination record for an escrow moved out of this deployment.
+    MigrationTarget(u64),
 }
 
 // Emitted by `pause` (docs/adr/0011). Carries the custodian that flipped

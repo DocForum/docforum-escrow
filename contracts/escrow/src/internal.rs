@@ -383,6 +383,7 @@ impl EscrowContract {
             }
             (EscrowStatus::Released, None) => (data.amount, 0),
             (EscrowStatus::Refunded | EscrowStatus::Cancelled, None) => (0, data.amount),
+            (EscrowStatus::Migrated, _) => return Err(Error::NotFunded),
             (EscrowStatus::Funded | EscrowStatus::PartiallyReleased, _) => {
                 return Err(Error::NotFunded);
             }
@@ -569,6 +570,7 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("released"),
             EscrowStatus::Refunded => symbol_short!("refunded"),
             EscrowStatus::Cancelled => symbol_short!("cancelled"),
+            EscrowStatus::Migrated => symbol_short!("migrated"),
         };
         Self::publish_state(env, action, escrow_id, data);
         Ok(())
@@ -587,6 +589,7 @@ impl EscrowContract {
             EscrowStatus::Released => symbol_short!("Released"),
             EscrowStatus::Refunded => symbol_short!("Refunded"),
             EscrowStatus::Cancelled => symbol_short!("Cancelled"),
+            EscrowStatus::Migrated => symbol_short!("Migrated"),
             EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
         env.events().publish(
@@ -795,6 +798,7 @@ impl EscrowContract {
             EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled => {
                 Err(Error::NotFunded)
             }
+            EscrowStatus::Migrated => Err(Error::NotFunded),
         }
     }
 
