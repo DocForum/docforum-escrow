@@ -3,7 +3,7 @@ name: Release SDK
 on:
   push:
     tags:
-      - "sdf-v*"
+      - "sdk-v*"
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -eu
           PKG_VERSION=$(node -p "require('./package.json').version")
-          EXPECTED="sdf-v${PKG_VERSION}"
+          EXPECTED="sdk-v${PKG_VERSION}"
           if [ "${TAG}" != "${EXPECTED}" ]; then
             echo "::error::Tag ${TAG} does not match package.json version ${PKG_VERSION} (expected ${EXPECTED})"
             exit 1
