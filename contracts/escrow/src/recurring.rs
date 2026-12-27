@@ -52,8 +52,9 @@ impl EscrowContract {
         if releaser == contract_address {
             return Err(Error::InvalidReleaser);
         }
+        let periods_after_first = total_periods.checked_sub(1).ok_or(Error::InvalidSchedule)?;
         let last_period_offset = period_seconds
-            .checked_mul(u64::from(total_periods - 1))
+            .checked_mul(u64::from(periods_after_first))
             .ok_or(Error::InvalidSchedule)?;
         first_due
             .checked_add(last_period_offset)
