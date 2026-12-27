@@ -22,6 +22,11 @@ use, and `dtolnay/rust-toolchain@1.96.0` in CI so a new compiler/lint/rustfmt
 release cannot turn an unchanged commit red. cargo-deny and cargo-audit are
 installed from their release tarballs with a checked-in SHA-256, not
 `latest`. Scout is installed from crates.io with `--locked` at 0.3.17.
+Scout's build script installs `dylint-link` unpinned, so
+`scripts/pin-scout-dylint-link.sh` makes that nested install use 6.7.0 with
+`--locked`. Recheck both that version and the nightly when upgrading Scout.
+Dylint then builds its driver without a lockfile, so the Scout step also sets
+`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`.
 
 ### Clippy policy
 
@@ -83,6 +88,7 @@ that only exists under Scout.
 |---|---|---|
 | `divide_before_multiply` | `EscrowContract::split_share` (`internal.rs`) and `EscrowContract::vested_amount` (`storage.rs`) | Both compute `floor(x * n / d)` as `(x / d) * n + floor((x % d) * n / d)`. This is an exact identity, not a rounding shortcut, and it avoids an `i128` overflow of `x * n` at very large amounts. Unit tests in both modules check it against the direct formula for normal inputs and against exact values at `i128::MAX`. |
 | `dynamic_storage` | `__constructor` (`admin.rs`) | The token allowlist is a `Vec<Address>` written once, by the deployer, at deployment. There is no setter, so no caller can grow it afterwards. |
+| `dynamic_storage` | `EscrowContract::write_milestones` (`storage.rs`) | Milestone tranche schedules are capped at `MAX_MILESTONES` (16) at creation and never grow afterwards; subsequent updates only flip `released` flags in place. |
 
 ### Triage of the 0.3.17 backlog
 

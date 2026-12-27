@@ -1,4 +1,8 @@
-import type { EscrowPreconditionErrorInfo, EscrowStatus } from "./types.js";
+import type {
+  EscrowPreconditionErrorInfo,
+  EscrowStatus,
+  SchedulePreconditionCode,
+} from "./types.js";
 
 /**
  * True when no settlement can happen after this status — `Released`,
@@ -18,6 +22,7 @@ export function isTerminalStatus(status: EscrowStatus | undefined | null): boole
     case "Cancelled":
       return true;
     case "Funded":
+    case "PartiallyReleased":
       return false;
     default: {
       // Exhaustiveness guard: an unclassified status is a compile error here.
@@ -114,6 +119,30 @@ export function isNotFoundError(error: unknown): boolean {
     candidate.code === "NotFound" ||
     (candidate.name === "ContractError" && candidate.code === 1)
   );
+}
+
+const SCHEDULE_CODES: readonly SchedulePreconditionCode[] = [
+  "ScheduleTooEarly",
+  "ScheduleComplete",
+  "ScheduleCancelled",
+];
+
+/**
+ * The schedule refusal carried by an SDK contract error (`ScheduleTooEarlyError`,
+ * `ScheduleCompleteError`, `ScheduleCancelledError`), or `undefined` for any
+ * other error. Detected structurally (by `contractError` or class name) so the
+ * package keeps its no-runtime-SDK-import guarantee.
+ */
+export function scheduleErrorCode(error: unknown): SchedulePreconditionCode | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const candidate = error as { name?: unknown; contractError?: unknown };
+  const raw =
+    typeof candidate.contractError === "string"
+      ? candidate.contractError
+      : typeof candidate.name === "string"
+        ? candidate.name.replace(/Error$/, "")
+        : "";
+  return SCHEDULE_CODES.find((code) => code === raw);
 }
 
 /** Normalise an unknown thrown value into an `Error` for state. */
