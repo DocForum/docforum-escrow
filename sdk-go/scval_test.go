@@ -735,3 +735,88 @@ func TestDecodeVestingInfoRejectsMissingField(t *testing.T) {
 		t.Fatal("u64 amounts accepted")
 	}
 }
+
+func makeEventSnapshotV2(t *testing.T, payees []xdr.ScVal, spender *string) (xdr.ScVal, string) {
+	t.Helper()
+	payee := keypair.MustRandom().Address()
+	refundTo := keypair.MustRandom().Address()
+	releaseNotBefore := uint64(1_910_000_000)
+	attester := make([]byte, 32)
+	attester[0] = 0xab
+	spenderVal := scvVoid()
+	if spender != nil {
+		spenderVal = mustAddress(t, *spender)
+	}
+	return scvVec([]xdr.ScVal{
+		scvU32(2),
+		scvVec([]xdr.ScVal{
+			mustAddress(t, keypair.MustRandom().Address()),
+			mustAddress(t, payee),
+			mustAddress(t, testContractID),
+			mustI128(t, big.NewInt(600)),
+			scvString("ref-2"),
+			scvSymbol("Funded"),
+		}),
+		scvVec([]xdr.ScVal{scvVec([]xdr.ScVal{mustAddress(t, keypair.MustRandom().Address())}), scvU32(1)}),
+		scvVec([]xdr.ScVal{scvVoid(), mustAddress(t, refundTo)}),
+		scvVec([]xdr.ScVal{scvOptionU64(&releaseNotBefore), scvBool(false), scvVoid(), scvBool(true)}),
+		scvVec(payees),
+		scvVec([]xdr.ScVal{scvVoid(), scvVoid()}),
+		scvBytes(attester),
+		spenderVal,
+	}), payee
+}
+
+func TestDecodeEventSnapshotSchema2(t *testing.T) {
+	spender := keypair.MustRandom().Address()
+	snap, payee := makeEventSnapshotV2(t, nil, &spender)
+	got, err := decodeEventSnapshot(&snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != EscrowStatusFunded || got.ConditionRef != "ref-2" || got.Payee != payee {
+		t.Fatalf("unexpected parties: %#v", got)
+	}
+	if got.RefundTo == nil || got.ReleaseNotBefore == nil || *got.ReleaseNotBefore != 1_910_000_000 {
+		t.Fatalf("unexpected refund/release fields: %#v", got)
+	}
+	if !got.NotifyPayee || got.RequiresAcceptance || got.FeeRecipient != nil || got.FeeBps != nil {
+		t.Fatalf("unexpected flags or fee: %#v", got)
+	}
+	if len(got.Payees) != 1 || got.Payees[0].Payee != payee || got.Payees[0].BasisPoints != 10_000 {
+		t.Fatalf("empty payees should expand to one full share: %#v", got.Payees)
+	}
+	if len(got.Attester) != 32 || got.Attester[0] != 0xab {
+		t.Fatalf("unexpected attester: %x", got.Attester)
+	}
+	if got.Spender == nil || *got.Spender != spender {
+		t.Fatalf("unexpected spender: %v", got.Spender)
+	}
+}
+
+func TestDecodeEventSnapshotSchema2SplitShares(t *testing.T) {
+	first := keypair.MustRandom().Address()
+	second := keypair.MustRandom().Address()
+	snap, _ := makeEventSnapshotV2(t, []xdr.ScVal{
+		scvVec([]xdr.ScVal{mustAddress(t, first), scvU32(6_000)}),
+		scvVec([]xdr.ScVal{mustAddress(t, second), scvU32(4_000)}),
+	}, nil)
+	got, err := decodeEventSnapshot(&snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Payees) != 2 || got.Payees[0].Payee != first || got.Payees[1].BasisPoints != 4_000 {
+		t.Fatalf("unexpected payees: %#v", got.Payees)
+	}
+	if got.Spender != nil {
+		t.Fatalf("expected no spender, got %v", *got.Spender)
+	}
+}
+
+func TestDecodeEventSnapshotRejectsUnknownSchema(t *testing.T) {
+	snap, _ := makeEventSnapshotV2(t, nil, nil)
+	(**snap.Vec)[0] = scvU32(3)
+	if _, err := decodeEventSnapshot(&snap); err == nil {
+		t.Fatal("decodeEventSnapshot accepted schema 3")
+	}
+}
