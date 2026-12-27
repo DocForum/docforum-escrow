@@ -61,7 +61,7 @@ except NotFundedError as err:
     print(err.code, err.contract_error)      # 4 NotFunded
 ```
 
-Reads (`get_status`, `get_escrow`, `get_escrows`, `next_escrow_id`) work without a signer; they only simulate.
+Reads (`get_status`, `get_escrow`) work without a signer; they only simulate.
 
 ## Public API
 
@@ -80,9 +80,6 @@ client.create_escrow(*, payee, token, amount, condition_ref, releaser=None,
 client.get_status(escrow_id) -> EscrowStatus
 client.get_escrow(escrow_id) -> Escrow
 client.get_unique_escrow(payer, condition_ref) -> int | None
-client.next_escrow_id() -> int               # next id a creation call will assign (0 on untouched contract)
-client.get_escrows(ids, *, with_status=False)
-    -> dict[int, Escrow | None]              # or dict[int, Escrow | EscrowStatus | None] with with_status=True
 
 # Integrator checks: simulation-only and signer-free, like get_status.
 client.version() -> str                      # e.g. "3.1.0"; VersionUnavailableError on old deployments
@@ -93,6 +90,8 @@ client.solvency(token) -> SolvencyReport(balance, liabilities, solvent)
 client.verify_contract_version() -> None     # explicit check; raises if missing or unsupported
 client.release(escrow_id, *, caller=None) -> TxResult(tx_hash, ledger)
 client.refund(escrow_id, *, caller=None) -> TxResult(tx_hash, ledger)
+client.create_escrows(items, *, payer=None) -> list[int]
+client.settle_many(ops, *, caller=None) -> list[SettleOutcome]
 
 # Single-party amendments: the signer is the acting party.
 client.create_escrow_with_acceptance(*, payee, token, amount, condition_ref,
@@ -115,18 +114,6 @@ client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
 client.release_with_approvals(escrow_id, approvers) -> TxResult
 client.refund_with_approvals(escrow_id, approvers) -> TxResult
 
-# Recurring schedules (ADR 0015). Create, fund and cancel as in the TS SDK.
-client.create_schedule(*, payee, token, amount, condition_ref, period_seconds,
-                       total_periods, first_due, releaser=None,
-                       refund_after_seconds=None, payer=None)
-    -> CreateScheduleResult(schedule_id, tx_hash, ledger)       # signer = payer
-client.fund_next(schedule_id) -> FundNextResult(escrow_id, tx_hash, ledger)
-                                                                # any signer
-client.cancel_schedule(schedule_id, *, payer=None) -> TxResult  # signer = payer
-client.get_schedule(schedule_id) -> RecurringSchedule           # signer-free
-client.approve_schedule_allowance(token, amount, live_until_ledger, *,
-                                  schedule_id=None) -> TxResult # signer = payer
-
 # Streamed vesting escrows: linear vesting with optional cliff.
 client.create_streamed_escrow(*, payee, token, amount, condition_ref,
                               schedule, releaser=None, payer=None,
@@ -137,20 +124,19 @@ client.get_vesting(escrow_id)
                    withdrawn_amount, claimable_amount)
 client.withdraw(escrow_id, *, payee=None)
     -> WithdrawResult(amount, tx_hash, ledger)
-
-# Pooled escrows: several contributors fund one target before a deadline.
-client.create_pooled_escrow(*, payee, token, funding_target, condition_ref,
-                            funding_deadline, releaser=None, creator=None,
-                            release_deadline=None) -> CreateEscrowResult
-client.create_pooled_quorum_escrow(*, payee, token, funding_target, condition_ref,
-                                   releasers, threshold, funding_deadline,
-                                   creator=None) -> CreateEscrowResult
-client.contribute(escrow_id, amount, *, payer=None) -> TxResult
-client.claim_refund(escrow_id, *, contributor=None) -> TxResult   # failed rounds only
-client.close_failed_round(escrow_id) -> TxResult                  # empty failed rounds
-client.get_pooled(escrow_id) -> PooledData
-client.get_contribution(escrow_id, contributor) -> Contribution | None
 ```
+
+### On-chain batch helpers (issue #567)
+
+`create_escrows` submits atomic chunks of up to `MAX_BATCH_SIZE` (16) and
+returns the created ids in chunk/input order. If a later chunk fails, earlier
+chunks remain committed and the failed suffix can be retried. `settle_many`
+submits chunks of up to `MAX_SETTLE_OPS` (12) and returns one
+`SettleOutcome` per `(escrow_id, SettleAction.RELEASE | REFUND)` operation.
+Settlement is best-effort per operation, so a typed contract error appears in
+that outcome's `error` while other operations may succeed. A payee callback or
+token-transfer failure that reverts the whole contract invocation still raises
+from the transaction call.
 
 ### Retry-safe and time-locked creation (issue #566)
 
@@ -206,69 +192,14 @@ acceptance gate and hasn't been accepted (docs/adr/0010). `top_up` is rejected
 on pooled and streamed escrows (`NotSupportedForPooledError`,
 `StreamTopUpUnsupportedError`) and while the contract is paused
 (`PausedError`). `transfer_payee` refuses the contract's own address as
-`new_payee` client-side (`InvalidNewPayee` on-chain). `extend_refund_after`
-and `rotate_releaser` need two signatures, which this client can't produce,
-so they aren't wrapped.
-
-### Recurring schedules
-
-A payer records a schedule once; any keeper then calls `fund_next` each period
-and the contract pulls `amount` from the payer with `transfer_from`, under a
-SEP-41 allowance the payer granted the escrow contract. Each period becomes an
-ordinary escrow (single payee, single releaser, refund to the payer).
-
-```python
-schedule = payer_client.create_schedule(
-    payee=PAYEE, token=TOKEN, amount=1_000, condition_ref="sub-42",
-    period_seconds=2_592_000, total_periods=12, first_due=int(time.time()),
-)
-ledger = payer_client.server.get_latest_ledger().sequence
-payer_client.approve_schedule_allowance(      # amount defaults to 12 x 1_000
-    TOKEN, None, ledger + 600_000, schedule_id=schedule.schedule_id
-)
-
-# A cron keeper, any funded account; it only pays the fee:
-keeper_client.fund_next(schedule.schedule_id)  # -> FundNextResult(escrow_id=...)
-payer_client.cancel_schedule(schedule.schedule_id)
-```
-
-- **Allowance amount.** With `amount=None`, `approve_schedule_allowance`
-  uses the schedule's `total_periods × amount` (it needs `schedule_id`, and
-  the schedule must use `token`). Once periods are funded, size a top-up from
-  `RecurringSchedule.allowance_remaining`. Pass `amount=0` to revoke. The
-  allowance is per payer, contract and token, not per schedule, and `approve`
-  *replaces* the previous value: with several schedules in one token, pass the
-  sum.
-- **Choosing `live_until_ledger`.** It is a ledger *sequence*, not a
-  timestamp. The allowance must still be alive when the last period is funded,
-  i.e. at `first_due + period_seconds × (total_periods − 1)` or whenever your
-  keeper actually runs. Testnet closes a ledger about every 5 seconds, so take
-  the latest ledger and add `seconds_until_last_funding / 5`, plus slack for a
-  late keeper. An expired or too-small allowance makes `fund_next` fail with
-  `AllowanceExhaustedError`; the payer must `approve` again. The token caps
-  how far ahead it accepts (the native SAC's maximum is the network's max
-  entry TTL, about a year), so long schedules need a renewal.
-- **`fund_next`** funds one period per call and is permissionless: the signer
-  needs no tie to the schedule. A late keeper leaves the next period due
-  immediately, so read `get_schedule` and call again. It raises
-  `ScheduleTooEarlyError`, `ScheduleCompleteError`, `ScheduleCancelledError`,
-  `AllowanceExhaustedError`, `PausedError` or `NotFoundError`, and never retries.
-- **`cancel_schedule`** only stops future periods; funded period escrows and
-  the allowance are untouched.
-- `refund_after_seconds` is relative: each period's `refund_after` is its
-  funding time plus the window.
-
-Differences from the TypeScript SDK: `approve_schedule_allowance` takes the
-signer as the payer (no `payer` signer argument) and can derive its default
-amount from `schedule_id`; there is no `scheduleState` /
-`scheduleAllowanceNeeded` / `scheduleAllowanceExpirationLedger` helper (use
-`RecurringSchedule.allowance_total` / `allowance_remaining` and the arithmetic
-above); `create_schedule` raises `InvalidArgumentError` rather than
-`ScheduleParamsError`, and does not pre-check the deployment's token allowlist
-(the contract answers `DisallowedTokenError`). Error classes and codes are the
-contract's (55 `ScheduleTooEarly`, 56 `ScheduleComplete`, 57
-`ScheduleCancelled`, 58 `AllowanceExhausted`, 59 `InvalidSchedule`). The
-client's testnet/local-only refusal applies unchanged.
+`new_payee` client-side (`InvalidNewPayee` on-chain). The multi-party
+`extend_refund_after` and `rotate_releaser` methods accept both local keypairs,
+sign the payer and releaser authorization entries, and use the payer as the
+transaction source. If the payer and releaser are the same account, only one
+envelope signature is produced. `rotate_releaser` is limited to funded,
+single-releaser escrows; `extend_refund_after` requires a funded escrow with a
+present deadline and a strictly later replacement deadline. The contract still
+enforces whether the current deadline has already elapsed.
 
 ### Contract version gate
 
@@ -352,33 +283,6 @@ Differences from the TypeScript SDK:
 - `WithdrawResult` includes `ledger` alongside `amount` and `tx_hash`.
 - Pure client-side schedule math helpers (`vestedAt`, `timelineOf`) are not
   included; read on-chain state with `get_vesting`.
-
-### Bulk reads
-
-`next_escrow_id()` reads the contract's monotonic id counter (0 on an untouched
-contract), and `get_escrows(ids)` reads funded escrow records in chunks of
-`MAX_GET_ESCROWS` (24, mirroring `contracts/escrow/src/constants.rs`):
-
-```python
-latest = client.next_escrow_id()
-records = client.get_escrows(range(latest))
-
-# Fill in terminal statuses (Released / Refunded / Cancelled) for reclaimed ids:
-with_statuses = client.get_escrows(range(latest), with_status=True)
-```
-
-- Keys in the returned `dict` follow first-seen input order, with duplicate ids
-  deduplicated before sending. An empty iterable returns `{}` with no RPC call.
-- Funded escrows map to their `Escrow` record; settled (reclaimed) and unknown
-  ids map to `None`.
-- Passing `with_status=True` follows up each `None` entry with `get_status(id)`
-  so settled ids map to their terminal `EscrowStatus` while unknown ids
-  (`NotFoundError`) stay `None`.
-- **Difference from the TypeScript SDK:** the TypeScript SDK's `getEscrows`
-  reads contract ledger entries directly via `getLedgerEntries` (up to 200 keys
-  per RPC call) and returns a `Map<bigint, Escrow | undefined>`. The Python SDK
-  calls the contract's `get_escrows(ids)` entry point via simulation in chunks
-  of 24, and adds `next_escrow_id()` and `with_status=True`.
 
 Argument order and types follow `contract-spec.json`; an offline test fails if
 the client and the spec disagree.
@@ -525,11 +429,8 @@ committed.
 They cover create → `get_status` → `get_escrow` (every core field checked)
 → `release`, then a refund that must fail with `NotFundedError`; create →
 `refund`, then a release that must fail; reads from a client with no signer;
-an unknown id → `NotFoundError`; a 2-of-3 quorum create →
-`release_with_approvals` with exactly two approver keys; and a recurring
-schedule that is created, granted its default allowance, funded for two
-periods by an unrelated keeper, then cancelled (a further `fund_next` must fail
-with `ScheduleCancelledError`).
+an unknown id → `NotFoundError`; and a 2-of-3 quorum create →
+`release_with_approvals` with exactly two approver keys.
 
 ## Publishing
 
