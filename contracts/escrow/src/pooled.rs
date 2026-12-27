@@ -4,19 +4,19 @@ use crate::*;
 
 #[contractimpl]
 impl EscrowContract {
-    /// Creates a pooled escrow funded by many payers (issue #113,
-    /// docs/adr/0011). `creator` sets the deal — payee, token, releaser,
-    /// opaque `condition_ref`, an explicit `funding_target` (> 0) and a
-    /// `funding_deadline` (unix seconds, strictly in the future) — but
-    /// funds nothing at creation: `EscrowData.amount` starts at 0 and grows
-    /// as contributors call `contribute`. Release becomes possible only
-    /// once contributions reach the target exactly; if the deadline passes
-    /// first, the round has failed and every contributor pulls their own
-    /// recorded amount back with `claim_refund`. `creator` is stored as
-    /// the escrow's `payer` (co-authorization for `rotate_releaser` only)
-    /// and as the `refund_to` placeholder; no push refund path exists for
-    /// pooled escrows. No `refund_after`, no acceptance gate, no callback:
-    /// pooled settlement uses the stored releaser set and threshold.
+    // Creates a pooled escrow funded by many payers (issue #113,
+    // docs/adr/0011). `creator` sets the deal — payee, token, releaser,
+    // opaque `condition_ref`, an explicit `funding_target` (> 0) and a
+    // `funding_deadline` (unix seconds, strictly in the future) — but
+    // funds nothing at creation: `EscrowData.amount` starts at 0 and grows
+    // as contributors call `contribute`. Release becomes possible only
+    // once contributions reach the target exactly; if the deadline passes
+    // first, the round has failed and every contributor pulls their own
+    // recorded amount back with `claim_refund`. `creator` is stored as
+    // the escrow's `payer` (co-authorization for `rotate_releaser` only)
+    // and as the `refund_to` placeholder; no push refund path exists for
+    // pooled escrows. No `refund_after`, no acceptance gate, no callback:
+    // pooled settlement uses the stored releaser set and threshold.
     pub fn create_pooled_escrow(
         env: Env,
         creator: Address,
@@ -40,12 +40,12 @@ impl EscrowContract {
         )
     }
 
-    /// Pooled-escrow variant settled by an M-of-N releaser set (issue #290).
-    /// Takes the same funding rules as `create_pooled_escrow`, with
-    /// `releasers`/`threshold` validated by the shared `check_releaser_set`;
-    /// a fully funded round requires `threshold` approvals through
-    /// `release_with_approvals`. Push refunds stay unavailable, so failed
-    /// rounds are still refunded per contributor with `claim_refund`.
+    // Pooled-escrow variant settled by an M-of-N releaser set (issue #290).
+    // Takes the same funding rules as `create_pooled_escrow`, with
+    // `releasers`/`threshold` validated by the shared `check_releaser_set`;
+    // a fully funded round requires `threshold` approvals through
+    // `release_with_approvals`. Push refunds stay unavailable, so failed
+    // rounds are still refunded per contributor with `claim_refund`.
     pub fn create_pooled_quorum_escrow(
         env: Env,
         creator: Address,
@@ -71,11 +71,11 @@ impl EscrowContract {
         )
     }
 
-    /// Creates a pooled escrow with an optional release deadline (issue #288).
-    /// If `release_deadline` is set, it must be strictly after `funding_deadline`.
-    /// When the release deadline passes on a fully funded pool without release,
-    /// contributors may pull their contributions back with `claim_refund`,
-    /// ensuring that a lost releaser key does not lock pool funds forever.
+    // Creates a pooled escrow with an optional release deadline (issue #288).
+    // If `release_deadline` is set, it must be strictly after `funding_deadline`.
+    // When the release deadline passes on a fully funded pool without release,
+    // contributors may pull their contributions back with `claim_refund`,
+    // ensuring that a lost releaser key does not lock pool funds forever.
     pub fn create_pooled_release_deadline(
         env: Env,
         creator: Address,
@@ -186,6 +186,7 @@ impl EscrowContract {
             fee_recipient: None,
             fee_bps: None,
             attester: None,
+            spender: None,
         };
         Self::write_escrow(&env, id, &data);
         env.storage()
@@ -204,24 +205,24 @@ impl EscrowContract {
         Ok(id)
     }
 
-    /// Adds `amount` to a pooled escrow from `payer` (issue #113,
-    /// docs/adr/0011). Permissionless — anyone may fund — but every
-    /// contribution:
-    /// - must be a positive amount (`InvalidAmount`);
-    /// - is accepted only while the escrow is `Funded` and the ledger
-    ///   timestamp is strictly before the funding deadline
-    ///   (`FundingDeadlinePassed` after it — late money can never change a
-    ///   round's outcome);
-    /// - may not push the pooled total past the funding target
-    ///   (`FundingTargetReached` — overfunding is rejected, not refunded);
-    /// - is pulled from `payer` under `payer.require_auth()` and verified
-    ///   with the same exact balance-delta check as creation
-    ///   (`BalanceMismatch` if the contract's balance didn't rise by
-    ///   exactly `amount`);
-    /// - is recorded against `payer` only, accumulating across repeated
-    ///   contributions and never touching other payers' records.
-    /// Accounting is updated only after the transfer is verified, so a
-    /// failed contribution records nothing (invariant I4).
+    // Adds `amount` to a pooled escrow from `payer` (issue #113,
+    // docs/adr/0011). Permissionless — anyone may fund — but every
+    // contribution:
+    // - must be a positive amount (`InvalidAmount`);
+    // - is accepted only while the escrow is `Funded` and the ledger
+    //   timestamp is strictly before the funding deadline
+    //   (`FundingDeadlinePassed` after it — late money can never change a
+    //   round's outcome);
+    // - may not push the pooled total past the funding target
+    //   (`FundingTargetReached` — overfunding is rejected, not refunded);
+    // - is pulled from `payer` under `payer.require_auth()` and verified
+    //   with the same exact balance-delta check as creation
+    //   (`BalanceMismatch` if the contract's balance didn't rise by
+    //   exactly `amount`);
+    // - is recorded against `payer` only, accumulating across repeated
+    //   contributions and never touching other payers' records.
+    // Accounting is updated only after the transfer is verified, so a
+    // failed contribution records nothing (invariant I4).
     pub fn contribute(env: Env, escrow_id: u64, payer: Address, amount: i128) -> Result<(), Error> {
         Self::extend_instance_ttl(&env);
         if amount <= 0 {
@@ -274,19 +275,19 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Pull-based refund (issue #113, docs/adr/0011): pays `contributor`
-    /// exactly the amount recorded against that address, once. Available
-    /// only for a *failed* funding round — the funding deadline has passed
-    /// with the pooled total still below the target (`RefundNotOpen`
-    /// otherwise) — and only while the escrow has not been released
-    /// (`NotFunded` afterwards: released funds can never be claimed).
-    /// Each claim is O(1) work — no path iterates contributors — and its
-    /// own authorization: no one can claim on another contributor's
-    /// behalf (`NoContribution` for an address with no record), a second
-    /// claim fails `AlreadyRefunded`, and the order of claims can never
-    /// change anyone's entitlement. Checks-effects-interactions: the
-    /// `refunded` flag and the pooled total are written before the
-    /// transfer, and a failing transfer rolls the whole claim back.
+    // Pull-based refund (issue #113, docs/adr/0011): pays `contributor`
+    // exactly the amount recorded against that address, once. Available
+    // only for a *failed* funding round — the funding deadline has passed
+    // with the pooled total still below the target (`RefundNotOpen`
+    // otherwise) — and only while the escrow has not been released
+    // (`NotFunded` afterwards: released funds can never be claimed).
+    // Each claim is O(1) work — no path iterates contributors — and its
+    // own authorization: no one can claim on another contributor's
+    // behalf (`NoContribution` for an address with no record), a second
+    // claim fails `AlreadyRefunded`, and the order of claims can never
+    // change anyone's entitlement. Checks-effects-interactions: the
+    // `refunded` flag and the pooled total are written before the
+    // transfer, and a failing transfer rolls the whole claim back.
     pub fn claim_refund(env: Env, escrow_id: u64, contributor: Address) -> Result<(), Error> {
         Self::extend_instance_ttl(&env);
         contributor.require_auth();
@@ -381,10 +382,10 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Closes a failed pooled round that had no contributions. A round with
-    /// contributions reaches the same terminal state on the final claim;
-    /// this permissionless path handles the zero-contribution case because
-    /// there is no contributor call that could otherwise close it.
+    // Closes a failed pooled round that had no contributions. A round with
+    // contributions reaches the same terminal state on the final claim;
+    // this permissionless path handles the zero-contribution case because
+    // there is no contributor call that could otherwise close it.
     pub fn close_failed_round(env: Env, escrow_id: u64) -> Result<(), Error> {
         Self::extend_instance_ttl(&env);
         let mut data = Self::load(&env, escrow_id)?;
@@ -411,39 +412,39 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Read-only solvency check for one token (issue #39): returns
-    /// `(balance, liabilities)`, where `balance` is this contract's current
-    /// balance of `token` and `liabilities` is the sum of `amount` over
-    /// every escrow in `token` that is still `Funded` (pooled escrows count
-    /// their funded total net of claimed refunds). The contract is solvent
-    /// for `token` exactly when `balance >= liabilities`.
-    ///
-    /// `liabilities` is maintained on-chain by every state change that
-    /// moves value — creation, `top_up` and `contribute` add, and
-    /// release/refund/cancel/`claim_refund` subtract — in the same
-    /// invocation, so it can never drift from the escrows themselves.
-    /// A token never used by this contract reports `0` liabilities.
+    // Read-only solvency check for one token (issue #39): returns
+    // `(balance, liabilities)`, where `balance` is this contract's current
+    // balance of `token` and `liabilities` is the sum of `amount` over
+    // every escrow in `token` that is still `Funded` (pooled escrows count
+    // their funded total net of claimed refunds). The contract is solvent
+    // for `token` exactly when `balance >= liabilities`.
+    //
+    // `liabilities` is maintained on-chain by every state change that
+    // moves value — creation, `top_up` and `contribute` add, and
+    // release/refund/cancel/`claim_refund` subtract — in the same
+    // invocation, so it can never drift from the escrows themselves.
+    // A token never used by this contract reports `0` liabilities.
     pub fn solvency(env: Env, token: Address) -> (i128, i128) {
         Self::extend_instance_ttl(&env);
         let balance = token::Client::new(&env, &token).balance(&env.current_contract_address());
         (balance, Self::liability(&env, &token))
     }
 
-    /// Read-only: the immutable funding config of a pooled escrow. The
-    /// aggregate funded amount is the escrow's `amount` from `get_escrow`;
-    /// a round is failed when `now >= funding_deadline` and `amount <
-    /// funding_target` (then `claim_refund` is open to each contributor).
-    /// Errors `NotPooled` on a non-pooled or unknown id.
+    // Read-only: the immutable funding config of a pooled escrow. The
+    // aggregate funded amount is the escrow's `amount` from `get_escrow`;
+    // a round is failed when `now >= funding_deadline` and `amount <
+    // funding_target` (then `claim_refund` is open to each contributor).
+    // Errors `NotPooled` on a non-pooled or unknown id.
     pub fn get_pooled(env: Env, escrow_id: u64) -> Result<PooledData, Error> {
         Self::extend_instance_ttl(&env);
         Self::pooled_data(&env, escrow_id)
     }
 
-    /// Read-only: one contributor's record on a pooled escrow — the exact
-    /// amount they can claim back from a failed round, and whether it has
-    /// already been claimed. `None` means the address never contributed.
-    /// Errors `NotFound` on an unknown id and `NotPooled` on a
-    /// non-pooled escrow.
+    // Read-only: one contributor's record on a pooled escrow — the exact
+    // amount they can claim back from a failed round, and whether it has
+    // already been claimed. `None` means the address never contributed.
+    // Errors `NotFound` on an unknown id and `NotPooled` on a
+    // non-pooled escrow.
     pub fn get_contribution(
         env: Env,
         escrow_id: u64,

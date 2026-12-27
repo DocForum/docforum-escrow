@@ -8,11 +8,24 @@ import type {
   CreateResult,
   EscrowPreconditionErrorInfo,
   EscrowSigner,
+  PreparedLifecycleCall,
   TxResult,
 } from "./types.js";
 
 export type CreateEscrowActionParams = Omit<CreateEscrowParams, "payer">;
 export type CreateQuorumEscrowActionParams = Omit<CreateQuorumEscrowParams, "payer">;
+
+/** Options for preparing an `extend_refund_after` call that another party signs. */
+export interface ExtendRefundAfterActionOptions {
+  /** Escrow payer address. Defaults to the hook signer's address. */
+  payer?: string;
+  /** Escrow's single releaser address. Defaults to `payer` (one signer holds both roles). */
+  releaser?: string;
+  /** Address that will submit the prepared call. Defaults to the payer. */
+  source?: string;
+  /** How long collected auth entries stay valid, in ledgers. */
+  ttlLedgers?: number;
+}
 
 type EscrowAction =
   | { kind: "createEscrow"; params: CreateEscrowActionParams }
@@ -25,19 +38,41 @@ type EscrowAction =
   | { kind: "cancel"; escrowId: bigint }
   | { kind: "topUp"; escrowId: bigint; amount: bigint }
   | { kind: "contribute"; escrowId: bigint; amount: bigint }
-  | { kind: "claimRefund"; escrowId: bigint };
+  | { kind: "claimRefund"; escrowId: bigint }
+  | { kind: "transferPayee"; escrowId: bigint; newPayee: string }
+  | { kind: "extendRefundAfter"; escrowId: bigint; newDeadline: bigint }
+  | {
+      kind: "prepareExtendRefundAfter";
+      escrowId: bigint;
+      payer: string;
+      releaser: string;
+      newDeadline: bigint;
+      source?: string;
+      ttlLedgers?: number;
+    }
+  | { kind: "signExtendRefundAfter"; prepared: PreparedLifecycleCall }
+  | { kind: "submitExtendRefundAfter"; prepared: PreparedLifecycleCall; escrowId?: bigint };
 
 /**
  * A user rejection is a normal outcome: it resolves, it doesn't reject.
  * Every other failure rejects (and shows up as `error` on the mutation),
  * except a client-side `EscrowPreconditionError`, which resolves as a typed
  * `{ status: "precondition" }` failure so callers can branch on its `code`
- * (for example `AlreadyAccepted`) without catching exceptions.
+ * (for example `AlreadyAccepted`, `InvalidNewPayee` or
+ * `InvalidRefundExtension`) without catching exceptions.
  */
 export type EscrowActionResult<T> =
   | { status: "success"; data: T }
   | { status: "rejected" }
   | { status: "precondition"; error: EscrowPreconditionErrorInfo };
+
+function signerAddress(signer: EscrowSigner): string {
+  if (typeof signer === "object" && signer !== null && "address" in signer) {
+    const address = (signer as { address?: unknown }).address;
+    if (typeof address === "string") return address;
+  }
+  return (signer as { publicKey: () => string }).publicKey();
+}
 
 /**
  * Wallet-backed actions for the escrow contract.
@@ -48,9 +83,15 @@ export type EscrowActionResult<T> =
  * `{ status: "rejected" }`, and a client-side precondition refusal resolves
  * as `{ status: "precondition" }`.
  *
+ * `extendRefundAfter` signs both roles with the hook signer. When the payer
+ * and releaser are different parties, use `prepareExtendRefundAfter`, pass
+ * the returned prepared call to `signExtendRefundAfter` for the second
+ * signature, then return it to `submitExtendRefundAfter`. The prepared call
+ * is portable JSON; the hook keeps no second-party signature in React state.
+ *
  * ```tsx
- * const { release, accept, cancel, topUp, contribute, claimRefund } = useEscrowActions(signer);
- * const result = await accept(escrowId);
+ * const { release, transferPayee, extendRefundAfter } = useEscrowActions(signer);
+ * const result = await transferPayee(escrowId, newPayee);
  * ```
  */
 export function useEscrowActions(signer?: EscrowSigner) {
@@ -65,7 +106,7 @@ export function useEscrowActions(signer?: EscrowSigner) {
   };
 
   const mutation = useMutation<
-    EscrowActionResult<CreateResult | TxResult>,
+    EscrowActionResult<CreateResult | TxResult | PreparedLifecycleCall>,
     Error,
     EscrowAction
   >({
@@ -127,6 +168,50 @@ export function useEscrowActions(signer?: EscrowSigner) {
                 contributor: activeSigner,
               }),
             };
+          case "transferPayee":
+            return {
+              status: "success",
+              data: await client.transferPayee({
+                escrowId: action.escrowId,
+                currentPayee: activeSigner,
+                newPayee: action.newPayee,
+              }),
+            };
+          case "extendRefundAfter":
+            return {
+              status: "success",
+              data: await client.extendRefundAfter({
+                escrowId: action.escrowId,
+                newDeadline: action.newDeadline,
+                payer: activeSigner,
+                releaser: activeSigner,
+              }),
+            };
+          case "prepareExtendRefundAfter":
+            return {
+              status: "success",
+              data: await client.prepareLifecycleCall({
+                call: {
+                  method: "extend_refund_after",
+                  escrowId: action.escrowId,
+                  payer: action.payer,
+                  releaser: action.releaser,
+                  newDeadline: action.newDeadline,
+                },
+                ...(action.source !== undefined ? { source: action.source } : {}),
+                ...(action.ttlLedgers !== undefined ? { ttlLedgers: action.ttlLedgers } : {}),
+              }),
+            };
+          case "signExtendRefundAfter":
+            return {
+              status: "success",
+              data: await client.signLifecycleCall(action.prepared, activeSigner),
+            };
+          case "submitExtendRefundAfter":
+            return {
+              status: "success",
+              data: await client.submitLifecycleCall(action.prepared, activeSigner, "extend_refund_after"),
+            };
         }
       } catch (error) {
         if (isUserRejection(error)) return { status: "rejected" };
@@ -140,6 +225,16 @@ export function useEscrowActions(signer?: EscrowSigner) {
       if (result.status !== "success") return;
       if (action.kind === "createEscrow" || action.kind === "createQuorumEscrow") {
         await queryClient.invalidateQueries({ queryKey: escrowKeys.all(clientKey) });
+        return;
+      }
+      // Preparing or signing a lifecycle call changes no on-chain state.
+      if (action.kind === "prepareExtendRefundAfter" || action.kind === "signExtendRefundAfter") return;
+      if (action.kind === "submitExtendRefundAfter") {
+        if (action.escrowId === undefined) {
+          await queryClient.invalidateQueries({ queryKey: escrowKeys.all(clientKey) });
+        } else {
+          await queryClient.invalidateQueries({ queryKey: escrowKeys.detail(clientKey, action.escrowId) });
+        }
         return;
       }
       // Every per-escrow key (`pooled`, `contribution(s)`) nests under
@@ -191,6 +286,45 @@ export function useEscrowActions(signer?: EscrowSigner) {
   const claimRefund = (escrowId: bigint) =>
     mutation.mutateAsync({ kind: "claimRefund", escrowId }) as Promise<EscrowActionResult<TxResult>>;
 
+  const transferPayee = (escrowId: bigint, newPayee: string) =>
+    mutation.mutateAsync({ kind: "transferPayee", escrowId, newPayee }) as Promise<EscrowActionResult<TxResult>>;
+
+  const extendRefundAfter = (escrowId: bigint, newDeadline: bigint) =>
+    mutation.mutateAsync({ kind: "extendRefundAfter", escrowId, newDeadline }) as Promise<
+      EscrowActionResult<TxResult>
+    >;
+
+  const prepareExtendRefundAfter = (
+    escrowId: bigint,
+    newDeadline: bigint,
+    options: ExtendRefundAfterActionOptions = {},
+  ) => {
+    const activeSigner = requireSigner();
+    const payer = options.payer ?? signerAddress(activeSigner);
+    const releaser = options.releaser ?? payer;
+    return mutation.mutateAsync({
+      kind: "prepareExtendRefundAfter",
+      escrowId,
+      payer,
+      releaser,
+      newDeadline,
+      ...(options.source !== undefined ? { source: options.source } : {}),
+      ...(options.ttlLedgers !== undefined ? { ttlLedgers: options.ttlLedgers } : {}),
+    }) as Promise<EscrowActionResult<PreparedLifecycleCall>>;
+  };
+
+  const signExtendRefundAfter = (prepared: PreparedLifecycleCall) =>
+    mutation.mutateAsync({ kind: "signExtendRefundAfter", prepared }) as Promise<
+      EscrowActionResult<PreparedLifecycleCall>
+    >;
+
+  const submitExtendRefundAfter = (prepared: PreparedLifecycleCall, escrowId?: bigint) =>
+    mutation.mutateAsync({
+      kind: "submitExtendRefundAfter",
+      prepared,
+      ...(escrowId !== undefined ? { escrowId } : {}),
+    }) as Promise<EscrowActionResult<TxResult>>;
+
   return {
     ...mutation,
     createEscrow,
@@ -204,5 +338,10 @@ export function useEscrowActions(signer?: EscrowSigner) {
     topUp,
     contribute,
     claimRefund,
+    transferPayee,
+    extendRefundAfter,
+    prepareExtendRefundAfter,
+    signExtendRefundAfter,
+    submitExtendRefundAfter,
   };
 }

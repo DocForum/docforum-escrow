@@ -1,0 +1,1 @@
+Issue #561: added `useSettlementCheck` to `@docforum/escrow-react`, backed by the SDK's `canRelease`/`canRefund` preflight and fresh escrow state. Added `canRelease`/`canRefund` to `EscrowClientLike`, a `settlementCheck` query key, tests, and switched the web demo Release/Refund buttons to the hook with the reason shown when disabled.

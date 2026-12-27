@@ -1,0 +1,1 @@
+Issue #523 (Phase E7): recurring schedule entry points now have exact authorization-tree tests. `create_schedule` pins the payer's tree with no nested token call, `fund_next` records no authorization tree (the allowance is the authorization), and `cancel_schedule` pins the payer's tree and rejects a wrong signer. Tests only; no contract change.

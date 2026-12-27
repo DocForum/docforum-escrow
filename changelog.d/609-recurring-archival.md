@@ -1,0 +1,1 @@
+Issue #609: added recurring-schedule archival tests covering a period longer than `ESCROW_EXTEND_TO`, failure of `fund_next`/`get_schedule` while archived, restore and continuation with `periods_funded`, `next_due` and the period escrow intact, and `NextScheduleId` non-reuse. Test-only change; no contract change.

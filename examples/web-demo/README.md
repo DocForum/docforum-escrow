@@ -44,8 +44,14 @@ they show the UI, not a recorded testnet transaction.
 
 The **Create escrow** form covers the fields the contract needs. Leaving the
 releaser blank uses the connected wallet (which is also the T8 case the review
-panel warns about). The form assumes a 7-decimal token, like the native XLM
-contract.
+panel warns about). The token input defaults to the testnet native XLM Stellar
+Asset Contract, and the demo reads the token's real `decimals` and `symbol`
+from the contract via `getTokenInfo` for both the create form and loaded
+escrows. Creation stays disabled until token metadata loads (it never falls
+back to 7 decimals), and changing the token re-validates the entered amount
+against the new decimals. Loaded escrows display the formatted amount with the
+token's symbol alongside the raw base units, or the raw base units with a note
+while metadata is loading or unavailable.
 
 ![Create escrow form with the requires-acceptance toggle](docs/create-escrow.png)
 

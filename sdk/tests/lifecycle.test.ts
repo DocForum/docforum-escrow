@@ -44,10 +44,12 @@ function makeClient(fakes: Record<string, unknown>): EscrowClient {
 }
 
 /** A fake AssembledTransaction whose `send()` reports `hash`. */
-function sendableTx(hash = "hash1") {
+function sendableTx(hash = "hash1", pending: string[] = []) {
   const unwrap = vi.fn();
   return {
     isReadCall: false,
+    needsNonInvokerSigningBy: vi.fn(() => [...pending]),
+    signAuthEntries: vi.fn(async () => {}),
     sign: vi.fn(async () => {}),
     send: vi.fn(async () => ({ result: { unwrap }, sendTransactionResponse: { hash } })),
     unwrap,
@@ -254,6 +256,125 @@ describe("transferPayee", () => {
     await expect(
       client.transferPayee({ escrowId: 1n, currentPayee: payee, newPayee: newPayee.publicKey() }),
     ).rejects.toThrow(/^transfer_payee: /);
+  });
+});
+
+describe("extendRefundAfter", () => {
+  const currentDeadline = 2_000n;
+  const newDeadline = 3_000n;
+
+  function extendable(overrides: Partial<Escrow> = {}) {
+    return escrow({ requiresAcceptance: false, refundAfter: currentDeadline, ...overrides });
+  }
+
+  it("calls extend_refund_after with the payer and releaser and returns the hash", async () => {
+    const extend_refund_after = vi.fn(async () => sendableTx("extend-hash"));
+    const client = makeClient({
+      getEscrow: async () => extendable(),
+      getLedgerTime: async () => ({ closeTime: 1_000n, sequence: 1, offsetMs: 0 }),
+      contractClient: () => ({ extend_refund_after }),
+    });
+
+    const result = await client.extendRefundAfter({
+      escrowId: 8n,
+      newDeadline,
+      payer,
+      releaser,
+    });
+
+    expect(result.txHash).toBe("extend-hash");
+    expect(extend_refund_after).toHaveBeenCalledWith({ escrow_id: 8n, new_deadline: newDeadline });
+  });
+
+  it("signs the releaser's auth entry when the payer and releaser differ", async () => {
+    const tx = sendableTx("extend-hash", [releaser.publicKey()]);
+    const extend_refund_after = vi.fn(async () => tx);
+    const client = makeClient({
+      getEscrow: async () => extendable(),
+      getLedgerTime: async () => ({ closeTime: 1_000n, sequence: 1, offsetMs: 0 }),
+      contractClient: () => ({ extend_refund_after }),
+    });
+
+    await client.extendRefundAfter({ escrowId: 8n, newDeadline, payer, releaser });
+
+    expect(tx.signAuthEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an escrow without a refund deadline", async () => {
+    const client = makeClient({ getEscrow: async () => extendable({ refundAfter: undefined }) });
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline, payer, releaser }),
+      "InvalidRefundExtension",
+    );
+  });
+
+  it("rejects a new deadline that is not later than the current one", async () => {
+    const client = makeClient({ getEscrow: async () => extendable() });
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline: currentDeadline, payer, releaser }),
+      "InvalidRefundExtension",
+    );
+  });
+
+  it("rejects an already-passed refund deadline", async () => {
+    const client = makeClient({
+      getEscrow: async () => extendable(),
+      getLedgerTime: async () => ({ closeTime: currentDeadline, sequence: 1, offsetMs: 0 }),
+    });
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline, payer, releaser }),
+      "InvalidRefundExtension",
+    );
+  });
+
+  it("rejects a quorum escrow", async () => {
+    const client = makeClient({
+      getEscrow: async () => extendable({ threshold: 2 }),
+      getLedgerTime: async () => ({ closeTime: 1_000n, sequence: 1, offsetMs: 0 }),
+    });
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline, payer, releaser }),
+      "ThresholdNotMet",
+    );
+  });
+
+  it("rejects a payer or releaser that is not the escrow's party", async () => {
+    const client = makeClient({
+      getEscrow: async () => extendable(),
+      getLedgerTime: async () => ({ closeTime: 1_000n, sequence: 1, offsetMs: 0 }),
+    });
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline, payer: Keypair.random(), releaser }),
+      "Unauthorized",
+    );
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline, payer, releaser: Keypair.random() }),
+      "Unauthorized",
+    );
+  });
+
+  it("rejects a settled escrow", async () => {
+    const client = makeClient({ getEscrow: async () => extendable({ status: "Released" }) });
+    await expectPrecondition(
+      client.extendRefundAfter({ escrowId: 1n, newDeadline, payer, releaser }),
+      "NotFunded",
+    );
+  });
+
+  it("skips the read when checkPreconditions is false", async () => {
+    const getEscrow = vi.fn();
+    const client = makeClient({
+      getEscrow,
+      contractClient: () => ({ extend_refund_after: async () => sendableTx() }),
+    });
+    await client.extendRefundAfter({
+      escrowId: 1n,
+      newDeadline,
+      payer,
+      releaser,
+      checkPreconditions: false,
+    });
+    expect(getEscrow).not.toHaveBeenCalled();
   });
 });
 
@@ -471,6 +592,49 @@ describe("prepare → sign → submit", () => {
         },
       }),
       "NotFunded",
+    );
+  });
+
+  it("prepares an extend_refund_after call for the releaser to sign elsewhere", async () => {
+    const extend_refund_after = vi.fn(async () => fakeAssembled("extend_refund_after", [releaser.publicKey()]));
+    const client = makeClient({
+      getEscrow: async () => escrow({ requiresAcceptance: false, refundAfter: 2_000n }),
+      getLedgerTime: async () => ({ closeTime: 1_000n, sequence: 1, offsetMs: 0 }),
+      rpc: { getLatestLedger: async () => ({ sequence: 1000 }) },
+      contractClientForAddress: () => ({ extend_refund_after }),
+    });
+    const prepared = await client.prepareLifecycleCall({
+      call: {
+        method: "extend_refund_after",
+        escrowId: 3n,
+        payer: payer.publicKey(),
+        releaser: releaser.publicKey(),
+        newDeadline: 3_000n,
+      },
+    });
+    expect(prepared.method).toBe("extend_refund_after");
+    expect(prepared.source).toBe(payer.publicKey());
+    expect(prepared.pendingSigners).toEqual([releaser.publicKey()]);
+    expect(extend_refund_after).toHaveBeenCalledWith({ escrow_id: 3n, new_deadline: 3_000n });
+    expect(JSON.parse(JSON.stringify(prepared))).toEqual(prepared);
+  });
+
+  it("rejects a prepared extend_refund_after that would fail preconditions", async () => {
+    const client = makeClient({
+      getEscrow: async () => escrow({ requiresAcceptance: false, refundAfter: 2_000n }),
+      getLedgerTime: async () => ({ closeTime: 1_000n, sequence: 1, offsetMs: 0 }),
+    });
+    await expectPrecondition(
+      client.prepareLifecycleCall({
+        call: {
+          method: "extend_refund_after",
+          escrowId: 3n,
+          payer: payer.publicKey(),
+          releaser: releaser.publicKey(),
+          newDeadline: 1_500n,
+        },
+      }),
+      "InvalidRefundExtension",
     );
   });
 });
