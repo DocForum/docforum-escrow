@@ -41,9 +41,10 @@
 #                            http://localhost:8000/rpc).
 #
 # Read-back verification covers every constructor argument: `escrow()`,
-# `threshold()`, `signer_count()` and `policy()` (max operations per window and
-# window ledgers), plus the fetched on-chain WASM hash. Any mismatch fails the
-# run before a record is written.
+# `threshold()`, `signer_count()`, `policy()`, each configured key via
+# `has_signer(key)`, and `version()` (the semantic version the deployed
+# contract reports, recorded as `contractVersion`), plus the fetched
+# on-chain WASM hash. Any mismatch fails the run before a record is written.
 #
 # Requires the pinned Stellar CLI (scripts/stellar-cli-version), node, git and,
 # unless --wasm is given, the pinned Rust toolchain with the wasm32v1-none
@@ -260,12 +261,37 @@ assert_eq "escrow" "$escrow" "$(normalise_addr "$(read_call escrow)")"
 assert_eq "threshold" "$threshold" "$(read_numbers threshold)"
 assert_eq "signer_count" "$signer_total" "$(read_numbers signer_count)"
 
+# Verify each configured key, not merely the aggregate signer count.
+while IFS= read -r signer; do
+  [[ -n "$signer" ]] || continue
+  signer_output=""
+  if ! signer_output="$(stellar contract invoke --id "$account_id" --source deployer "${net_args[@]}" \
+    --send=no -- has_signer --key "$signer" 2>"$work_dir/signer-read-err")"; then
+    signer_error="$(tr '\n' ' ' <"$work_dir/signer-read-err")"
+    die "cannot verify configured signer '$signer': has_signer(key) is unavailable or failed. This account may use older WASM without has_signer; redeploy it with the updated releaser-account WASM. CLI error: $signer_error"
+  fi
+  signer_present="$(printf '%s' "$signer_output" | tail -n 1 | tr -d '"[:space:]')"
+  [[ "$signer_present" == "true" || "$signer_present" == "false" ]] ||
+    die "invalid has_signer(key) response for configured signer '$signer': '$signer_present'."
+  [[ "$signer_present" == "true" ]] ||
+    die "configured signer '$signer' is not registered on the deployed account (has_signer returned false)."
+  log "verify: signer $signer = true"
+done < <(node -e 'for (const key of JSON.parse(process.argv[1])) console.log(key)' "$signers_json")
+
 policy="$(read_numbers policy)"
 read -r got_max_ops got_window_ledgers <<<"$policy"
 [[ -n "${got_window_ledgers:-}" ]] ||
   die "could not read policy(): expected (max_operations_per_window, window_ledgers), got '$policy'."
 assert_eq "policy.max_operations_per_window" "$max_ops" "$got_max_ops"
 assert_eq "policy.window_ledgers" "$window_ledgers" "$got_window_ledgers"
+
+# The deployed account must expose a version() and report a semantic version
+# (issue #519): an account built before that entry point existed cannot be
+# told apart from a newer one by anything but its WASM hash.
+account_version="$(normalise_addr "$(read_call version)")"
+[[ "$account_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] ||
+  die "version() returned '$account_version', which is not a semantic version."
+log "verify: version = $account_version"
 
 log "Confirming on-chain WASM matches"
 stellar contract fetch --id "$account_id" "${net_args[@]}" --out-file "$work_dir/on-chain.wasm" >/dev/null 2>&1
@@ -280,6 +306,7 @@ RECORD_NETWORK="$network" RECORD_PASSPHRASE="$network_passphrase" RECORD_RPC="$r
   RECORD_ESCROW="$escrow" RECORD_ACCOUNT="$account_id" RECORD_WASM_HASH="$wasm_hash" \
   RECORD_CONFIG_HASH="$config_hash" RECORD_CONFIG_JSON="$config_json" RECORD_GIT_SHA="$git_sha" \
   RECORD_UPLOAD_TX="$upload_tx" RECORD_DEPLOY_TX="$deploy_tx" \
+  RECORD_CONTRACT_VERSION="$account_version" \
   RECORD_EXPLORER_TX="$explorer_tx" RECORD_EXPLORER_CONTRACT="$explorer_contract" \
   RECORD_OUT="$record_json" node -e '
 const fs = require("node:fs");
@@ -294,6 +321,7 @@ const record = {
   escrow: process.env.RECORD_ESCROW,
   accountId: process.env.RECORD_ACCOUNT,
   wasmHash: process.env.RECORD_WASM_HASH,
+  contractVersion: process.env.RECORD_CONTRACT_VERSION,
   configHash: process.env.RECORD_CONFIG_HASH,
   config,
   threshold: config.threshold,

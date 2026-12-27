@@ -69,7 +69,9 @@ export { Keypair };
 export {
   getTokenInfo,
   parseAmount,
+  parseAmountLocale,
   formatAmount,
+  formatAmountLocale,
   normaliseAmount,
   clearTokenInfoCache,
   rpcTokenInfoSource,
@@ -79,6 +81,8 @@ export {
   type TokenInfo,
   type TokenInfoSource,
   type TokenInfoSourceOptions,
+  type FormatAmountLocaleOptions,
+  type ParseAmountLocaleOptions,
 } from "./amounts.js";
 export {
   KeypairSigner,
@@ -138,7 +142,7 @@ export {
   type InstrumentationOptions,
 } from "./instrumentation.js";
 export { EscrowIndexerClient } from "./indexer-client.js";
-export type { EscrowIndexerClientConfig, EscrowPage, IndexedEscrow } from "./indexer-client.js";
+export type { EscrowEventPage, EscrowIndexerClientConfig, EscrowPage, IndexedEscrow, IndexedEscrowEvent } from "./indexer-client.js";
 export { FactoryClient, predictInstanceAddress } from "./factory.js";
 export {
   KNOWN_DEPLOYMENTS,
@@ -241,7 +245,7 @@ import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthor
 import { type PrepareRotateReleaserParams, type PrepareRotateReleaserWithApprovalsParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
 import { type ApproveScheduleAllowanceParams, type CancelScheduleParams, type CreateScheduleParams, type FundNextOptions, type RecurringSchedule, ScheduleParamsError } from "./recurring.js";
 import { RpcProviderPool } from "./rpc-providers.js";
-import { resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
+import { assertTransactionSucceeded, resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
 
 /** Contract `Error::NotPooled` code (`contracts/escrow/src/errors.rs`). */
 const NOT_POOLED_CODE = 26;
@@ -585,7 +589,7 @@ export class EscrowClient {
 
     if (!isInstrumentationEnabled(this.instrumentation)) {
       try {
-        return await tx.send();
+        return assertTransactionSucceeded(await tx.send());
       } catch (error) {
         throw toEscrowError(error, "submission");
       }
@@ -619,6 +623,7 @@ export class EscrowClient {
       }
       const attempts = sent.getTransactionResponseAll?.length ?? 0;
       if (attempts > 0) confirmSpan.attributes["retry.count"] = Math.max(0, attempts - 1);
+      assertTransactionSucceeded(sent);
       confirmSpan.end();
       return sent;
     } catch (error) {
@@ -1272,6 +1277,7 @@ export class EscrowClient {
         let milestoneStatus: MilestoneStatus;
         switch (status) {
           case "Funded":
+          case "PartiallyReleased":
             milestoneStatus = "unreleased";
             break;
           case "Released":
@@ -1609,7 +1615,7 @@ export class EscrowClient {
     if (missing.length > 0) {
       throw new Error(`Still waiting for authorization from: ${missing.join(", ")}.`);
     }
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -2421,7 +2427,7 @@ export class EscrowClient {
           });
           try {
             const tx = await client.create_escrows({ payer: payerAddr, items: chunkItems });
-            const sent = await tx.signAndSend();
+            const sent = assertTransactionSucceeded(await tx.signAndSend());
             const ids = tx.result.unwrap();
             const txHash = sent.sendTransactionResponse?.hash ?? "";
             for (let i = 0; i < chunkIndices.length; i++) {
@@ -2544,7 +2550,7 @@ export class EscrowClient {
           });
           try {
             const tx = await client.settle_many({ caller: callerAddr, ops: chunkOps });
-            const sent = await tx.signAndSend();
+            const sent = assertTransactionSucceeded(await tx.signAndSend());
             const outcomes = tx.result.unwrap();
             const txHash = sent.sendTransactionResponse?.hash ?? "";
             for (let i = 0; i < chunkIndices.length; i++) {
@@ -2964,7 +2970,7 @@ export class EscrowClient {
     await this.ensureNetworkVerified();
     const client = this.contractClient(relayer);
     const tx = client.txFromJSON<Result<void>>(authorization.transaction);
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -3168,7 +3174,7 @@ export class EscrowClient {
     if (missing.length > 0) {
       throw new RotationAuthorizationError(`The rotation still needs auth from: ${missing.join(", ")}.`);
     }
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -3426,7 +3432,11 @@ export class EscrowClient {
       const unknownName = nativeTopics.find((v) => typeof v === "string") as string | undefined;
       const type = eventName;
       if (type && allowed && !allowed.has(type)) continue;
-      const rawId = nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
+      // A malformed schedule event keeps its unknown shape and, like a decoded
+      // one, has no escrow id: its numeric topic is a schedule id.
+      const rawId = nativeTopics[0] === "schedule"
+        ? undefined
+        : nativeTopics.find((v): v is bigint | number => typeof v === "bigint" || (typeof v === "number" && Number.isSafeInteger(v)));
       const escrowId = rawId === undefined ? undefined : BigInt(rawId);
       if (params.escrowId !== undefined && escrowId !== params.escrowId) continue;
       if (type && escrowId !== undefined) events.push({ ...base, type, escrowId });

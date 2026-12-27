@@ -1,7 +1,9 @@
 import { beforeEach, describe, it, expect } from 'vitest';
 import {
   parseAmount,
+  parseAmountLocale,
   formatAmount,
+  formatAmountLocale,
   normaliseAmount,
   getTokenInfo,
   clearTokenInfoCache,
@@ -179,6 +181,126 @@ describe('property: format(parse(x)) == normalise(x)', () => {
     for (const decimals of decimalSets) {
       const input = `0.${randomDigits(decimals + 1)}`;
       expect(() => parseAmount(input, decimals)).toThrow(AmountError);
+    }
+  });
+});
+
+describe('formatAmountLocale', () => {
+  const locales = [
+    { locale: 'en-US', decimal: '.', group: ',', integer: '1,234,567', lakh: '12,345,678' },
+    { locale: 'de-DE', decimal: ',', group: '.', integer: '1.234.567', lakh: '12.345.678' },
+    { locale: 'fr-FR', decimal: ',', group: '\u202f', integer: '1\u202f234\u202f567', lakh: '12\u202f345\u202f678' },
+    { locale: 'hi-IN', decimal: '.', group: ',', integer: '12,34,567', lakh: '1,23,45,678' },
+  ];
+
+  it('uses each locale grouping and decimal separator', () => {
+    // 12.5 and 1234567.5 with 7 decimals.
+    for (const { locale, decimal, integer } of locales) {
+      expect(formatAmountLocale(125_000_000n, 7, { locale })).toBe(`12${decimal}5`);
+      expect(formatAmountLocale(12_345_675_000_000n, 7, { locale })).toBe(`${integer}${decimal}5`);
+      expect(formatAmountLocale(0n, 7, { locale })).toBe('0');
+    }
+  });
+
+  it('uses lakh grouping in hi-IN', () => {
+    const hi = locales.find((entry) => entry.locale === 'hi-IN')!;
+    expect(formatAmountLocale(123_456_780_000_000n, 7, { locale: 'hi-IN' })).toBe(hi.lakh);
+    expect(formatAmountLocale(123_456_000_000n, 7, { locale: 'hi-IN' })).toBe(`12${hi.group}345.6`);
+  });
+
+  it('pads with minimumFractionDigits and rejects values over maximumFractionDigits', () => {
+    expect(formatAmountLocale(125_000_000n, 7, { locale: 'de-DE', minimumFractionDigits: 2 })).toBe('12,50');
+    expect(formatAmountLocale(12_000_000n, 7, { locale: 'en-US', minimumFractionDigits: 2 })).toBe('1.20');
+    expect(formatAmountLocale(12_550_000n, 7, { locale: 'en-US', maximumFractionDigits: 3 })).toBe('1.255');
+    expect(() =>
+      formatAmountLocale(12_550_000n, 7, { locale: 'en-US', maximumFractionDigits: 2 }),
+    ).toThrow(AmountError);
+  });
+
+  it('rejects invalid options and locales', () => {
+    expect(() => formatAmountLocale(1n, 7, { locale: '' })).toThrow(AmountError);
+    expect(() => formatAmountLocale(1n, 7, { locale: 'not a locale!' })).toThrow(AmountError);
+    expect(() => formatAmountLocale(1n, 7, { locale: 'en-US', minimumFractionDigits: -1 })).toThrow(AmountError);
+    expect(() => formatAmountLocale(1n, 7, { locale: 'en-US', maximumFractionDigits: 8 })).toThrow(AmountError);
+    expect(() =>
+      formatAmountLocale(1n, 7, { locale: 'en-US', minimumFractionDigits: 3, maximumFractionDigits: 2 }),
+    ).toThrow(AmountError);
+  });
+
+  it('keeps amounts beyond Number.MAX_SAFE_INTEGER exact', () => {
+    const huge = 90_071_992_547_409_931_234_567n; // 25 digits, way over 2^53
+    expect(formatAmountLocale(huge, 7, { locale: 'en-US' })).toBe('9,007,199,254,740,993.1234567');
+    expect(formatAmountLocale(huge, 7, { locale: 'de-DE' })).toBe('9.007.199.254.740.993,1234567');
+    expect(formatAmountLocale(huge, 7, { locale: 'fr-FR' })).toBe(
+      '9\u202f007\u202f199\u202f254\u202f740\u202f993,1234567',
+    );
+    expect(formatAmountLocale(huge, 7, { locale: 'hi-IN' })).toBe(
+      '9,00,71,99,25,47,40,993.1234567',
+    );
+  });
+});
+
+describe('parseAmountLocale', () => {
+  const cases = [
+    { locale: 'en-US', text: '1,234,567.5', expected: 12_345_675_000_000n },
+    { locale: 'de-DE', text: '1.234.567,5', expected: 12_345_675_000_000n },
+    { locale: 'fr-FR', text: '1\u202f234\u202f567,5', expected: 12_345_675_000_000n },
+    { locale: 'hi-IN', text: '12,34,567.5', expected: 12_345_675_000_000n },
+  ];
+
+  it('parses each locale separators', () => {
+    for (const { locale, decimal, text, expected } of [
+      { locale: 'en-US', decimal: '.', text: '1,234,567.5', expected: 12_345_675_000_000n },
+      { locale: 'de-DE', decimal: ',', text: '1.234.567,5', expected: 12_345_675_000_000n },
+      { locale: 'fr-FR', decimal: ',', text: '1\u202f234\u202f567,5', expected: 12_345_675_000_000n },
+      { locale: 'hi-IN', decimal: '.', text: '12,34,567.5', expected: 12_345_675_000_000n },
+    ]) {
+      expect(parseAmountLocale(text, 7, { locale })).toBe(expected);
+      expect(parseAmountLocale(`1234567${decimal}5`, 7, { locale })).toBe(expected);
+    }
+  });
+
+  it('parses ungrouped, leading-decimal and zero forms', () => {
+    expect(parseAmountLocale(',5', 7, { locale: 'de-DE' })).toBe(5_000_000n);
+    expect(parseAmountLocale('0,0000001', 7, { locale: 'de-DE' })).toBe(1n);
+    expect(parseAmountLocale('0', 7, { locale: 'fr-FR' })).toBe(0n);
+    expect(parseAmountLocale('1\u202f234', 2, { locale: 'fr-FR' })).toBe(123_400n);
+  });
+
+  it('rejects ambiguous and foreign separators', () => {
+    expect(() => parseAmountLocale('1.234,5', 7, { locale: 'en-US' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1,234.5', 7, { locale: 'de-DE' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1,2,3,4', 7, { locale: 'en-US' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1.23.456', 7, { locale: 'de-DE' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('123,456', 7, { locale: 'hi-IN' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1.2,5', 7, { locale: 'de-DE' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1,234,5', 7, { locale: 'de-DE' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1.234.5', 7, { locale: 'en-US' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1,,234', 7, { locale: 'en-US' })).toThrow(AmountError);
+  });
+
+  it('rejects malformed, negative and excess-precision input', () => {
+    for (const bad of ['', ',', '1,', 'abc', '-1,5', ' 1,5', '1,5 ']) {
+      expect(() => parseAmountLocale(bad, 7, { locale: 'de-DE' })).toThrow(AmountError);
+    }
+    expect(() => parseAmountLocale('1,12345678', 7, { locale: 'de-DE' })).toThrow(AmountError);
+    expect(() => parseAmountLocale('1', 7, { locale: '' })).toThrow(AmountError);
+  });
+
+  it('round-trips formatted values in every locale, including huge amounts', () => {
+    const values = [
+      0n,
+      1n,
+      12_550_000n,
+      125_000_000n,
+      90_071_992_547_409_931_234_567n,
+      123_456_789_012_345_678_901_234_567_890n,
+    ];
+    for (const { locale } of cases) {
+      for (const value of values) {
+        const text = formatAmountLocale(value, 7, { locale });
+        expect(parseAmountLocale(text, 7, { locale })).toBe(value);
+      }
     }
   });
 });

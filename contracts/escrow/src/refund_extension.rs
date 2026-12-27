@@ -8,7 +8,7 @@ impl EscrowContract {
     /// single releaser's consent. Quorum escrows use their threshold path.
     pub fn extend_refund_after(env: Env, escrow_id: u64, new_deadline: u64) -> Result<(), Error> {
         let mut data = Self::load(&env, escrow_id)?;
-        Self::check_funded(&data)?;
+        Self::check_active(&data)?;
         let current_deadline = data.refund_after.ok_or(Error::InvalidRefundExtension)?;
         if env.ledger().timestamp() >= current_deadline || new_deadline <= current_deadline {
             return Err(Error::InvalidRefundExtension);

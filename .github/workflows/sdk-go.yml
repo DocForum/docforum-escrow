@@ -5,12 +5,18 @@ on:
     branches: [main]
     paths:
       - 'sdk-go/**'
+      - 'contracts/escrow/src/errors.rs'
+      - 'contracts/escrow/src/constants.rs'
+      - 'contract-spec.json'
       - 'scripts/stellar-cli-version'
       - 'scripts/deploy-local-integration.sh'
       - '.github/workflows/sdk-go.yml'
   pull_request:
     paths:
       - 'sdk-go/**'
+      - 'contracts/escrow/src/errors.rs'
+      - 'contracts/escrow/src/constants.rs'
+      - 'contract-spec.json'
       - 'scripts/stellar-cli-version'
       - 'scripts/deploy-local-integration.sh'
       - '.github/workflows/sdk-go.yml'

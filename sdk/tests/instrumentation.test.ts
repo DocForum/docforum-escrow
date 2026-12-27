@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
-import { EscrowClient, networks } from "../src/index.js";
+import { EscrowClient, TransactionFailedError, networks } from "../src/index.js";
 import {
   beginPhase,
   otelMeter,
@@ -55,6 +55,30 @@ function fakeTx(sent = fakeSent()) {
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+describe("transactions that fail on-chain", () => {
+  // The Stellar SDK resolves `send()` for these, and `result` then throws
+  // "Cannot read properties of undefined (reading 'switch')".
+  const failedSent = () => ({
+    ...fakeSent(),
+    getTransactionResponse: { status: "FAILED" },
+    get result(): never {
+      throw new TypeError("Cannot read properties of undefined (reading 'switch')");
+    },
+  });
+
+  it.each([["without", false], ["with", true]])("reject with TransactionFailedError %s instrumentation", async (_label, traced) => {
+    const events: EscrowInstrumentationEvent[] = [];
+    const { invoke } = invokeClient({
+      contractId,
+      rpcUrl: "https://rpc.example.test",
+      ...(traced ? { onEvent: (event: EscrowInstrumentationEvent) => events.push(event) } : {}),
+    });
+    await expect(invoke("create_escrow", undefined, async () => fakeTx(failedSent() as never)))
+      .rejects.toBeInstanceOf(TransactionFailedError);
+    if (traced) expect(events.map((event) => event.name)).toEqual(["simulate", "sign", "submit", "confirm"]);
+  });
+});
 
 describe("phase spans", () => {
   it("emits simulate, sign, submit and confirm events with standard attributes", async () => {
