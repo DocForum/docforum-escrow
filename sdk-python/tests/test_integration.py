@@ -311,3 +311,34 @@ def test_streamed_escrow_withdraw_twice_and_refund(
     info_after_refund = client.get_vesting(escrow_id)
     assert info_after_refund.claimable_amount == 0
     assert info_after_refund.withdrawn_amount > after_second.withdrawn_amount
+
+
+# ── bulk reads (issue #570) ──
+
+
+def test_next_escrow_id_and_get_escrows_mixed_set(client: EscrowClient, payee: Keypair) -> None:
+    before = client.next_escrow_id()
+    funded_id = create(client, payee)
+    released_id = create(client, payee)
+    client.release(released_id)
+
+    after = client.next_escrow_id()
+    assert after > before
+    assert after >= max(funded_id, released_id) + 1
+
+    unknown_id = 2**63
+    query_ids = [released_id, funded_id, unknown_id]
+
+    bulk = client.get_escrows(query_ids)
+    assert list(bulk.keys()) == query_ids
+    assert bulk[released_id] is None
+    assert isinstance(bulk[funded_id], escrow.Escrow)
+    assert bulk[funded_id].amount == AMOUNT
+    assert bulk[unknown_id] is None
+
+    bulk_with_status = client.get_escrows(query_ids, with_status=True)
+    assert list(bulk_with_status.keys()) == query_ids
+    assert bulk_with_status[released_id] is EscrowStatus.RELEASED
+    assert isinstance(bulk_with_status[funded_id], escrow.Escrow)
+    assert bulk_with_status[funded_id].amount == AMOUNT
+    assert bulk_with_status[unknown_id] is None

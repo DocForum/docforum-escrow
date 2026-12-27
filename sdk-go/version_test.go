@@ -62,27 +62,39 @@ func (f *fakeRPC) GetLatestLedger(context.Context) (protocol.GetLatestLedgerResp
 	return protocol.GetLatestLedgerResponse{Sequence: f.latestLedger}, nil
 }
 
-func (f *fakeRPC) LoadAccount(_ context.Context, address string) (txnbuild.Account, error) {
+func (f *fakeRPC) LoadAccount(ctx context.Context, address string) (txnbuild.Account, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return &txnbuild.SimpleAccount{AccountID: address, Sequence: f.sequence}, nil
 }
 
-func (f *fakeRPC) SimulateTransaction(_ context.Context, request protocol.SimulateTransactionRequest) (protocol.SimulateTransactionResponse, error) {
+func (f *fakeRPC) SimulateTransaction(ctx context.Context, request protocol.SimulateTransactionRequest) (protocol.SimulateTransactionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.SimulateTransactionResponse{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.simulatedCalls = append(f.simulatedCalls, invokedMethodName(request.Transaction))
 	return f.simulateResponse, f.simulateErr
 }
 
-func (f *fakeRPC) SendTransaction(_ context.Context, request protocol.SendTransactionRequest) (protocol.SendTransactionResponse, error) {
+func (f *fakeRPC) SendTransaction(ctx context.Context, request protocol.SendTransactionRequest) (protocol.SendTransactionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.SendTransactionResponse{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sentRequests = append(f.sentRequests, request)
 	return f.sentResponse, nil
 }
 
-func (f *fakeRPC) PollTransactionWithOptions(context.Context, string, rpcclient.PollTransactionOptions) (protocol.GetTransactionResponse, error) {
+func (f *fakeRPC) PollTransactionWithOptions(ctx context.Context, _ string, _ rpcclient.PollTransactionOptions) (protocol.GetTransactionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.GetTransactionResponse{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.finalResponse, nil
