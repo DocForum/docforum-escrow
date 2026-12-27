@@ -69,7 +69,9 @@ export { Keypair };
 export {
   getTokenInfo,
   parseAmount,
+  parseAmountLocale,
   formatAmount,
+  formatAmountLocale,
   normaliseAmount,
   clearTokenInfoCache,
   rpcTokenInfoSource,
@@ -79,6 +81,8 @@ export {
   type TokenInfo,
   type TokenInfoSource,
   type TokenInfoSourceOptions,
+  type FormatAmountLocaleOptions,
+  type ParseAmountLocaleOptions,
 } from "./amounts.js";
 export {
   KeypairSigner,
@@ -121,9 +125,16 @@ export {
   toEscrowError,
 } from "./errors.js";
 export {
+  otelMeter,
   otelTracer,
   spanName,
+  PHASE_DURATION_METRIC,
+  PHASE_ERRORS_METRIC,
+  type EscrowCounter,
+  type EscrowHistogram,
   type EscrowInstrumentationEvent,
+  type EscrowMeter,
+  type EscrowMetricAttributes,
   type EscrowSpan,
   type EscrowSpanAttributes,
   type EscrowSpanName,
@@ -131,7 +142,7 @@ export {
   type InstrumentationOptions,
 } from "./instrumentation.js";
 export { EscrowIndexerClient } from "./indexer-client.js";
-export type { EscrowIndexerClientConfig, EscrowPage, IndexedEscrow } from "./indexer-client.js";
+export type { EscrowEventPage, EscrowIndexerClientConfig, EscrowPage, IndexedEscrow, IndexedEscrowEvent } from "./indexer-client.js";
 export { FactoryClient, predictInstanceAddress } from "./factory.js";
 export {
   KNOWN_DEPLOYMENTS,
@@ -227,14 +238,14 @@ import { type AcceptParams, DEFAULT_WAIT_POLL_INTERVAL_MS, type EscrowPreconditi
 import { type CreateStreamedEscrowParams, type VestingInfo, type WithdrawParams, validateVestingSchedule } from "./vesting.js";
 import { type CreateMilestoneEscrowParams, type Milestone, type MilestoneEscrow, MilestoneEscrowPartialError, type MilestoneStatus, type RefundMilestoneParams, type ReleaseMilestoneParams, milestoneConditionRef, validateMilestoneSchedule } from "./milestones.js";
 import { MAINNET_NETWORK_PASSPHRASE, MainnetNotAllowedError } from "./networks.js";
-import { type ClaimRefundParams, type CloseFailedRoundOptions, type ContributeParams, type ContributionRecord, type CreatePooledEscrowParams, type PooledEscrow, type PooledPhaseInfo, pooledPhase, type SolvencyReport } from "./pooled.js";
+import { type ClaimRefundParams, type CloseFailedRoundOptions, type ContributeParams, type ContributionRecord, type CreatePooledEscrowParams, type CreatePooledQuorumEscrowParams, type PooledEscrow, type PooledPhaseInfo, pooledPhase, type SolvencyReport } from "./pooled.js";
 import { canRefund as evaluateRefund, canRelease as evaluateRelease, type SettlementCheck, type SettlementCheckParams } from "./preflight.js";
 import { DEFAULT_SUBMIT_MAX_FEE, OFFLINE_PREPARED_TX_TTL_LEDGERS, PREPARED_TX_TTL_LEDGERS, type PrepareCreateEscrowParams, type PrepareSettlementParams, type SubmitSignedOptions, type SubmitSignedResult } from "./prepare-submit.js";
 import { RELAYED_AUTH_TTL_LEDGERS, type RelayedAuthorization, type RelayedAuthorizationParams, isRelayedAuthExpired } from "./relayed-auth.js";
-import { type PrepareRotateReleaserParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
+import { type PrepareRotateReleaserParams, type PrepareRotateReleaserWithApprovalsParams, ROTATION_AUTH_TTL_LEDGERS, type RotationAuthorization, RotationAuthorizationError, RotationPreconditionError, assertRotationAuthScope, mergeRotationAuthorizations, parseRotationTransaction } from "./rotation.js";
 import { type ApproveScheduleAllowanceParams, type CancelScheduleParams, type CreateScheduleParams, type FundNextOptions, type RecurringSchedule, ScheduleParamsError } from "./recurring.js";
 import { RpcProviderPool } from "./rpc-providers.js";
-import { resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
+import { assertTransactionSucceeded, resolveLifecycleOptions, sendAndConfirm, withStageTimeout } from "./transaction-lifecycle.js";
 
 /** Contract `Error::NotPooled` code (`contracts/escrow/src/errors.rs`). */
 const NOT_POOLED_CODE = 26;
@@ -262,6 +273,43 @@ function assertUniqueCreatable(params: UniqueCreateEscrowParams): void {
         + " is single-releaser with no acceptance gate or release time.",
     );
   }
+}
+
+type ReleaserSetFailure = {
+  code: 13 | 14 | 17;
+  name: "InvalidThreshold" | "TooManyReleasers" | "DuplicateReleaser";
+  message: string;
+  /** Message historically thrown by createQuorumEscrow; keep it stable. */
+  existingMessage: string;
+};
+
+/** Returns the first invalid M-of-N set without choosing a caller's error shape. */
+function releaserSetFailure(releasers: string[], threshold: number): ReleaserSetFailure | undefined {
+  if (releasers.length === 0) {
+    return {
+      code: 13,
+      name: "InvalidThreshold",
+      message: "releasers must contain at least one address",
+      existingMessage: "releasers must contain at least one address",
+    };
+  }
+  if (releasers.length > MAX_RELEASERS) {
+    const message = `releasers must contain at most ${MAX_RELEASERS} addresses, got ${releasers.length}`;
+    return { code: 14, name: "TooManyReleasers", message, existingMessage: message };
+  }
+  if (new Set(releasers).size !== releasers.length) {
+    return {
+      code: 17,
+      name: "DuplicateReleaser",
+      message: "releasers must not contain duplicate addresses",
+      existingMessage: "releasers must not contain duplicate addresses",
+    };
+  }
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > releasers.length) {
+    const message = `threshold must be an integer between 1 and ${releasers.length}, got ${threshold}`;
+    return { code: 13, name: "InvalidThreshold", message, existingMessage: message };
+  }
+  return undefined;
 }
 
 /**
@@ -531,9 +579,9 @@ export class EscrowClient {
       await tx.sign();
     });
 
-    if (!this.instrumentation?.tracer && !this.instrumentation?.onEvent) {
+    if (!isInstrumentationEnabled(this.instrumentation)) {
       try {
-        return await tx.send();
+        return assertTransactionSucceeded(await tx.send());
       } catch (error) {
         throw toEscrowError(error, "submission");
       }
@@ -567,6 +615,7 @@ export class EscrowClient {
       }
       const attempts = sent.getTransactionResponseAll?.length ?? 0;
       if (attempts > 0) confirmSpan.attributes["retry.count"] = Math.max(0, attempts - 1);
+      assertTransactionSucceeded(sent);
       confirmSpan.end();
       return sent;
     } catch (error) {
@@ -889,26 +938,8 @@ export class EscrowClient {
         `conditionRef must be at most ${MAX_CONDITION_REF_LENGTH} bytes, got ${utf8ByteLength(params.conditionRef)}`
       );
     }
-    if (params.releasers.length === 0) {
-      throw new Error("releasers must contain at least one address");
-    }
-    if (params.releasers.length > MAX_RELEASERS) {
-      throw new Error(
-        `releasers must contain at most ${MAX_RELEASERS} addresses, got ${params.releasers.length}`
-      );
-    }
-    if (new Set(params.releasers).size !== params.releasers.length) {
-      throw new Error("releasers must not contain duplicate addresses");
-    }
-    if (
-      !Number.isInteger(params.threshold) ||
-      params.threshold < 1 ||
-      params.threshold > params.releasers.length
-    ) {
-      throw new Error(
-        `threshold must be an integer between 1 and ${params.releasers.length}, got ${params.threshold}`
-      );
-    }
+    const releaserFailure = releaserSetFailure(params.releasers, params.threshold);
+    if (releaserFailure) throw new Error(releaserFailure.existingMessage);
     if (params.amount <= 0n) {
       throw new Error(`InvalidAmount (error 2): amount must be a positive raw amount, got ${params.amount}`);
     }
@@ -1238,6 +1269,7 @@ export class EscrowClient {
         let milestoneStatus: MilestoneStatus;
         switch (status) {
           case "Funded":
+          case "PartiallyReleased":
             milestoneStatus = "unreleased";
             break;
           case "Released":
@@ -1575,7 +1607,7 @@ export class EscrowClient {
     if (missing.length > 0) {
       throw new Error(`Still waiting for authorization from: ${missing.join(", ")}.`);
     }
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -1608,6 +1640,11 @@ export class EscrowClient {
           current_payee: call.currentPayee,
           new_payee: call.newPayee,
         });
+      case "extend_refund_after":
+        return client.extend_refund_after({
+          escrow_id: call.escrowId,
+          new_deadline: call.newDeadline,
+        });
     }
   }
 
@@ -1634,6 +1671,38 @@ export class EscrowClient {
         }
       }
       throw error;
+    }
+    if (call.method === "extend_refund_after") {
+      // Same order as contracts/escrow/src/refund_extension.rs: status,
+      // deadline rules, threshold, then both signatures.
+      if (escrow.status !== "Funded") {
+        return fail("NotFunded", `escrow ${call.escrowId} is ${escrow.status}, not Funded.`);
+      }
+      const currentDeadline = escrow.refundAfter;
+      if (currentDeadline === undefined) {
+        return fail("InvalidRefundExtension", "the escrow has no refund deadline to extend.");
+      }
+      if (call.newDeadline <= currentDeadline) {
+        return fail(
+          "InvalidRefundExtension",
+          `newDeadline (${call.newDeadline}) must be later than the current refundAfter (${currentDeadline}).`,
+        );
+      }
+      const now = (await this.getLedgerTime()).closeTime;
+      if (now >= currentDeadline) {
+        return fail("InvalidRefundExtension", `refundAfter (${currentDeadline}) has already passed.`);
+      }
+      if (escrow.threshold !== 1) {
+        return fail("ThresholdNotMet", "only a single-releaser escrow can extend its refund deadline.");
+      }
+      if (call.payer !== escrow.payer) {
+        return fail("Unauthorized", "only the escrow's payer can call extend_refund_after.");
+      }
+      const releaser = escrow.releasers[0];
+      if (releaser === undefined || (releaser !== escrow.payer && call.releaser !== releaser)) {
+        return fail("Unauthorized", "only the escrow's releaser can call extend_refund_after.");
+      }
+      return;
     }
     // Same order as the contract, so the error matches what it would return.
     const [party, expected] =
@@ -1884,6 +1953,63 @@ export class EscrowClient {
       { address: payer },
     );
     return { txHash: sent.sendTransactionResponse!.hash };
+  }
+
+  /**
+   * Creates a pooled escrow whose fully funded amount can be released only
+   * with `threshold` approvals from `releasers`. Creation moves no tokens;
+   * contributors fund the pool with `contribute`. `fundingDeadline` must be
+   * later than the latest ledger close time. Returns the new escrow id and
+   * transaction hash.
+   */
+  async createPooledQuorumEscrow(
+    params: CreatePooledQuorumEscrowParams,
+  ): Promise<{ escrowId: bigint; txHash: string }> {
+    if (utf8ByteLength(params.conditionRef) > MAX_CONDITION_REF_LENGTH) {
+      throw new ContractError(
+        7,
+        `ConditionRefTooLong (error 7): conditionRef must be at most ${MAX_CONDITION_REF_LENGTH} bytes, got ${utf8ByteLength(params.conditionRef)}`,
+      );
+    }
+    const releaserFailure = releaserSetFailure(params.releasers, params.threshold);
+    if (releaserFailure) {
+      throw new ContractError(
+        releaserFailure.code,
+        `${releaserFailure.name} (error ${releaserFailure.code}): ${releaserFailure.message}`,
+      );
+    }
+    if (params.fundingTarget <= 0n) {
+      throw new ContractError(
+        2,
+        `InvalidAmount (error 2): fundingTarget must be a positive raw amount, got ${params.fundingTarget}`,
+      );
+    }
+    const ledgerTime = await this.getLedgerTime({ maxAgeMs: 0 });
+    if (params.fundingDeadline <= ledgerTime.closeTime) {
+      throw new ContractError(
+        34,
+        `InvalidFundingDeadline (error 34): fundingDeadline must be later than the latest ledger close time (${ledgerTime.closeTime}), got ${params.fundingDeadline}`,
+      );
+    }
+
+    const createArgs = {
+      creator: signerAddress(params.creator),
+      payee: params.payee,
+      token: params.token,
+      funding_target: params.fundingTarget,
+      condition_ref: params.conditionRef,
+      releasers: params.releasers,
+      threshold: params.threshold,
+      funding_deadline: params.fundingDeadline,
+    };
+    const client = this.contractClient(params.creator);
+    const sent = await this.invoke(
+      "create_pooled_quorum_escrow",
+      undefined,
+      () => client.create_pooled_quorum_escrow(createArgs),
+      { address: createArgs.creator },
+    );
+    return { escrowId: sent.result.unwrap(), txHash: sent.sendTransactionResponse!.hash };
   }
 
   /**
@@ -2293,7 +2419,7 @@ export class EscrowClient {
           });
           try {
             const tx = await client.create_escrows({ payer: payerAddr, items: chunkItems });
-            const sent = await tx.signAndSend();
+            const sent = assertTransactionSucceeded(await tx.signAndSend());
             const ids = tx.result.unwrap();
             const txHash = sent.sendTransactionResponse?.hash ?? "";
             for (let i = 0; i < chunkIndices.length; i++) {
@@ -2416,7 +2542,7 @@ export class EscrowClient {
           });
           try {
             const tx = await client.settle_many({ caller: callerAddr, ops: chunkOps });
-            const sent = await tx.signAndSend();
+            const sent = assertTransactionSucceeded(await tx.signAndSend());
             const outcomes = tx.result.unwrap();
             const txHash = sent.sendTransactionResponse?.hash ?? "";
             for (let i = 0; i < chunkIndices.length; i++) {
@@ -2835,7 +2961,7 @@ export class EscrowClient {
     await this.ensureNetworkVerified();
     const client = this.contractClient(relayer);
     const tx = client.txFromJSON<Result<void>>(authorization.transaction);
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -2895,12 +3021,100 @@ export class EscrowClient {
   }
 
   /**
-   * Signs `signer`'s own auth entry in a prepared rotation and nothing else:
-   * no other party's entry and not the envelope. Refuses if the entry
-   * authorizes anything but a single `rotate_releaser` on this contract, if
-   * `signer` has no unsigned entry, or if the authorization has expired
-   * (`AuthorizationExpiredError`). Parties can sign the same prepared copy in
-   * turn or separate copies in parallel; {@link submitRotation} merges them.
+   * Prepares an M-of-N releaser rotation (issue #536). The approvers must be
+   * distinct current releasers and meet the escrow threshold. The outgoing
+   * releaser remains eligible to approve this rotation. The payer must also
+   * authorize unless included among the approvers.
+   *
+   * Validates the escrow and all membership constraints before simulation.
+   * The resulting authorization uses the same sign → submit flow as
+   * {@link prepareRotateReleaser}.
+   */
+  async prepareRotateReleaserWithApprovals(
+    params: PrepareRotateReleaserWithApprovalsParams,
+  ): Promise<RotationAuthorization> {
+    const authValidForLedgers = params.authValidForLedgers ?? ROTATION_AUTH_TTL_LEDGERS;
+    assertLedgerWindow("authValidForLedgers", authValidForLedgers);
+
+    if (params.approvers.length === 0) {
+      throw new RotationPreconditionError("InsufficientApprovers", "At least one releaser approval is required.");
+    }
+
+    const approverAddresses = params.approvers.map(signerAddress);
+    if (new Set(approverAddresses).size !== approverAddresses.length) {
+      throw new RotationPreconditionError("DuplicateApprovers", "Each releaser may approve the rotation only once.");
+    }
+
+    const escrow = await this.getEscrow(params.escrowId);
+    if (escrow.status !== "Funded") {
+      throw new RotationPreconditionError(
+        "NotFunded",
+        `Escrow ${params.escrowId} is ${escrow.status}; only a Funded escrow can rotate its releasers.`,
+      );
+    }
+    if (escrow.releasers.length < 2 || escrow.threshold < 1 || escrow.threshold > escrow.releasers.length) {
+      throw new RotationPreconditionError(
+        "NotQuorum",
+        `Escrow ${params.escrowId} does not have a valid multi-member releaser set.`,
+      );
+    }
+    if (!escrow.releasers.includes(params.oldReleaser)) {
+      throw new RotationPreconditionError(
+        "OldReleaserNotMember",
+        "The releaser being replaced is not a current member of this escrow.",
+      );
+    }
+    if (approverAddresses.length < escrow.threshold) {
+      throw new RotationPreconditionError(
+        "InsufficientApprovers",
+        `This escrow requires ${escrow.threshold} distinct releaser approvals.`,
+      );
+    }
+    for (const address of approverAddresses) {
+      if (!escrow.releasers.includes(address)) {
+        throw new RotationPreconditionError(
+          "ApproverNotMember",
+          `${address} is not a current releaser of this escrow.`,
+        );
+      }
+    }
+    if (escrow.releasers.includes(params.newReleaser)) {
+      throw new RotationPreconditionError(
+        "NewReleaserAlreadyMember",
+        "The new releaser is already a member of this escrow.",
+      );
+    }
+    if (params.newReleaser === escrow.payee) {
+      throw new RotationPreconditionError("NewReleaserIsPayee", "The new releaser cannot be the escrow's payee.");
+    }
+    if (params.newReleaser === this.contractId) {
+      throw new RotationPreconditionError("NewReleaserIsContract", "The new releaser cannot be the escrow contract.");
+    }
+
+    const tx = await this.publicContractClient(params.source).rotate_releaser_with_approvals({
+      escrow_id: params.escrowId,
+      approvers: approverAddresses,
+      old_releaser: params.oldReleaser,
+      new_releaser: params.newReleaser,
+    });
+    if (tx.isReadCall) {
+      throw new Error("rotate_releaser_with_approvals was simulated as a read call; no transaction was assembled.");
+    }
+
+    const latest = await this.rpc.getLatestLedger();
+    return {
+      transaction: tx.toJSON(),
+      expiresAtLedger: latest.sequence + authValidForLedgers,
+      pendingSigners: tx.needsNonInvokerSigningBy(),
+    };
+  }
+
+  /**
+   * Signs `signer`'s own auth entry in a prepared releaser rotation and
+   * nothing else. Refuses unsupported invocations, missing unsigned entries,
+   * or expired authorizations (`AuthorizationExpiredError`). Each required
+   * signer can sign the same copy in turn or separate copies in parallel;
+   * {@link submitRotation} merges them.
    */
   async signRotationAuth(authorization: RotationAuthorization, signer: EscrowSigner): Promise<RotationAuthorization> {
     parseRotationTransaction(authorization);
@@ -2928,12 +3142,10 @@ export class EscrowClient {
   }
 
   /**
-   * Merges the signed copies of a rotation, signs the envelope as `submitter`
-   * (the `source` given to {@link prepareRotateReleaser}) and submits it. The
-   * submitter needs neither the releaser's nor the payer's key. Checks the
-   * expiration ledger first and throws `AuthorizationExpiredError` once it
-   * has passed, and throws {@link RotationAuthorizationError} if any party's
-   * entry is still unsigned. Returns the transaction hash.
+   * Merges signed copies of a prepared releaser rotation and submits the
+   * transaction using `submitter`. The submitter needs neither the releasers'
+   * nor the payer's key. Checks expiry and rejects any missing required
+   * authorization. Returns the transaction hash.
    */
   async submitRotation(
     authorizations: RotationAuthorization | RotationAuthorization[],
@@ -2953,7 +3165,7 @@ export class EscrowClient {
     if (missing.length > 0) {
       throw new RotationAuthorizationError(`The rotation still needs auth from: ${missing.join(", ")}.`);
     }
-    const sent = await tx.signAndSend();
+    const sent = assertTransactionSucceeded(await tx.signAndSend());
     sent.result.unwrap();
     return { txHash: sent.sendTransactionResponse!.hash };
   }
@@ -3231,6 +3443,14 @@ export class EscrowClient {
   async extendRefundAfter(params: ExtendRefundAfterParams): Promise<{ txHash: string }> {
     const payer = signerAddress(params.payer);
     const releaser = signerAddress(params.releaser);
+    const call: LifecycleCall = {
+      method: "extend_refund_after",
+      escrowId: params.escrowId,
+      payer,
+      releaser,
+      newDeadline: params.newDeadline,
+    };
+    if (params.checkPreconditions !== false) await this.checkLifecycleCall(call);
     const client = this.contractClient(params.payer);
     const sent = await this.invoke(
       "extend_refund_after",

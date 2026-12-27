@@ -1,0 +1,10 @@
+{
+  "total": {
+    "gzipBytes": 144000,
+    "rawBytes": 528000
+  },
+  "sdkOnly": {
+    "gzipBytes": 54000,
+    "rawBytes": 175000
+  }
+}

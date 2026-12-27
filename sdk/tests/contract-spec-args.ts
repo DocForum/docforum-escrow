@@ -25,6 +25,7 @@ const RUST_TO_SCV: Record<string, string> = {
   u32: "scvU32",
   bool: "scvBool",
   String: "scvString",
+  "Vec<Address>": "scvVec",
 };
 
 /** `[name, rustType]` for each argument of `fn` in contract-spec.json, `env` excluded. */

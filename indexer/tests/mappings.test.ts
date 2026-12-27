@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
 import type { SorobanEvent } from "@subql/types-stellar";
+import { SUBSCRIBED_TOPICS } from "../src/topics.js";
+import {
+  assertAllGoldenTopicsAccountedFor,
+  listGoldenEventSnapshots,
+  loadSnapshotEvents,
+} from "./golden-snapshots.js";
 
 // In-memory fakes for the generated SubQuery entities. The mapping imports them
 // through src/entities, which is mocked here, so these tests need no codegen,
@@ -9,6 +15,8 @@ import type { SorobanEvent } from "@subql/types-stellar";
 const store = vi.hoisted(() => ({
   escrows: new Map<string, Record<string, unknown>>(),
   events: [] as Record<string, unknown>[],
+  schedules: new Map<string, Record<string, unknown>>(),
+  periods: new Map<string, Record<string, unknown>>(),
 }));
 
 vi.mock("../src/entities", () => {
@@ -33,18 +41,67 @@ vi.mock("../src/entities", () => {
     action: string;
     transactionHash: string;
     ledger: bigint;
-    constructor(id: string, escrowId: bigint, action: string, transactionHash: string, ledger: bigint) {
+    timestamp: Date;
+    constructor(id: string, escrowId: bigint, action: string, transactionHash: string, ledger: bigint, timestamp: Date) {
       this.id = id;
       this.escrowId = escrowId;
       this.action = action;
       this.transactionHash = transactionHash;
       this.ledger = ledger;
+      this.timestamp = timestamp;
     }
     async save(): Promise<void> {
       store.events.push({ ...this });
     }
   }
-  return { Escrow, EscrowEvent };
+  class RecurringSchedule {
+    id: string;
+    constructor(
+      id: string,
+      public scheduleId?: bigint,
+      public payer?: string,
+      public payee?: string,
+      public token?: string,
+      public amount?: bigint,
+      public periodSeconds?: bigint,
+      public totalPeriods?: bigint,
+      public periodsFunded?: bigint,
+      public nextDue?: bigint,
+      public cancelled?: boolean,
+      public updatedLedger?: bigint,
+    ) {
+      this.id = id;
+    }
+    static async get(id: string): Promise<RecurringSchedule | undefined> {
+      const saved = store.schedules.get(id);
+      if (!saved) return undefined;
+      return Object.assign(new RecurringSchedule(id), saved);
+    }
+    async save(): Promise<void> {
+      store.schedules.set(this.id, { ...this });
+    }
+  }
+  class SchedulePeriod {
+    id: string;
+    constructor(
+      id: string,
+      public escrowId?: bigint,
+      public scheduleId?: bigint,
+      public period?: bigint,
+      public ledger?: bigint,
+    ) {
+      this.id = id;
+    }
+    static async get(id: string): Promise<SchedulePeriod | undefined> {
+      const saved = store.periods.get(id);
+      if (!saved) return undefined;
+      return Object.assign(new SchedulePeriod(id), saved);
+    }
+    async save(): Promise<void> {
+      store.periods.set(this.id, { ...this });
+    }
+  }
+  return { Escrow, EscrowEvent, RecurringSchedule, SchedulePeriod };
 });
 
 const { handleEscrowEvent } = await import("../src/mappings/index.js");
@@ -103,7 +160,9 @@ function snapshotValue(fields: SnapshotFields = {}, options: { withFee?: boolean
   return vec(parts);
 }
 
-function event(topic: unknown[], value: xdr.ScVal, ledger = 100): SorobanEvent {
+const CLOSE_TIME = "2026-01-01T00:00:00Z";
+
+function event(topic: unknown[], value: xdr.ScVal, ledger = 100, ledgerClosedAt = CLOSE_TIME): SorobanEvent {
   return {
     type: "contract",
     contractId: CONTRACT_ID,
@@ -113,6 +172,7 @@ function event(topic: unknown[], value: xdr.ScVal, ledger = 100): SorobanEvent {
     value,
     txHash: `tx-${ledger}`,
     id: `${ledger}-0`,
+    ledgerClosedAt,
     // SubQuery resolves the event's ledger to a full block record.
     ledger: { sequence: ledger },
   } as unknown as SorobanEvent;
@@ -147,9 +207,29 @@ function seedEscrow(id: bigint, overrides: Record<string, unknown> = {}): void {
   });
 }
 
+/** `("schedule", action, schedule_id)` with the payload `recurring.rs` publishes. */
+const scheduleEvent = (action: string, id: bigint, values: xdr.ScVal[], ledger = 100) =>
+  event(["schedule", action, id], vec(values), ledger);
+
+const scheduleCreated = (id: bigint, ledger = 100) =>
+  scheduleEvent(
+    "created",
+    id,
+    [address(PAYER), address(PAYEE), address(TOKEN), i128(250n), u64(2_592_000n), u32(12), u64(1_800_000_000n)],
+    ledger,
+  );
+
+const scheduleFunded = (id: bigint, escrowId: bigint, periodsFunded: number, nextDue: bigint, ledger = 100) =>
+  scheduleEvent("funded", id, [u64(escrowId), u32(periodsFunded), u64(nextDue)], ledger);
+
+const scheduleCancel = (id: bigint, periodsFunded: number, ledger = 100) =>
+  scheduleEvent("cancel", id, [address(PAYER), u32(periodsFunded)], ledger);
+
 beforeEach(() => {
   store.escrows.clear();
   store.events.length = 0;
+  store.schedules.clear();
+  store.periods.clear();
 });
 
 describe("ESCROW snapshots", () => {
@@ -170,7 +250,30 @@ describe("ESCROW snapshots", () => {
       feeBps: 25n,
     });
     expect(store.events).toHaveLength(1);
-    expect(store.events[0]).toMatchObject({ escrowId: 1n, action: "created", ledger: 100n });
+    expect(store.events[0]).toMatchObject({
+      escrowId: 1n,
+      action: "created",
+      ledger: 100n,
+      timestamp: new Date(CLOSE_TIME),
+    });
+  });
+
+  it("records the event timestamp from the ledger close time", async () => {
+    await handleEscrowEvent(event(["ESCROW", "released", 4n], snapshotValue({ status: "Released" }), 120, "2026-02-03T04:05:06Z"));
+
+    expect(store.events.at(-1)).toMatchObject({
+      escrowId: 4n,
+      action: "released",
+      ledger: 120n,
+      timestamp: new Date("2026-02-03T04:05:06Z"),
+    });
+  });
+
+  it("skips history recording when the ledger close time is missing or invalid", async () => {
+    await handleEscrowEvent(event(["ESCROW", "created", 5n], snapshotValue(), 100, ""));
+    await handleEscrowEvent(event(["ESCROW", "created", 6n], snapshotValue(), 100, "not-a-date"));
+
+    expect(store.events).toHaveLength(0);
   });
 
   it("indexes the older 12-field layout as fee-free", async () => {
@@ -180,6 +283,13 @@ describe("ESCROW snapshots", () => {
     expect(record).toMatchObject({ amount: 4_200n, status: "Released" });
     expect(record?.feeRecipient).toBeUndefined();
     expect(record?.feeBps).toBeUndefined();
+  });
+
+  it("indexes the cancelled lifecycle action", async () => {
+    await handleEscrowEvent(event(["ESCROW", "cancelled", 7n], snapshotValue({ status: "Cancelled" }), 125));
+
+    expect(store.escrows.get("7")).toMatchObject({ status: "Cancelled", updatedLedger: 125n });
+    expect(store.events.at(-1)).toMatchObject({ escrowId: 7n, action: "cancelled", ledger: 125n });
   });
 
   it("ignores unknown lifecycle actions and malformed payloads", async () => {
@@ -202,7 +312,11 @@ describe("non-lifecycle events", () => {
       releasers: [RELEASER],
       updatedLedger: 101n,
     });
-    expect(store.events.at(-1)).toMatchObject({ action: "pay_xfer", escrowId: 10n });
+    expect(store.events.at(-1)).toMatchObject({
+      action: "pay_xfer",
+      escrowId: 10n,
+      timestamp: new Date(CLOSE_TIME),
+    });
   });
 
   it("applies rotate to the releaser set", async () => {
@@ -274,5 +388,370 @@ describe("non-lifecycle events", () => {
     await handleEscrowEvent(partial("contrib", 17n, [address(PAYER), i128(500n)]));
 
     expect(store.escrows.get("17")).toMatchObject({ amount: 1_000n, updatedLedger: 100n });
+  });
+});
+
+describe("recurring schedules", () => {
+  it("stores a created schedule with nothing funded yet", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+
+    expect(store.schedules.get("7")).toEqual({
+      id: "7",
+      scheduleId: 7n,
+      payer: PAYER,
+      payee: PAYEE,
+      token: TOKEN,
+      amount: 250n,
+      periodSeconds: 2_592_000n,
+      totalPeriods: 12n,
+      periodsFunded: 0n,
+      nextDue: 1_800_000_000n,
+      cancelled: false,
+      updatedLedger: 200n,
+    });
+    // The created payload has no condition_ref, so none is stored.
+    expect(store.schedules.get("7")).not.toHaveProperty("conditionRef");
+    // Schedule events are not escrow transitions.
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("links the period escrow when its snapshot comes first in the ledger", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    // fund_next publishes the period escrow's snapshot, then `funded`, in one transaction.
+    await handleEscrowEvent(snapshot(40n, { amount: 250n }, 300));
+    await handleEscrowEvent(scheduleFunded(7n, 40n, 1, 1_802_592_000n, 300));
+
+    expect(store.escrows.get("40")).toMatchObject({ scheduleId: 7n, amount: 250n, updatedLedger: 300n });
+    expect(store.schedules.get("7")).toMatchObject({
+      periodsFunded: 1n,
+      nextDue: 1_802_592_000n,
+      updatedLedger: 300n,
+    });
+    expect(store.periods.get("40")).toMatchObject({ escrowId: 40n, scheduleId: 7n, period: 1n, ledger: 300n });
+  });
+
+  it("links the period escrow when the funded event comes first in the ledger", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    await handleEscrowEvent(scheduleFunded(7n, 41n, 1, 1_802_592_000n, 300));
+    await handleEscrowEvent(snapshot(41n, { amount: 250n }, 300));
+    // An escrow that is not a schedule period stays unlinked.
+    await handleEscrowEvent(snapshot(42n, {}, 300));
+
+    expect(store.escrows.get("41")).toMatchObject({ scheduleId: 7n, amount: 250n, updatedLedger: 300n });
+    expect(store.escrows.get("42")?.scheduleId).toBeUndefined();
+    expect(store.schedules.get("7")).toMatchObject({ periodsFunded: 1n, nextDue: 1_802_592_000n });
+  });
+
+  it("keeps the link through the period escrow's later snapshots", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    await handleEscrowEvent(snapshot(43n, {}, 300));
+    await handleEscrowEvent(scheduleFunded(7n, 43n, 1, 1_802_592_000n, 300));
+    await handleEscrowEvent(event(["ESCROW", "released", 43n], snapshotValue({ status: "Released" }), 310));
+
+    expect(store.escrows.get("43")).toMatchObject({ scheduleId: 7n, status: "Released", updatedLedger: 310n });
+  });
+
+  it("never lets an older funded event rewind the schedule", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    await handleEscrowEvent(scheduleFunded(7n, 51n, 2, 1_805_184_000n, 400));
+    // Period 1, delivered late (a replay or out-of-order delivery).
+    await handleEscrowEvent(scheduleFunded(7n, 50n, 1, 1_802_592_000n, 300));
+
+    expect(store.schedules.get("7")).toMatchObject({
+      periodsFunded: 2n,
+      nextDue: 1_805_184_000n,
+      updatedLedger: 400n,
+    });
+    // Both period escrows are still linked to the schedule.
+    expect(store.periods.get("50")).toMatchObject({ scheduleId: 7n, period: 1n });
+    expect(store.periods.get("51")).toMatchObject({ scheduleId: 7n, period: 2n });
+  });
+
+  it("orders two funded events in one ledger by periods_funded", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    // A late keeper can fund two due periods in the same ledger.
+    await handleEscrowEvent(scheduleFunded(7n, 53n, 2, 1_805_184_000n, 400));
+    await handleEscrowEvent(scheduleFunded(7n, 52n, 1, 1_802_592_000n, 400));
+
+    expect(store.schedules.get("7")).toMatchObject({ periodsFunded: 2n, nextDue: 1_805_184_000n });
+  });
+
+  it("marks a cancelled schedule and leaves its period escrows alone", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    await handleEscrowEvent(snapshot(60n, {}, 300));
+    await handleEscrowEvent(scheduleFunded(7n, 60n, 1, 1_802_592_000n, 300));
+    await handleEscrowEvent(scheduleCancel(7n, 1, 500));
+
+    expect(store.schedules.get("7")).toMatchObject({
+      cancelled: true,
+      periodsFunded: 1n,
+      nextDue: 1_802_592_000n,
+      updatedLedger: 500n,
+    });
+    expect(store.escrows.get("60")).toMatchObject({ scheduleId: 7n, status: "Funded", updatedLedger: 300n });
+  });
+
+  it("does not rewind a schedule when its created event is replayed", async () => {
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+    await handleEscrowEvent(scheduleFunded(7n, 70n, 1, 1_802_592_000n, 300));
+    await handleEscrowEvent(scheduleCancel(7n, 1, 400));
+    await handleEscrowEvent(scheduleCreated(7n, 200));
+
+    expect(store.schedules.get("7")).toMatchObject({ periodsFunded: 1n, cancelled: true, updatedLedger: 400n });
+  });
+
+  it("links period escrows of a schedule created before the start ledger", async () => {
+    await handleEscrowEvent(scheduleFunded(8n, 80n, 3, 1_807_776_000n, 300));
+    await handleEscrowEvent(snapshot(80n, {}, 300));
+    await handleEscrowEvent(scheduleCancel(8n, 3, 400));
+
+    // No schedule record to update, but the period escrow is new and indexed.
+    expect(store.schedules.size).toBe(0);
+    expect(store.escrows.get("80")).toMatchObject({ scheduleId: 8n });
+  });
+
+  it("ignores malformed schedule payloads", async () => {
+    await handleEscrowEvent(
+      scheduleEvent("created", 9n, [address(PAYER), address(PAYEE), address(TOKEN), i128(250n), u64(60n), u32(3)]),
+    );
+    expect(store.schedules.size).toBe(0);
+
+    await handleEscrowEvent(scheduleCreated(9n, 100));
+    await handleEscrowEvent(scheduleEvent("funded", 9n, [u64(90n), u32(1)], 101));
+    await handleEscrowEvent(scheduleEvent("cancel", 9n, [address(PAYER)], 102));
+    await handleEscrowEvent(scheduleEvent("unknown", 9n, [u32(1)], 103));
+
+    expect(store.schedules.get("9")).toMatchObject({ periodsFunded: 0n, cancelled: false, updatedLedger: 100n });
+    expect(store.periods.size).toBe(0);
+  });
+});
+
+/**
+ * Topics emitted by committed `golden_*_event.1.json` snapshots that the
+ * indexer deliberately does not subscribe to in `indexer/project.ts`.
+ * Every entry explains why the indexer ignores it; any other unsubscribed
+ * golden topic fails the coverage check below.
+ */
+const DELIBERATELY_IGNORED_TOPICS: Readonly<Record<string, string>> = {
+  // Contract-level emergency pause toggle; not tied to an Escrow or RecurringSchedule entity.
+  paused: "Contract-level emergency pause state is not stored in Escrow or RecurringSchedule entities.",
+  // Contract-level emergency unpause toggle; not tied to an Escrow or RecurringSchedule entity.
+  unpaused: "Contract-level emergency unpause state is not stored in Escrow or RecurringSchedule entities.",
+  // Voluntary payee refund publishes an ("ESCROW", "refunded", id) lifecycle snapshot right before
+  // `payee_refunded`, so the Escrow entity is already updated to status Refunded.
+  payee_refunded:
+    "Voluntary payee refunds also emit an ESCROW/refunded lifecycle snapshot, which updates the Escrow entity.",
+};
+
+describe("contract golden snapshots (issue #615)", () => {
+  it("fails if any golden_*_event snapshot emits a topic the indexer neither subscribes to nor explicitly ignores", () => {
+    const files = listGoldenEventSnapshots();
+    expect(files.length).toBeGreaterThan(0);
+
+    const loaded = files.map((filename) => ({
+      filename,
+      events: loadSnapshotEvents(filename),
+    }));
+
+    assertAllGoldenTopicsAccountedFor(loaded, SUBSCRIBED_TOPICS, DELIBERATELY_IGNORED_TOPICS);
+  });
+
+  it("reports a clear error when a golden snapshot introduces an unsubscribed topic", () => {
+    const unsubscribedEvent = event(["brand_new_event", 0n], vec([u32(1)]), 200);
+    expect(() =>
+      assertAllGoldenTopicsAccountedFor(
+        [{ filename: "golden_brand_new_event.1.json", events: [unsubscribedEvent] }],
+        SUBSCRIBED_TOPICS,
+        DELIBERATELY_IGNORED_TOPICS,
+      ),
+    ).toThrow(/golden_brand_new_event\.1\.json.*brand_new_event/);
+  });
+
+  describe("lifecycle snapshots (one per committed action)", () => {
+    // contracts/escrow/tests/events.rs currently commits lifecycle snapshots for
+    // `created`, `released` and `refunded` (no test snapshot ends on `cancel`).
+    it("indexes create_emits_one_event_with_correct_topic_and_payload.1.json (created)", async () => {
+      const events = loadSnapshotEvents("create_emits_one_event_with_correct_topic_and_payload.1.json", { ledger: 200 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        escrowId: 0n,
+        payer: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+        payee: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+        token: "CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL",
+        amount: 300n,
+        conditionRef: "opaque-ref",
+        releasers: ["CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"],
+        threshold: 1n,
+        notifyPayee: false,
+        requiresAcceptance: false,
+        status: "Funded",
+        updatedLedger: 200n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "created", ledger: 200n });
+    });
+
+    it("indexes release_emits_event_with_correct_topic_and_payload.1.json (released)", async () => {
+      const events = loadSnapshotEvents("release_emits_event_with_correct_topic_and_payload.1.json", { ledger: 201 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        escrowId: 0n,
+        amount: 300n,
+        status: "Released",
+        updatedLedger: 201n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "released", ledger: 201n });
+    });
+
+    it("indexes refund_emits_event_with_correct_topic_and_payload.1.json (refunded)", async () => {
+      const events = loadSnapshotEvents("refund_emits_event_with_correct_topic_and_payload.1.json", { ledger: 202 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        escrowId: 0n,
+        amount: 300n,
+        status: "Refunded",
+        updatedLedger: 202n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "refunded", ledger: 202n });
+    });
+  });
+
+  describe("golden_*_event snapshots", () => {
+    it("applies golden_accepted_event.1.json", async () => {
+      seedEscrow(0n, { requiresAcceptance: true, acceptedAt: undefined, updatedLedger: 100n });
+      const events = loadSnapshotEvents("golden_accepted_event.1.json", { ledger: 210 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        acceptedAt: 1_234n,
+        updatedLedger: 210n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "accepted", ledger: 210n });
+    });
+
+    it("applies golden_top_up_event.1.json", async () => {
+      seedEscrow(0n, { amount: 300n, updatedLedger: 100n });
+      const events = loadSnapshotEvents("golden_top_up_event.1.json", { ledger: 211 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        amount: 500n,
+        updatedLedger: 211n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "top_up", ledger: 211n });
+    });
+
+    it("applies golden_rotate_event.1.json", async () => {
+      seedEscrow(0n, {
+        releasers: ["CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"],
+        updatedLedger: 100n,
+      });
+      const events = loadSnapshotEvents("golden_rotate_event.1.json", { ledger: 212 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        releasers: ["CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5"],
+        updatedLedger: 212n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "rotate", ledger: 212n });
+    });
+
+    it("applies golden_pay_xfer_event.1.json", async () => {
+      seedEscrow(0n, {
+        payee: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+        updatedLedger: 100n,
+      });
+      const events = loadSnapshotEvents("golden_pay_xfer_event.1.json", { ledger: 213 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        payee: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5",
+        updatedLedger: 213n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "pay_xfer", ledger: 213n });
+    });
+
+    it("applies golden_contrib_event.1.json", async () => {
+      seedEscrow(0n, { amount: 30n, updatedLedger: 100n });
+      const events = loadSnapshotEvents("golden_contrib_event.1.json", { ledger: 214 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        amount: 55n,
+        updatedLedger: 214n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "contrib", ledger: 214n });
+    });
+
+    it("applies golden_claimed_event.1.json", async () => {
+      seedEscrow(0n, { amount: 55n, updatedLedger: 100n });
+      const events = loadSnapshotEvents("golden_claimed_event.1.json", { ledger: 215 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.get("0")).toMatchObject({
+        amount: 25n,
+        updatedLedger: 215n,
+      });
+      expect(store.events.at(-1)).toMatchObject({ escrowId: 0n, action: "claimed", ledger: 215n });
+    });
+
+    it("applies the lifecycle snapshot in golden_payee_refunded_event.1.json and ignores payee_refunded", async () => {
+      seedEscrow(0n, { amount: 300n, status: "Funded", updatedLedger: 100n });
+      const events = loadSnapshotEvents("golden_payee_refunded_event.1.json", { ledger: 216 });
+      expect(events).toHaveLength(2);
+
+      for (const ev of events) {
+        await handleEscrowEvent(ev);
+      }
+
+      expect(store.escrows.get("0")).toMatchObject({
+        escrowId: 0n,
+        amount: 300n,
+        status: "Refunded",
+        updatedLedger: 216n,
+      });
+      expect(store.events).toHaveLength(1);
+      expect(store.events[0]).toMatchObject({ escrowId: 0n, action: "refunded", ledger: 216n });
+    });
+
+    it("ignores golden_paused_event.1.json without touching escrow records", async () => {
+      const events = loadSnapshotEvents("golden_paused_event.1.json", { ledger: 217 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.size).toBe(0);
+      expect(store.events).toHaveLength(0);
+    });
+
+    it("ignores golden_unpaused_event.1.json without touching escrow records", async () => {
+      const events = loadSnapshotEvents("golden_unpaused_event.1.json", { ledger: 218 });
+      expect(events).toHaveLength(1);
+
+      await handleEscrowEvent(events[0]);
+
+      expect(store.escrows.size).toBe(0);
+      expect(store.events).toHaveLength(0);
+    });
   });
 });

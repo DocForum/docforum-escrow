@@ -4,12 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: create, release, refund, or status
+        description: create, release, refund, show, or status
         required: true
         default: status
       escrow_id:
         description: Existing escrow id for status/release/refund
         required: false
+      contract_id:
+        description: Optional contract id override (defaults to latest testnet deployment in deployments.json)
+        required: false
+      token:
+        description: Token contract id (defaults to testnet XLM SAC)
+        required: false
+        default: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
 
 permissions:
   contents: read
@@ -22,6 +29,33 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Resolve testnet contract id
+        id: contract
+        env:
+          OVERRIDE_CONTRACT_ID: ${{ inputs.contract_id }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const override = (process.env.OVERRIDE_CONTRACT_ID || "").trim();
+            let contractId = override;
+            let source = "workflow_dispatch input";
+            if (!contractId) {
+              const doc = JSON.parse(fs.readFileSync("deployments.json", "utf8"));
+              const testnetRecords = (doc.deployments || []).filter((d) => d.network === "testnet");
+              const latest = testnetRecords[testnetRecords.length - 1];
+              if (!latest || latest.network !== "testnet" || !latest.contractId) {
+                console.error("No valid testnet deployment found in deployments.json");
+                process.exit(1);
+              }
+              contractId = latest.contractId;
+              source = `deployments.json (latest testnet, deployedAt=${latest.deployedAt})`;
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `contract_id=${contractId}\nsource=${source}\n`);
+            fs.appendFileSync(
+              process.env.GITHUB_STEP_SUMMARY,
+              `### Escrow action contract target\n- **Contract ID**: \`${contractId}\`\n- **Source**: ${source}\n`,
+            );
+          '
       - name: Install SDK dependencies
         run: npm --prefix sdk ci
       - name: Install and build the action
@@ -30,11 +64,11 @@ jobs:
         uses: ./action
         with:
           mode: ${{ inputs.mode }}
-          contract-id: CATAUZOJAA6C3G5CK3S3MWQB4OV4PX7GTXBREUNBWRKKKASZEIZV2B6Z
+          contract-id: ${{ steps.contract.outputs.contract_id }}
           escrow-id: ${{ inputs.escrow_id }}
           signer-secret: ${{ secrets.STELLAR_TESTNET_SECRET }}
           payee: ${{ vars.ESCROW_PAYEE }}
-          token: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+          token: ${{ inputs.token }}
           amount: ${{ vars.ESCROW_AMOUNT }}
           condition-ref: github:${{ github.repository }}:${{ github.run_id }}
           releaser: ${{ vars.ESCROW_RELEASER }}

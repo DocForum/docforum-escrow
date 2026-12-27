@@ -1,0 +1,85 @@
+# Local development stack for the DocForum escrow SubQuery indexer.
+#
+# Credentials below (postgres/postgres) are throwaway local-only values; never
+# reuse them in a shared or production environment.
+#
+# Build the project before starting the stack:
+#   DOCFORUM_ESCROW_CONTRACT_ID=<id> DOCFORUM_START_LEDGER=<ledger> npm run codegen
+#   DOCFORUM_ESCROW_CONTRACT_ID=<id> DOCFORUM_START_LEDGER=<ledger> npm run build
+#   DOCFORUM_ESCROW_CONTRACT_ID=<id> DOCFORUM_START_LEDGER=<ledger> docker compose up
+#
+# Network settings default to Stellar testnet. The mainnet guard in
+# src/network.ts still applies inside the container: mainnet passphrases and
+# endpoints are refused unless DOCFORUM_ALLOW_MAINNET=true (exact).
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      # Throwaway local credentials only; do not use outside local development.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  subquery-node:
+    # Pinned to the latest published 6.2.x Docker image (v6.2.0; v6.2.1 is not
+    # yet published on Docker Hub, matching NODE_STELLAR_VERSION in project.ts).
+    image: subquerynetwork/subql-node-stellar:v6.2.0@sha256:b8cb989e736cc27676a1689a02a4ab6ef8d15600197cc9d11f7e52c1b670cbb4
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    environment:
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DOCFORUM_ESCROW_CONTRACT_ID: ${DOCFORUM_ESCROW_CONTRACT_ID:?Set DOCFORUM_ESCROW_CONTRACT_ID before starting the indexer}
+      DOCFORUM_START_LEDGER: ${DOCFORUM_START_LEDGER:?Set DOCFORUM_START_LEDGER to the contract deployment ledger}
+      DOCFORUM_NETWORK_PASSPHRASE: ${DOCFORUM_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
+      DOCFORUM_HORIZON_URL: ${DOCFORUM_HORIZON_URL:-https://horizon-testnet.stellar.org}
+      DOCFORUM_RPC_URL: ${DOCFORUM_RPC_URL:-https://soroban-testnet.stellar.org}
+      DOCFORUM_ALLOW_MAINNET: ${DOCFORUM_ALLOW_MAINNET:-}
+    volumes:
+      - ./:/app
+    command:
+      - -f=/app
+      - --db-schema=app
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  graphql-engine:
+    # Matches QUERY_VERSION (2.25.0) in project.ts.
+    image: subquerynetwork/subql-query:v2.25.0@sha256:98d034456d7a006530f97dfff5bcfc0a86428ceb37b19ee97e19ff115eb20cd4
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: always
+    environment:
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+    command:
+      - --name=app
+      - --playground
+      - --indexer=http://subquery-node:3000
+
+volumes:
+  postgres_data:
