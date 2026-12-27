@@ -1,0 +1,1 @@
+Issue #38 (Phase E5): payouts return `PoolInsufficient` instead of an opaque token error when the contract's token balance no longer covers the amount (a clawback or rebasing token). The escrow stays `Funded` and can settle once the pool is restored. The clawback test covers `release`, `refund`, `settle` and recovery.
