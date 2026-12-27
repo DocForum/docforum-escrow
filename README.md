@@ -511,7 +511,7 @@ with the GitHub CLI:
 gh attestation verify docforum_escrow.wasm -R DocForum/docforum-escrow
 ```
 
-The SDK tarball attached to an `sdf-v*` release is attested the same way;
+The SDK tarball attached to an `sdk-v*` release is attested the same way;
 verify it with
 `gh attestation verify docforum-escrow-sdk-<version>.tgz -R DocForum/docforum-escrow`.
 `sha256sum -c` still detects corruption in transit;
