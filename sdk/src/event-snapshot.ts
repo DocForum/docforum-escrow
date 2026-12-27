@@ -1,6 +1,6 @@
 /**
  * Decoding for the `ESCROW` lifecycle snapshot payload (issue #291,
- * docs/adr/0016).
+ * docs/adr/0017).
  *
  * Two layouts exist on-chain:
  *

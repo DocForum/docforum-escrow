@@ -97,7 +97,7 @@ func decodeAddressVec(v xdr.ScVal) ([]string, error) {
 }
 
 // eventSchemaV2 is the version a schema-2 ESCROW snapshot leads with
-// (issue #291, docs/adr/0016).
+// (issue #291, docs/adr/0017).
 const eventSchemaV2 = 2
 
 // decodeEventSnapshot decodes an ESCROW lifecycle event's data payload (the

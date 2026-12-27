@@ -3433,7 +3433,7 @@ export class EscrowClient {
       const escrowId = rawId === undefined ? undefined : BigInt(rawId);
       if (params.escrowId !== undefined && escrowId !== params.escrowId) continue;
       if (type && escrowId !== undefined) {
-        // Schema 1 or 2 (issue #291, docs/adr/0016); omitted when the payload
+        // Schema 1 or 2 (issue #291, docs/adr/0017); omitted when the payload
         // matches neither, e.g. a newer schema than this SDK knows.
         const snapshot = decodeEscrowSnapshot(data);
         events.push({ ...base, type, escrowId, ...(snapshot ? { snapshot } : {}) });

@@ -82,7 +82,7 @@ struct Snapshot<'a> {
     status: soroban_sdk::Symbol,
 }
 
-/// Schema-2 `ESCROW` snapshot (docs/adr/0016): the version, then every
+/// Schema-2 `ESCROW` snapshot (docs/adr/0017): the version, then every
 /// `EscrowData` field in its group.
 fn snapshot_v2(env: &Env, s: Snapshot<'_>) -> Val {
     (
@@ -1032,7 +1032,7 @@ fn golden_unpaused_event() {
     );
 }
 
-// ── schema-2 snapshot completeness (issue #291, docs/adr/0016) ──────────────
+// ── schema-2 snapshot completeness (issue #291, docs/adr/0017) ──────────────
 
 /// The topics and data of the one event `contract` emitted in the last call.
 fn only_event(env: &Env, contract: &Address) -> (Vec<Val>, Val) {

@@ -169,7 +169,7 @@ interface SnapshotV2Fields extends SnapshotFields {
   extra?: xdr.ScVal[];
 }
 
-/** Builds a schema-2 `ESCROW` payload (issue #291, docs/adr/0016). */
+/** Builds a schema-2 `ESCROW` payload (issue #291, docs/adr/0017). */
 function snapshotV2Value(fields: SnapshotV2Fields = {}, version = 2): xdr.ScVal {
   return vec([
     u32(version),

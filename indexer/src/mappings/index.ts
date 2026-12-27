@@ -42,7 +42,7 @@ export async function handleEscrowEvent(event: SorobanEvent): Promise<void> {
   }
 }
 
-/** Schema version a versioned `ESCROW` snapshot leads with (ADR 0016). */
+/** Schema version a versioned `ESCROW` snapshot leads with (ADR 0017). */
 const SNAPSHOT_SCHEMA_V2 = 2;
 
 /** One lifecycle snapshot, decoded from any supported layout. */
@@ -76,7 +76,7 @@ export interface DecodedSnapshot {
  *
  * - schema 1: the unversioned flat tuple of 12 values, or 13 with the nested
  *   `(fee_recipient, fee_bps)` pair (docs/adr/0010). Slot 0 is the payer.
- * - schema 2 (issue #291, docs/adr/0016): `(2, (payer, payee, token, amount,
+ * - schema 2 (issue #291, docs/adr/0017): `(2, (payer, payee, token, amount,
  *   condition_ref, status), (releasers, threshold), (refund_after,
  *   refund_to), (release_not_before, requires_acceptance, accepted_at,
  *   notify_payee), payees, (fee_recipient, fee_bps), attester, spender)`. Trailing

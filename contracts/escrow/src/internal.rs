@@ -575,7 +575,7 @@ impl EscrowContract {
     }
 
     /// Emits a full-state snapshot for indexers: every `EscrowData` field in
-    /// the versioned grouped layout (docs/adr/0016 has the rationale).
+    /// the versioned grouped layout (docs/adr/0017 has the rationale).
     pub(crate) fn publish_state(
         env: &Env,
         action: soroban_sdk::Symbol,
@@ -590,7 +590,7 @@ impl EscrowContract {
             EscrowStatus::PartiallyReleased => soroban_sdk::Symbol::new(env, "PartiallyReleased"),
         };
         // `(payee, bps)` pairs; the ordinary single full share to `payee` is
-        // published empty to stay inside the batch budgets (docs/adr/0016).
+        // published empty to stay inside the batch budgets (docs/adr/0017).
         let mut payees: soroban_sdk::Vec<(Address, u32)> = soroban_sdk::Vec::new(env);
         let single_default = data.payees.len() == 1
             && data

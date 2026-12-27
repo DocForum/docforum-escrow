@@ -1,4 +1,4 @@
-# ADR 0016: Versioned, growable `ESCROW` event snapshot
+# ADR 0017: Versioned, growable `ESCROW` event snapshot
 
 **Status:** Accepted for implementation in issue #291
 

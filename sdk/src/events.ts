@@ -102,7 +102,7 @@ export type EscrowEvent =
       escrowId: bigint;
       /**
        * The escrow state the event published, decoded from either snapshot
-       * layout (docs/adr/0016). Absent when `data` matches neither, such as
+       * layout (docs/adr/0017). Absent when `data` matches neither, such as
        * a schema newer than this SDK; `data` is always kept.
        */
       snapshot?: EscrowSnapshot;

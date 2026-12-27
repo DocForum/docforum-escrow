@@ -14,7 +14,7 @@ type Escrow @entity {
   acceptedAt: BigInt
   feeRecipient: String
   feeBps: BigInt
-  # Carried only by schema-2 `ESCROW` snapshots (issue #291, ADR 0016);
+  # Carried only by schema-2 `ESCROW` snapshots (issue #291, ADR 0017);
   # left unset by older 12/13-field events.
   refundTo: String
   releaseNotBefore: BigInt

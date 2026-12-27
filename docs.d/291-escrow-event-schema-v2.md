@@ -3,7 +3,7 @@ file: ARCHITECTURE_ESSENTIALS.md
 after: 'put sensitive data in it (threat model T9).'
 ---
 
-Schema 2 (issue #291, `docs/adr/0016`) carries every `EscrowData` field:
+Schema 2 (issue #291, `docs/adr/0017`) carries every `EscrowData` field:
 `payees` is a list of `(payee, basis_points)` pairs, empty for the ordinary
 single full share to `payee`, `attester` is `Option<BytesN<32>>` and `spender` (issue #116) is
 `Option<Address>`. A new
