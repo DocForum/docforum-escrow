@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Keypair, xdr } from "@stellar/stellar-sdk";
 import { Server } from "@stellar/stellar-sdk/rpc";
 import { EscrowClient, EventCursorExpiredError } from "../src/index.js";
-import { createdEventFixture, nonLifecycleEventFixtures, unknownEventFixture } from "./fixtures/events.js";
+import { createdEventFixture, nonLifecycleEventFixtures, scheduleEventFixtures, unknownEventFixture } from "./fixtures/events.js";
 
 const contractId = Keypair.random().publicKey();
 const client = new EscrowClient({ contractId, rpcUrl: "https://rpc.example.test" });
@@ -27,6 +27,9 @@ const toRpcEvent = (recorded: RecordedEvent) => ({
 });
 const nonLifecycle = Object.values(nonLifecycleEventFixtures);
 const nonLifecycleResponse = { ...response, events: nonLifecycle.map((f) => toRpcEvent(f.raw)) };
+
+const scheduleFixtures = Object.values(scheduleEventFixtures);
+const scheduleResponse = { ...response, events: scheduleFixtures.map((f) => toRpcEvent(f.raw)) };
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -82,10 +85,57 @@ describe("EscrowClient event history", () => {
   });
 
   it("does not read a recurring schedule's created event as an escrow creation", async () => {
+    // Malformed payload (a bare integer): it stays `unknown`, never a lifecycle
+    // `created`, and its schedule id is never reported as an escrow id.
     const scheduleCreated = { ...fixture, topic: [xdr.ScVal.scvSymbol("schedule"), xdr.ScVal.scvSymbol("created"), xdr.ScVal.scvU64(new xdr.Uint64(4n))] };
     vi.spyOn(Server.prototype, "getEvents").mockResolvedValue({ ...response, events: [scheduleCreated] } as never);
     const page = await client.getEvents({ cursor: "resume" });
-    expect(page.events[0]).toMatchObject({ type: "unknown", eventName: "schedule", escrowId: 4n });
+    expect(page.events[0]).toMatchObject({ type: "unknown", eventName: "schedule" });
+    expect(page.events[0].escrowId).toBeUndefined();
+  });
+
+  it.each(scheduleFixtures.map((f) => [f.expected.type, f] as const))("decodes a recorded %s event into its typed variant", async (_type, f) => {
+    vi.spyOn(Server.prototype, "getEvents").mockResolvedValue({ ...response, events: [toRpcEvent(f.raw)] } as never);
+    const page = await client.getEvents({ cursor: "resume" });
+    expect(page.events).toHaveLength(1);
+    expect(page.events[0]).toEqual({ ...f.expected, ledger: f.raw.ledger, cursor: f.raw.id, transactionHash: f.raw.txHash, data: expect.anything() });
+  });
+
+  it("filters schedule events by type", async () => {
+    vi.spyOn(Server.prototype, "getEvents").mockResolvedValue(scheduleResponse as never);
+    const page = await client.getEvents({ cursor: "resume", types: ["scheduleCancelled", "scheduleCreated"] });
+    expect(page.events.map((e) => e.type)).toEqual(["scheduleCreated", "scheduleCancelled"]);
+  });
+
+  it("never matches schedule events when an escrowId filter is set", async () => {
+    // Schedule id 4 and funded escrow id 9 are both present, but neither is an escrow id.
+    vi.spyOn(Server.prototype, "getEvents").mockResolvedValue({ ...scheduleResponse, events: [...scheduleResponse.events, ...nonLifecycleResponse.events] } as never);
+    for (const escrowId of [4n, 9n]) {
+      const page = await client.getEvents({ cursor: "resume", escrowId, types: ["scheduleCreated", "scheduleFunded", "scheduleCancelled"] });
+      expect(page.events).toEqual([]);
+    }
+    const mixed = await client.getEvents({ cursor: "resume", escrowId: 0n });
+    expect(mixed.events.every((e) => !e.type.startsWith("schedule"))).toBe(true);
+  });
+
+  it("falls back to unknown when a schedule event has an unexpected payload", async () => {
+    const malformed = { ...scheduleEventFixtures.scheduleFunded.raw, valueXdr: scheduleEventFixtures.scheduleCancelled.raw.valueXdr };
+    vi.spyOn(Server.prototype, "getEvents").mockResolvedValue({ ...response, events: [toRpcEvent(malformed)] } as never);
+    const page = await client.getEvents({ cursor: "resume" });
+    expect(page.events[0]).toMatchObject({ type: "unknown", eventName: "schedule" });
+  });
+
+  it("delivers only the requested schedule types through subscribe", async () => {
+    vi.spyOn(Server.prototype, "getEvents").mockResolvedValue(scheduleResponse as never);
+    const seen = await new Promise<string[]>((resolve) => {
+      const got: string[] = [];
+      const stop = client.subscribe((event) => {
+        got.push(event.type);
+        stop();
+        resolve(got);
+      }, { cursor: "resume", types: ["scheduleCancelled"], pollIntervalMs: 10 });
+    });
+    expect(seen).toEqual(["scheduleCancelled"]);
   });
 
   it("rejects mixing a cursor with a ledger start", async () => {
