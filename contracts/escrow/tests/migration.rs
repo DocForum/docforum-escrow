@@ -1,8 +1,8 @@
 use docforum_escrow::{Error, EscrowContract, EscrowContractClient, EscrowStatus};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
+    testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, String, Vec,
+    Address, Env, IntoVal, String, Val, Vec,
 };
 
 struct Fixture<'a> {
@@ -240,11 +240,36 @@ fn migration_sources_are_set_once_by_the_admin() {
 }
 
 #[test]
-#[should_panic]
 fn migration_requires_both_party_consents() {
     let env = Env::default();
     let f = fixture(&env);
     let old_id = create(&f);
-    env.mock_auths(&[]);
-    let _ = f.source.export_to(&old_id, &f.destination_id);
+    let args: Vec<Val> = (old_id, f.destination_id.clone()).into_val(&env);
+    let invoke = MockAuthInvoke {
+        contract: &f.source_id,
+        fn_name: "export_to",
+        args,
+        sub_invokes: &[],
+    };
+    let payer = MockAuth {
+        address: &f.payer,
+        invoke: &invoke,
+    };
+    let releaser = MockAuth {
+        address: &f.releaser,
+        invoke: &invoke,
+    };
+
+    // Neither signature, or either one alone, moves nothing.
+    for auths in [&[][..], &[payer.clone()][..], &[releaser.clone()][..]] {
+        env.mock_auths(auths);
+        assert!(f.source.try_export_to(&old_id, &f.destination_id).is_err());
+        assert_eq!(f.source.get_status(&old_id), EscrowStatus::Funded);
+        assert_eq!(f.token.balance(&f.source_id), 300);
+        assert_eq!(f.token.balance(&f.destination_id), 0);
+    }
+
+    env.mock_auths(&[payer, releaser]);
+    f.source.export_to(&old_id, &f.destination_id);
+    assert_eq!(f.token.balance(&f.destination_id), 300);
 }
