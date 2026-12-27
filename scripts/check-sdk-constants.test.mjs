@@ -70,11 +70,15 @@ test('checkMirrored passes when values match', () => {
   const contract = map([
     c('MAX_RELEASERS', 10),
     c('MAX_GET_ESCROWS', 24),
+    c('MAX_BATCH_SIZE', 16),
+    c('MAX_SETTLE_OPS', 12),
     c('MAX_CONDITION_REF_LEN', 64),
   ]);
   const parsed = map([
     ['MAX_RELEASERS', { value: 10, raw: '10', file: 'client.py' }],
     ['MAX_GET_ESCROWS', { value: 24, raw: '24', file: 'client.py' }],
+    ['MAX_BATCH_SIZE', { value: 16, raw: '16', file: 'client.py' }],
+    ['MAX_SETTLE_OPS', { value: 12, raw: '12', file: 'client.py' }],
     ['MAX_CONDITION_REF_LEN', { value: 64, raw: '64', file: 'scval.py' }],
   ]);
   const failures = checkMirrored({
@@ -90,11 +94,15 @@ test('checkMirrored fails on drift', () => {
   const contract = map([
     c('MAX_RELEASERS', 10),
     c('MAX_GET_ESCROWS', 24),
+    c('MAX_BATCH_SIZE', 16),
+    c('MAX_SETTLE_OPS', 12),
     c('MAX_CONDITION_REF_LEN', 64),
   ]);
   const parsed = map([
     ['MAX_RELEASERS', { value: 11, raw: '11', file: 'client.py' }],
     ['MAX_GET_ESCROWS', { value: 24, raw: '24', file: 'client.py' }],
+    ['MAX_BATCH_SIZE', { value: 16, raw: '16', file: 'client.py' }],
+    ['MAX_SETTLE_OPS', { value: 12, raw: '12', file: 'client.py' }],
     ['MAX_CONDITION_REF_LEN', { value: 64, raw: '64', file: 'scval.py' }],
   ]);
   const failures = checkMirrored({
@@ -111,11 +119,15 @@ test('checkMirrored fails when the mirrored constant disappears', () => {
   const contract = map([
     c('MAX_RELEASERS', 10),
     c('MAX_GET_ESCROWS', 24),
+    c('MAX_BATCH_SIZE', 16),
+    c('MAX_SETTLE_OPS', 12),
     c('MAX_CONDITION_REF_LEN', 64),
   ]);
   const parsed = map([
     ['MAX_RELEASERS', { value: 10, raw: '10', file: 'client.py' }],
     ['MAX_GET_ESCROWS', { value: 24, raw: '24', file: 'client.py' }],
+    ['MAX_BATCH_SIZE', { value: 16, raw: '16', file: 'client.py' }],
+    ['MAX_SETTLE_OPS', { value: 12, raw: '12', file: 'client.py' }],
   ]);
   const failures = checkMirrored({
     mirrored: MIRRORED_PYTHON,
@@ -136,19 +148,19 @@ test('checkMirrored fails when the contract constant is missing', () => {
     parsed,
     kind: 'sdk-python',
   });
-  assert.equal(failures.length, 3);
+  assert.equal(failures.length, MIRRORED_PYTHON.length);
   assert.match(failures[0], /contract constant MAX_RELEASERS is missing/);
 });
 
 test('shadowingFailures flags a Python constant that mirrors a contract name without being listed', () => {
   const contract = map([
     c('MAX_RELEASERS', 10),
-    c('MAX_BATCH_SIZE', 16),
+    c('MAX_FEE_BPS', 1000),
   ]);
   const parsed = map([
     ['MAX_RELEASERS', { value: 10, raw: '10', file: 'client.py' }],
-    // MAX_BATCH_SIZE shadows the contract name but is not in MIRRORED_PYTHON.
-    ['MAX_BATCH_SIZE', { value: 16, raw: '16', file: 'client.py' }],
+    // MAX_FEE_BPS shadows the contract name but is not in MIRRORED_PYTHON.
+    ['MAX_FEE_BPS', { value: 1000, raw: '1000', file: 'client.py' }],
   ]);
   const mapped = new Set(MIRRORED_PYTHON.flatMap((e) => [e.contract, e.name]));
   const failures = shadowingFailures({
@@ -158,7 +170,7 @@ test('shadowingFailures flags a Python constant that mirrors a contract name wit
     table: 'MIRRORED_PYTHON',
   });
   assert.equal(failures.length, 1);
-  assert.match(failures[0], /MAX_BATCH_SIZE mirrors contract MAX_BATCH_SIZE but is not in MIRRORED_PYTHON/);
+  assert.match(failures[0], /MAX_FEE_BPS mirrors contract MAX_FEE_BPS but is not in MIRRORED_PYTHON/);
 });
 
 test('shadowingFailures ignores constants that are not contract names or are already mapped', () => {
@@ -180,11 +192,11 @@ test('shadowingFailures ignores constants that are not contract names or are alr
 test('MIRRORED and MIRRORED_PYTHON tables cover the expected limits', () => {
   assert.deepEqual(
     MIRRORED_PYTHON.map((e) => e.contract).sort(),
-    ['MAX_CONDITION_REF_LEN', 'MAX_GET_ESCROWS', 'MAX_RELEASERS'],
+    ['MAX_BATCH_SIZE', 'MAX_CONDITION_REF_LEN', 'MAX_GET_ESCROWS', 'MAX_RELEASERS', 'MAX_SETTLE_OPS'],
   );
   // Go SDK limits are intentionally not in the Python table.
   assert.equal(
-    MIRRORED_PYTHON.some((e) => e.contract === 'MAX_BATCH_SIZE'),
+    MIRRORED_PYTHON.some((e) => e.contract === 'MAX_FEE_BPS'),
     false,
   );
   assert.equal(MIRRORED.some((e) => e.contract === 'MAX_BATCH_SIZE'), true);
