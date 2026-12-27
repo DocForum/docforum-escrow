@@ -8,7 +8,9 @@ export_to
 export_to_with_approvals
 get_milestones
 get_pause_admin
+get_schedules
 import_from
 is_paused
+next_schedule_id
 release_milestone
 version

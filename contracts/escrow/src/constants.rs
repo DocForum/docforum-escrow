@@ -38,6 +38,15 @@ pub const EVENT_SCHEMA_VERSION: u32 = 2;
 /// `EscrowData` shape; callers should chunk larger dashboards queries.
 pub const MAX_GET_ESCROWS: u32 = 24;
 
+/// Maximum number of schedule records returned by one `get_schedules` call.
+/// Measured: 24 maximum-shaped `RecurringSchedule` records serialize to 13,548
+/// bytes, 82.7% of the 16,384-byte events-plus-return transaction limit
+/// (17.3% headroom; 25 records would leave under 15%). The read-only call
+/// emits no events, so the return value is the binding limit.
+/// `tests/recurring.rs::max_get_schedules_fits_mainnet_limits` re-measures it
+/// on every `cargo test`. Callers should chunk larger keeper discovery scans.
+pub const MAX_GET_SCHEDULES: u32 = 24;
+
 /// Maximum number of tranches in a contract-level milestone escrow
 /// (issue #21, docs/adr/0016). Bounded to keep storage, iteration, and
 /// creation costs predictable on Soroban.

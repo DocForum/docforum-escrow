@@ -871,6 +871,14 @@ export interface Client {
   get_schedule: ({schedule_id}: {schedule_id: u64}, options?: MethodOptions) => Promise<AssembledTransaction<Result<RecurringSchedule>>>
 
   /**
+   * Construct and simulate a get_schedules transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Reads up to `MAX_GET_SCHEDULES` schedule records in one call. Unknown
+   * ids return `None`; the over-cap case returns `BatchTooLarge` before any
+   * persistent read.
+   */
+  get_schedules: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<Array<Option<RecurringSchedule>>>>>
+
+  /**
    * Construct and simulate a cancel_schedule transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Cancels a schedule. Only the payer, who must authorize. Period
    * escrows already created are independent records and are unaffected.
@@ -887,6 +895,14 @@ export interface Client {
    * gated by the emergency pause (docs/adr/0011).
    */
   create_schedule: ({payer, payee, token, amount, condition_ref, releaser, refund_after_seconds, period_seconds, total_periods, first_due}: {payer: string, payee: string, token: string, amount: i128, condition_ref: string, releaser: string, refund_after_seconds: Option<u64>, period_seconds: u64, total_periods: u32, first_due: u64}, options?: MethodOptions) => Promise<AssembledTransaction<Result<u64>>>
+
+  /**
+   * Construct and simulate a next_schedule_id transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Returns the next schedule id that `create_schedule` will assign. It is
+   * a read-only view of the instance counter; an untouched contract
+   * reports zero.
+   */
+  next_schedule_id: (options?: MethodOptions) => Promise<AssembledTransaction<u64>>
 
   /**
    * Construct and simulate a rotate_releaser transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
@@ -1013,8 +1029,10 @@ export class Client extends ContractClient {
         "AAAAAAAAANZTZXRzLCBvbmNlLCB0aGUgb2xkZXIgZGVwbG95bWVudHMgdGhpcyBvbmUgYWNjZXB0cyBlc2Nyb3dzIGZyb20uIE9ubHkKdGhlIHBhdXNlIGFkbWluIG1heSBjYWxsIGl0LCBhbmQgdGhlIGxpc3QgY2FuJ3QgYmUgY2hhbmdlZCBhZnRlcndhcmRzLgpLZXB0IG91dCBvZiBgX19jb25zdHJ1Y3RvcmAgc28gdGhlIGNvbnN0cnVjdG9yJ3MgYXJndW1lbnRzIHN0YXkgdGhlIHNhbWUuAAAAAAAbY29uZmlndXJlX21pZ3JhdGlvbl9zb3VyY2VzAAAAAAIAAAAAAAAABWFkbWluAAAAAAAAEwAAAAAAAAAHc291cmNlcwAAAAPqAAAAEwAAAAEAAAPpAAAAAgAAB9AAAAAFRXJyb3IAAAA=",
         "AAAAAAAAAWlGdW5kcyB0aGUgbmV4dCBkdWUgcGVyaW9kIG9mIGEgc2NoZWR1bGUuIEFueW9uZSBtYXkgY2FsbCBpdCAoYQprZWVwZXIpOiB0aGUgcGF5ZXIncyBhbGxvd2FuY2UgaXMgdGhlIGF1dGhvcml6YXRpb24sIHNvIG5laXRoZXIKdGhlIGtlZXBlciBub3IgdGhlIHBheWVyIHNpZ25zLiBFeGFjdGx5IG9uZSBwZXJpb2QgaXMgZnVuZGVkIHBlcgpjYWxsIOKAlCBhIGxhdGUgdHJpZ2dlciBuZXZlciBjcmVhdGVzIHNldmVyYWwgcGVyaW9kcyBhdCBvbmNlOyB0aGUKbmV4dCBwZXJpb2Qgc2ltcGx5IGJlY29tZXMgZHVlIGltbWVkaWF0ZWx5IGFuZCBuZWVkcyBhbm90aGVyIGNhbGwuClJldHVybnMgdGhlIG5ldyBwZXJpb2QgZXNjcm93J3MgaWQuAAAAAAAACWZ1bmRfbmV4dAAAAAAAAAEAAAAAAAAAC3NjaGVkdWxlX2lkAAAAAAYAAAABAAAD6QAAAAYAAAfQAAAABUVycm9yAAAA",
         "AAAAAAAAADJSZWFkLW9ubHkgYWNjZXNzb3IgZm9yIGEgc2NoZWR1bGUncyBzdG9yZWQgcmVjb3JkLgAAAAAADGdldF9zY2hlZHVsZQAAAAEAAAAAAAAAC3NjaGVkdWxlX2lkAAAAAAYAAAABAAAD6QAAB9AAAAARUmVjdXJyaW5nU2NoZWR1bGUAAAAAAAfQAAAABUVycm9yAAAA",
+        "AAAAAAAAAJ5SZWFkcyB1cCB0byBgTUFYX0dFVF9TQ0hFRFVMRVNgIHNjaGVkdWxlIHJlY29yZHMgaW4gb25lIGNhbGwuIFVua25vd24KaWRzIHJldHVybiBgTm9uZWA7IHRoZSBvdmVyLWNhcCBjYXNlIHJldHVybnMgYEJhdGNoVG9vTGFyZ2VgIGJlZm9yZSBhbnkKcGVyc2lzdGVudCByZWFkLgAAAAAADWdldF9zY2hlZHVsZXMAAAAAAAABAAAAAAAAAANpZHMAAAAD6gAAAAYAAAABAAAD6QAAA+oAAAPoAAAH0AAAABFSZWN1cnJpbmdTY2hlZHVsZQAAAAAAB9AAAAAFRXJyb3IAAAA=",
         "AAAAAAAAAIJDYW5jZWxzIGEgc2NoZWR1bGUuIE9ubHkgdGhlIHBheWVyLCB3aG8gbXVzdCBhdXRob3JpemUuIFBlcmlvZAplc2Nyb3dzIGFscmVhZHkgY3JlYXRlZCBhcmUgaW5kZXBlbmRlbnQgcmVjb3JkcyBhbmQgYXJlIHVuYWZmZWN0ZWQuAAAAAAAPY2FuY2VsX3NjaGVkdWxlAAAAAAIAAAAAAAAAC3NjaGVkdWxlX2lkAAAAAAYAAAAAAAAABXBheWVyAAAAAAAAEwAAAAEAAAPpAAAAAgAAB9AAAAAFRXJyb3IAAAA=",
         "AAAAAAAAAWxSZWNvcmRzIGEgcmVjdXJyaW5nIGZ1bmRpbmcgc2NoZWR1bGUuIE5vdGhpbmcgaXMgZnVuZGVkIHlldDogdGhlCnBheWVyIGdyYW50cyB0aGUgYWxsb3dhbmNlIHNlcGFyYXRlbHksIHdpdGggdGhlIHRva2VuJ3Mgb3duCmBhcHByb3ZlYCwgdXAgdG8gd2hhdGV2ZXIgY2FwIHRoZXkgY2hvb3NlLiBUaGUgZmlyc3QgcGVyaW9kIGlzIGR1ZQphdCBgZmlyc3RfZHVlYDsgYSBgZmlyc3RfZHVlYCBhbHJlYWR5IHBhc3NlZCBtZWFucyB0aGUgZmlyc3QKYGZ1bmRfbmV4dGAgbWF5IHJ1biBpbW1lZGlhdGVseS4gTGlrZSBldmVyeSBkZXBvc2l0IHBhdGgsIHRoaXMgaXMKZ2F0ZWQgYnkgdGhlIGVtZXJnZW5jeSBwYXVzZSAoZG9jcy9hZHIvMDAxMSkuAAAAD2NyZWF0ZV9zY2hlZHVsZQAAAAAKAAAAAAAAAAVwYXllcgAAAAAAABMAAAAAAAAABXBheWVlAAAAAAAAEwAAAAAAAAAFdG9rZW4AAAAAAAATAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAADWNvbmRpdGlvbl9yZWYAAAAAAAAQAAAAAAAAAAhyZWxlYXNlcgAAABMAAAAAAAAAFHJlZnVuZF9hZnRlcl9zZWNvbmRzAAAD6AAAAAYAAAAAAAAADnBlcmlvZF9zZWNvbmRzAAAAAAAGAAAAAAAAAA10b3RhbF9wZXJpb2RzAAAAAAAABAAAAAAAAAAJZmlyc3RfZHVlAAAAAAAABgAAAAEAAAPpAAAABgAAB9AAAAAFRXJyb3IAAAA=",
+        "AAAAAAAAAJRSZXR1cm5zIHRoZSBuZXh0IHNjaGVkdWxlIGlkIHRoYXQgYGNyZWF0ZV9zY2hlZHVsZWAgd2lsbCBhc3NpZ24uIEl0IGlzCmEgcmVhZC1vbmx5IHZpZXcgb2YgdGhlIGluc3RhbmNlIGNvdW50ZXI7IGFuIHVudG91Y2hlZCBjb250cmFjdApyZXBvcnRzIHplcm8uAAAAEG5leHRfc2NoZWR1bGVfaWQAAAAAAAAAAQAAAAY=",
         "AAAAAAAAAWNSb3RhdGVzIGEgZnVuZGVkIGVzY3JvdydzIHJlbGVhc2VyLiBCb3RoIHRoZSBjdXJyZW50IHJlbGVhc2VyIGFuZApwYXllciBtdXN0IGF1dGhvcml6ZSB0aGUgY2hhbmdlOyB0aGUgcGF5ZXIncyBjb25zZW50IHByZXZlbnRzIGEKY29tcHJvbWlzZWQgcmVsZWFzZXIgZnJvbSBzaWxlbnRseSBhcHBvaW50aW5nIGFuIGF0dGFja2VyLiBUaGUKcmVwbGFjZW1lbnQgY2Fubm90IGJlIHRoZSBjdXJyZW50IHJlbGVhc2VyIChhIG5vLW9wIHJvdGF0aW9uIHdvdWxkCnJld3JpdGUgdGhlIHNhbWUgZGF0YSBhbmQgZW1pdCBhIG1pc2xlYWRpbmcgYHJvdGF0ZWAgZXZlbnQpLCB0aGUKY29udHJhY3QgaXRzZWxmLCBvciB0aGUgcGF5ZWUuAAAAAA9yb3RhdGVfcmVsZWFzZXIAAAAAAwAAAAAAAAAJZXNjcm93X2lkAAAAAAAABgAAAAAAAAAGY2FsbGVyAAAAAAATAAAAAAAAAAxuZXdfcmVsZWFzZXIAAAATAAAAAQAAA+kAAAACAAAH0AAAAAVFcnJvcgAAAA==",
         "AAAAAAAAA25Sb3RhdGVzIG9uZSBtZW1iZXIgb2YgYW4gTS1vZi1OIHJlbGVhc2VyIHNldCAoaXNzdWUgIzI5NCwgQURSIDAwMDkpLgpUaGUgZXNjcm93IG11c3QgYmUgYEZ1bmRlZGAuIEF0IGxlYXN0IGB0aHJlc2hvbGRgIGRpc3RpbmN0IG1lbWJlcnMKb2YgdGhlIGN1cnJlbnQgc2V0IG11c3QgYXV0aG9yaXplIHRoaXMgZXhhY3QgaW52b2NhdGlvbgooYGNoZWNrX2FwcHJvdmFsc2ApLCBhbmQgdGhlIHN0b3JlZCBwYXllciBtdXN0IGF1dGhvcml6ZSB0b28g4oCUIHRoZQpwYXllcidzIGNvbnNlbnQgaXMgdGhlIHJlY292ZXJ5IGd1YXJkLCBhcyBpbiBzaW5nbGUgcm90YXRpb24uCgpUaGUgb3V0Z29pbmcgbWVtYmVyJ3MgYXBwcm92YWwgY291bnRzIHRvd2FyZCB0aGUgdGhyZXNob2xkOiBpdCBpcwpzdGlsbCBhIG1lbWJlciB1bnRpbCB0aGUgcm90YXRpb24gbGFuZHMsIGFuZCBleGNsdWRpbmcgaXQgd291bGQKbWFrZSByZWNvdmVyeSBpbXBvc3NpYmxlIHdoZW4gb25seSBgdGhyZXNob2xkYCBtZW1iZXJzIGNhbiBzaWduLgpJZiB0aGUgcGF5ZXIgaXMgYWxzbyBhIHJlbGVhc2VyLCBvbmUgc2lnbmF0dXJlIHNhdGlzZmllcyBib3RoCnJvbGVzLiBUaGUgc2V0IHNpemUgYW5kIHRocmVzaG9sZCBhcmUgdW5jaGFuZ2VkLCBzbwpgdGhyZXNob2xkIDw9IHJlbGVhc2Vycy5sZW4oKWAga2VlcHMgaG9sZGluZy4gYG9sZGAgbXVzdCBiZSBhCmN1cnJlbnQgbWVtYmVyOyBgbmV3YCBtdXN0IG5vdCBhbHJlYWR5IGJlIGEgbWVtYmVyLCBtdXN0IG5vdCBiZQp0aGUgY29udHJhY3QgaXRzZWxmLCBhbmQgbXVzdCBub3QgYmUgdGhlIHBheWVlLiBFbWl0cyB0aGUgc2FtZQpgcm90YXRlYCBldmVudCBhcyBzaW5nbGUgcm90YXRpb24sIGNhcnJ5aW5nIG9sZCBhbmQgbmV3LgAAAAAAHnJvdGF0ZV9yZWxlYXNlcl93aXRoX2FwcHJvdmFscwAAAAAABAAAAAAAAAAJZXNjcm93X2lkAAAAAAAABgAAAAAAAAAJYXBwcm92ZXJzAAAAAAAD6gAAABMAAAAAAAAADG9sZF9yZWxlYXNlcgAAABMAAAAAAAAADG5ld19yZWxlYXNlcgAAABMAAAABAAAD6QAAAAIAAAfQAAAABUVycm9yAAAA" ]),
       options
@@ -1075,8 +1093,10 @@ export class Client extends ContractClient {
         configure_migration_sources: this.txFromJSON<Result<void>>,
         fund_next: this.txFromJSON<Result<u64>>,
         get_schedule: this.txFromJSON<Result<RecurringSchedule>>,
+        get_schedules: this.txFromJSON<Result<Array<Option<RecurringSchedule>>>>,
         cancel_schedule: this.txFromJSON<Result<void>>,
         create_schedule: this.txFromJSON<Result<u64>>,
+        next_schedule_id: this.txFromJSON<u64>,
         rotate_releaser: this.txFromJSON<Result<void>>,
         rotate_releaser_with_approvals: this.txFromJSON<Result<void>>
   }
