@@ -19,6 +19,11 @@ build resolves the same tree everywhere. Bump the four versions together
 (`package.json` devDependencies and the two constants in `project.ts`) and
 commit the regenerated lockfile in the same PR.
 
+`package.json` also overrides `vm2`, the sandbox SubQuery runs the mappings in,
+because `@subql/node-core` pins a version with known sandbox escapes. Drop the
+override once SubQuery ships a fixed version. The Docker images in
+`docker-compose.yml` bundle their own copy, so the override does not reach them.
+
 The generated entity classes under `src/types/` and the generated
 `project.yaml` are **not** committed: `subql codegen` writes them, and CI runs
 codegen before building. Run it yourself after changing `schema.graphql` or
