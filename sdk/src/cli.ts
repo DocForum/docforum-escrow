@@ -114,7 +114,7 @@ export async function run(deps: CliDeps = {}): Promise<void> {
   const format = parseOutputFormat(options);
   const json = format === "json";
   if (options.flags.has("version")) {
-    output(readSdkVersion(), false);
+    output(readSdkVersion(), false, log);
     return;
   }
   if (options.flags.has("help") || !options.command) {
