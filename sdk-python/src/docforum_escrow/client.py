@@ -23,9 +23,10 @@ passphrase (``ARCHITECTURE_ESSENTIALS.md`` hard rule 4).
 
 from __future__ import annotations
 
+import re
 import threading
-from collections.abc import Iterable, Sequence
-from typing import Any
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Any, Literal, overload
 
 from stellar_sdk import (
     Account,
@@ -45,6 +46,8 @@ from stellar_sdk.exceptions import (
     SdkError,
 )
 from stellar_sdk.soroban_rpc import (
+    EventFilter,
+    EventFilterType,
     GetTransactionResponse,
     GetTransactionStatus,
     SendTransactionStatus,
@@ -58,8 +61,10 @@ from .contract_version import (
 )
 from .errors import (
     EscrowError,
+    EventCursorExpiredError,
     InvalidArgumentError,
     NetworkMismatchError,
+    NotFoundError,
     RequestTimeoutError,
     SignerRequiredError,
     SimulationFailure,
@@ -71,6 +76,7 @@ from .errors import (
     contract_error,
     to_escrow_error,
 )
+from .events import EscrowEvent, EventPage, decode_event
 from .types import (
     CreateEscrowResult,
     Escrow,
@@ -82,7 +88,7 @@ from .types import (
     WithdrawResult,
 )
 
-__all__ = ["EscrowClient", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
+__all__ = ["EscrowClient", "MAX_GET_ESCROWS", "TESTNET_RPC_URL", "TESTNET_PASSPHRASE"]
 
 TESTNET_RPC_URL = "https://soroban-testnet.stellar.org"
 TESTNET_PASSPHRASE = Network.TESTNET_NETWORK_PASSPHRASE
@@ -92,6 +98,8 @@ _PUBLIC_PASSPHRASE = Network.PUBLIC_NETWORK_PASSPHRASE
 _READ_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 #: ``MAX_RELEASERS`` in ``contracts/escrow/src/constants.rs``.
 MAX_RELEASERS = 10
+#: ``MAX_GET_ESCROWS`` in ``contracts/escrow/src/constants.rs``.
+MAX_GET_ESCROWS = 24
 #: Upper bound on the configurable auth-entry lifetime, in ledgers (~17 hours).
 MAX_APPROVAL_EXPIRATION_LEDGERS = 1_000
 
@@ -206,6 +214,8 @@ class EscrowClient:
         refund_to: str | None = None,
         fee_recipient: str | None = None,
         fee_bps: int | None = None,
+        unique_ref: bool = False,
+        release_not_before: int | None = None,
     ) -> CreateEscrowResult:
         """Lock ``amount`` of ``token`` from the payer into a new escrow.
 
@@ -214,6 +224,12 @@ class EscrowClient:
         ``amount`` is an ``int`` in the token's smallest unit (an ``i128``
         on-chain). ``condition_ref`` is public on-chain forever: use an opaque
         id. ``fee_recipient`` and ``fee_bps`` are set together or not at all.
+        Set ``unique_ref=True`` to enforce one escrow per (payer, condition_ref)
+        pair; a duplicate raises ``DuplicateConditionRefError``, after which
+        ``get_unique_escrow`` retrieves the original id. Set
+        ``release_not_before`` (unix seconds) to use the time-locked entry point.
+        These two options cannot be combined because the contract has no entry
+        point supporting both.
         """
         signer = self._require_signer()
         payer = signer.public_key if payer is None else payer
@@ -222,6 +238,19 @@ class EscrowClient:
         releaser = signer.public_key if releaser is None else releaser
         if (fee_recipient is None) != (fee_bps is None):
             raise InvalidArgumentError("fee_recipient and fee_bps must be set together")
+        if not isinstance(unique_ref, bool):
+            raise InvalidArgumentError("unique_ref must be a bool")
+        if unique_ref and release_not_before is not None:
+            raise InvalidArgumentError(
+                "unique_ref and release_not_before cannot be combined: "
+                "the contract has no entry point supporting both"
+            )
+        if (
+            release_not_before is not None
+            and refund_after is not None
+            and release_not_before > refund_after
+        ):
+            raise InvalidArgumentError("release_not_before must not be later than refund_after")
         args = [
             sv.address("payer", payer),
             sv.address("payee", payee),
@@ -235,7 +264,22 @@ class EscrowClient:
             sv.option(fee_recipient, lambda v: sv.address("fee_recipient", v)),
             sv.option(fee_bps, lambda v: sv.u32("fee_bps", v)),
         ]
-        response, value = self._invoke("create_escrow", args)
+        if unique_ref:
+            response, value = self._invoke(
+                "create_escrow_with_uniqueness",
+                [*args, sv.boolean("unique_ref", True)],
+            )
+        elif release_not_before is not None:
+            release_args = [
+                *args[:9],
+                sv.option(release_not_before, lambda v: sv.u64("release_not_before", v)),
+                *args[9:],
+            ]
+            response, value = self._invoke("create_escrow_release_time", release_args)
+        else:
+            # Preserve the original entry point and argument list exactly for
+            # callers that do not opt into either new creation variant.
+            response, value = self._invoke("create_escrow", args)
         return CreateEscrowResult(
             escrow_id=sv.decode_u64(value),
             tx_hash=response.transaction_hash or "",
@@ -481,9 +525,190 @@ class EscrowClient:
         """The escrow's status. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_status(self._read("get_status", [sv.u64("escrow_id", escrow_id)]))
 
+    def get_unique_escrow(self, payer: str, condition_ref: str) -> int | None:
+        """Return the id for a uniqueness-enabled (payer, condition_ref) pair.
+
+        The index is scoped to the payer and survives escrow settlement. It
+        returns ``None`` when no unique escrow has been created for the pair.
+        Escrows created with ``unique_ref=False`` are not indexed.
+        """
+        value = self._read(
+            "get_unique_escrow",
+            [sv.address("payer", payer), sv.condition_ref(condition_ref)],
+        )
+        return sv.decode_option_u64(value)
+
     def get_escrow(self, escrow_id: int) -> Escrow:
         """The full escrow record. Raises ``NotFoundError`` for an unknown id."""
         return sv.decode_escrow(self._read("get_escrow", [sv.u64("escrow_id", escrow_id)]))
+
+    def next_escrow_id(self) -> int:
+        """The next id a creation call will assign (0 on an untouched contract)."""
+        return sv.decode_u64(self._read("next_escrow_id", []))
+
+    @overload
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: Literal[False] = False
+    ) -> dict[int, Escrow | None]: ...
+
+    @overload
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: Literal[True]
+    ) -> dict[int, Escrow | EscrowStatus | None]: ...
+
+    @overload
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: bool = False
+    ) -> dict[int, Escrow | EscrowStatus | None]: ...
+
+    def get_escrows(
+        self, ids: Iterable[int], *, with_status: bool = False
+    ) -> dict[int, Escrow | None] | dict[int, Escrow | EscrowStatus | None]:
+        """Read many escrows in chunks of :data:`MAX_GET_ESCROWS` (24).
+
+        Returns a dict keyed by escrow id in first-seen input order (duplicate
+        ids are deduplicated before sending). Funded escrows map to their
+        :class:`~docforum_escrow.types.Escrow` record; settled (reclaimed) and
+        unknown ids map to ``None``.
+
+        When ``with_status=True``, each id that returned ``None`` is looked up
+        with :meth:`get_status`: settled ids map to their terminal
+        :class:`~docforum_escrow.types.EscrowStatus`, while unknown ids
+        (``NotFoundError``) remain ``None``.
+        """
+        if not isinstance(with_status, bool):
+            raise InvalidArgumentError("with_status must be a bool")
+        if isinstance(ids, (str, bytes)) or not isinstance(ids, Iterable):
+            raise InvalidArgumentError("ids must be an iterable of u64 ints")
+
+        unique_ids: list[int] = []
+        seen: set[int] = set()
+        for index, raw_id in enumerate(ids):
+            sv.u64(f"ids[{index}]", raw_id)
+            if raw_id not in seen:
+                seen.add(raw_id)
+                unique_ids.append(raw_id)
+
+        if not unique_ids:
+            return {}
+
+        result: dict[int, Escrow | EscrowStatus | None] = {}
+        for start in range(0, len(unique_ids), MAX_GET_ESCROWS):
+            chunk = unique_ids[start : start + MAX_GET_ESCROWS]
+            raw = self._read("get_escrows", [sv.u64_vec("ids", chunk)])
+            records = sv.decode_option_escrow_list(raw)
+            if len(records) != len(chunk):
+                raise SimulationFailure(
+                    f"get_escrows: expected {len(chunk)} results, got {len(records)}"
+                )
+            for escrow_id, record in zip(chunk, records, strict=True):
+                result[escrow_id] = record
+
+        if with_status:
+            for escrow_id, value in result.items():
+                if value is not None:
+                    continue
+                try:
+                    result[escrow_id] = self.get_status(escrow_id)
+                except NotFoundError:
+                    result[escrow_id] = None
+
+        return result
+
+    def get_events(
+        self,
+        *,
+        start_ledger: int | None = None,
+        cursor: str | None = None,
+        types: Sequence[str] | None = None,
+        escrow_id: int | None = None,
+        limit: int = 100,
+    ) -> EventPage:
+        """Fetch one page of contract-scoped, decoded Soroban events."""
+        if (start_ledger is None) == (cursor is None):
+            raise InvalidArgumentError("provide exactly one of start_ledger or cursor")
+        if start_ledger is not None and (
+            isinstance(start_ledger, bool) or not isinstance(start_ledger, int) or start_ledger < 1
+        ):
+            raise InvalidArgumentError("start_ledger must be a positive integer")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor.strip()):
+            raise InvalidArgumentError("cursor must be a non-empty string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise InvalidArgumentError("limit must be an integer between 1 and 1000")
+        if escrow_id is not None:
+            sv.u64("escrow_id", escrow_id)
+        if types is not None and (
+            isinstance(types, (str, bytes))
+            or not isinstance(types, Sequence)
+            or any(not isinstance(item, str) or not item for item in types)
+        ):
+            raise InvalidArgumentError("types must be a sequence of non-empty event type strings")
+        filters = [EventFilter(type=EventFilterType.CONTRACT, contractIds=[self.contract_id])]
+        try:
+            response = self.server.get_events(
+                start_ledger=start_ledger, cursor=cursor, filters=filters, limit=limit
+            )
+        except (BaseRequestError, SdkError) as exc:
+            if re.search(
+                r"cursor.{0,50}(older|retention|oldest)|(older|oldest).{0,50}"
+                r"(cursor|ledger|retention)|start.?ledger.{0,50}(oldest|retention)",
+                str(exc),
+                re.IGNORECASE,
+            ):
+                raise EventCursorExpiredError(
+                    "The event cursor or starting ledger is outside the RPC retention window."
+                ) from exc
+            raise to_escrow_error(exc) from exc
+        decoded_items: list[EscrowEvent] = []
+        for item in response.events:
+            # The RPC query is already scoped to this contract. Some SDK
+            # response versions omit contract_id or expose event type as an
+            # enum rather than a plain string, so normalize only fields that
+            # are present instead of dropping valid contract events.
+            event_contract = getattr(item, "contract_id", None)
+            if event_contract is not None and str(event_contract) != self.contract_id:
+                continue
+            event_kind = getattr(item, "event_type", getattr(item, "type", "contract"))
+            event_kind = getattr(event_kind, "value", event_kind)
+            if str(event_kind).lower().split(".")[-1] != "contract":
+                continue
+            decoded_items.append(decode_event(item))
+        decoded = tuple(decoded_items)
+        if types is not None:
+            requested = set(types)
+            decoded = tuple(e for e in decoded if e.type in requested or e.event_name in requested)
+        if escrow_id is not None:
+            decoded = tuple(e for e in decoded if e.escrow_id == escrow_id)
+        return EventPage(events=decoded, next_cursor=response.cursor)
+
+    def iter_events(
+        self,
+        *,
+        start_ledger: int | None = None,
+        cursor: str | None = None,
+        types: Sequence[str] | None = None,
+        escrow_id: int | None = None,
+        limit: int = 100,
+    ) -> Iterator[EscrowEvent]:
+        """Yield matching events while following RPC cursors until exhausted."""
+        if (start_ledger is None) == (cursor is None):
+            raise InvalidArgumentError("provide exactly one of start_ledger or cursor")
+        current_cursor, current_ledger = cursor, start_ledger
+        seen_cursors: set[str] = set()
+        while True:
+            page = self.get_events(
+                start_ledger=current_ledger,
+                cursor=current_cursor,
+                types=types,
+                escrow_id=escrow_id,
+                limit=limit,
+            )
+            yield from page.events
+            next_cursor = page.next_cursor
+            if not next_cursor or next_cursor in seen_cursors or next_cursor == current_cursor:
+                break
+            seen_cursors.add(next_cursor)
+            current_cursor, current_ledger = next_cursor, None
 
     def get_vesting(self, escrow_id: int) -> VestingInfo:
         """Current schedule and vested/withdrawn/claimable amounts for a stream.

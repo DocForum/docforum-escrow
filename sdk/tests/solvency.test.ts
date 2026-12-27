@@ -9,7 +9,9 @@ import {
 import { NotFoundError } from "../src/errors.js";
 import {
   checkSolvency,
+  formatSolvencyPrometheus,
   SolvencyHistoryIncompleteError,
+  type CheckSolvencyResult,
   type SolvencyBalanceSource,
 } from "../src/solvency.js";
 
@@ -148,5 +150,81 @@ describe("checkSolvency", () => {
     await expect(checkSolvency({ contractId: "not-an-address", tokens: [tokenA] })).rejects.toThrow(TypeError);
     await expect(checkSolvency({ contractId, tokens: [] })).rejects.toThrow(TypeError);
     await expect(checkSolvency({ contractId, tokens: [tokenA], fromLedger: 0 })).rejects.toThrow(RangeError);
+  });
+});
+
+describe("formatSolvencyPrometheus (#556)", () => {
+  it("renders valid Prometheus text exposition metrics with exact i128 integers", () => {
+    const hugeBalance = 170_141_183_460_469_231_731_687_303_715_884_105_727n;
+    const hugeLiabilities = 170_141_183_460_469_231_731_687_303_715_884_105_000n;
+    const report: CheckSolvencyResult = {
+      contractId,
+      solvent: false,
+      tokens: [
+        { token: tokenA, balance: hugeBalance, liabilities: hugeLiabilities, solvent: true, source: "on-chain" },
+        { token: tokenB, balance: 100n, liabilities: 250n, solvent: false, source: "on-chain" },
+      ],
+      shortfalls: [{ token: tokenB, shortfall: 150n }],
+    };
+
+    const text = formatSolvencyPrometheus(report, { timestampSeconds: 1_700_000_000 });
+    expect(text.endsWith("\n")).toBe(true);
+    expect(text.endsWith("\n\n")).toBe(false);
+
+    // Each metric family appears once with HELP + TYPE
+    expect(text.match(/^# HELP docforum_escrow_token_balance /gm)).toHaveLength(1);
+    expect(text.match(/^# TYPE docforum_escrow_token_balance gauge$/gm)).toHaveLength(1);
+    expect(text.match(/^# TYPE docforum_escrow_token_liabilities gauge$/gm)).toHaveLength(1);
+    expect(text.match(/^# TYPE docforum_escrow_token_shortfall gauge$/gm)).toHaveLength(1);
+    expect(text.match(/^# TYPE docforum_escrow_solvent gauge$/gm)).toHaveLength(1);
+    expect(text.match(/^# TYPE docforum_escrow_check_timestamp_seconds gauge$/gm)).toHaveLength(1);
+
+    // Exact i128 values without float precision loss
+    expect(text).toContain(
+      `docforum_escrow_token_balance{contract="${contractId}",token="${tokenA}"} ${hugeBalance.toString()}`,
+    );
+    expect(text).toContain(
+      `docforum_escrow_token_liabilities{contract="${contractId}",token="${tokenA}"} ${hugeLiabilities.toString()}`,
+    );
+    expect(text).toContain(
+      `docforum_escrow_token_shortfall{contract="${contractId}",token="${tokenA}"} 0`,
+    );
+    expect(text).toContain(
+      `docforum_escrow_token_shortfall{contract="${contractId}",token="${tokenB}"} 150`,
+    );
+    expect(text).toContain(
+      `docforum_escrow_solvent{contract="${contractId}",token="${tokenA}"} 1`,
+    );
+    expect(text).toContain(
+      `docforum_escrow_solvent{contract="${contractId}",token="${tokenB}"} 0`,
+    );
+    expect(text).toContain(
+      `docforum_escrow_check_timestamp_seconds{contract="${contractId}"} 1700000000`,
+    );
+  });
+
+  it("escapes backslashes, double quotes, and newlines in label values", () => {
+    const report: CheckSolvencyResult = {
+      contractId: 'C"test\\id\nline',
+      solvent: true,
+      tokens: [
+        { token: 'T\\quote"\nend', balance: 10n, liabilities: 5n, solvent: true, source: "on-chain" },
+      ],
+      shortfalls: [],
+    };
+    const text = formatSolvencyPrometheus(report, { timestampSeconds: 42 });
+    expect(text).toContain(
+      'docforum_escrow_token_balance{contract="C\\"test\\\\id\\nline",token="T\\\\quote\\"\\nend"} 10',
+    );
+    expect(text).toContain(
+      'docforum_escrow_check_timestamp_seconds{contract="C\\"test\\\\id\\nline"} 42',
+    );
+  });
+
+  it("rejects invalid timestampSeconds", () => {
+    const report: CheckSolvencyResult = { contractId, solvent: true, tokens: [], shortfalls: [] };
+    expect(() => formatSolvencyPrometheus(report, { timestampSeconds: -1 })).toThrow(RangeError);
+    expect(() => formatSolvencyPrometheus(report, { timestampSeconds: 1.5 })).toThrow(RangeError);
+    expect(() => formatSolvencyPrometheus(report, { timestampSeconds: Number.NaN })).toThrow(RangeError);
   });
 });

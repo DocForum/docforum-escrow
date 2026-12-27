@@ -2,14 +2,24 @@
 
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
-    contract, contracterror, contractimpl, contracttype,
+    contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
     symbol_short,
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, Symbol, TryFromVal, Val, Vec,
+    Address, Bytes, BytesN, Env, String, Symbol, TryFromVal, Val, Vec,
 };
 
 const MAX_SIGNERS: u32 = 20;
+// Match the escrow contract's instance TTL policy (~7 / ~30 days at 5 s/ledger).
+const INSTANCE_TTL_THRESHOLD: u32 = 120_960;
+const INSTANCE_EXTEND_TO: u32 = 518_400;
+
+/// Semantic version of this account's interface and behavior, taken from the
+/// crate version in `Cargo.toml`. Build provenance (source revision and locked
+/// Soroban SDK version) is separate: it lives in the WASM contract metadata.
+pub const CONTRACT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+include!(concat!(env!("OUT_DIR"), "/contract_metadata.rs"));
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +74,17 @@ pub enum Error {
     CannotRemoveBelowThreshold = 8,
     InvalidPolicy = 9,
     RateLimited = 10,
+}
+
+/// Published after every successful signer, threshold, or policy update.
+/// The action payload contains public keys only; signatures are never emitted.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagementEvent {
+    #[topic]
+    pub action: Symbol,
+    pub action_data: ManagementAction,
+    pub nonce: u64,
 }
 
 #[contract]
@@ -132,6 +153,19 @@ impl ReleaserAccount {
         get(&env, &DataKey::SignerCount)
     }
 
+    /// Returns whether the exact Ed25519 public key is currently a signer.
+    /// This is a read-only query and does not require authorization.
+    pub fn has_signer(env: Env, key: BytesN<32>) -> bool {
+        is_signer(&env, &key)
+    }
+
+    /// Semantic version of this account (issue #519), so deploy tooling and the
+    /// SDK can tell which interface a deployed account exposes instead of
+    /// comparing WASM hashes alone.
+    pub fn version(env: Env) -> String {
+        String::from_str(&env, CONTRACT_VERSION)
+    }
+
     pub fn management_nonce(env: Env) -> u64 {
         get(&env, &DataKey::ManagementNonce)
     }
@@ -176,6 +210,7 @@ impl ReleaserAccount {
             get(&env, &DataKey::SignerCount),
         )?;
 
+        let event_action = action.clone();
         match action {
             ManagementAction::AddSigner(public_key) => {
                 let count = get::<u32>(&env, &DataKey::SignerCount);
@@ -240,6 +275,19 @@ impl ReleaserAccount {
         env.storage()
             .persistent()
             .set(&DataKey::ManagementNonce, &(nonce + 1));
+        let action_name = match &event_action {
+            ManagementAction::AddSigner(_) => Symbol::new(&env, "add_signer"),
+            ManagementAction::RemoveSigner(_) => Symbol::new(&env, "remove_signer"),
+            ManagementAction::SetThreshold(_) => Symbol::new(&env, "set_threshold"),
+            ManagementAction::SetPolicy(_, _) => Symbol::new(&env, "set_policy"),
+        };
+        ManagementEvent {
+            action: action_name,
+            action_data: event_action,
+            nonce: nonce + 1,
+        }
+        .publish(&env);
+        extend_instance_ttl(&env);
         Ok(())
     }
 }
@@ -265,8 +313,17 @@ impl CustomAccountInterface for ReleaserAccount {
             get(&env, &DataKey::Threshold),
             get(&env, &DataKey::SignerCount),
         )?;
-        consume_operation_slots(&env, op_count)
+        consume_operation_slots(&env, op_count)?;
+        extend_instance_ttl(&env);
+        Ok(())
     }
+}
+
+fn extend_instance_ttl(env: &Env) {
+    let extend_to = INSTANCE_EXTEND_TO.min(env.storage().max_ttl());
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_TTL_THRESHOLD.min(extend_to), extend_to);
 }
 
 fn authorize_context(env: &Env, escrow: &Address, contexts: &Vec<Context>) -> Result<u32, Error> {

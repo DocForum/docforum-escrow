@@ -1,0 +1,58 @@
+name: Contract size
+
+# The network rejects a contract over 131,072 bytes with a bare `TxFailed`.
+# This reports the size on every contract change and fails with the reason.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/escrow/**'
+      - 'scripts/build-wasm.sh'
+      - 'scripts/check-wasm-size*.mjs'
+      - '.github/workflows/contract-size.yml'
+  pull_request:
+    paths:
+      - 'contracts/escrow/**'
+      - 'scripts/build-wasm.sh'
+      - 'scripts/check-wasm-size*.mjs'
+      - '.github/workflows/contract-size.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-size-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  size:
+    name: Contract WASM size
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test the size check
+        run: node --test scripts/check-wasm-size.test.mjs
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.96.0
+          targets: wasm32v1-none
+
+      - name: Cache cargo registry + target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/escrow/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
+
+      - name: Build escrow contract WASM
+        run: bash scripts/build-wasm.sh escrow
+
+      - name: Check the size
+        run: node scripts/check-wasm-size.mjs contracts/escrow/target/wasm32v1-none/release/docforum_escrow.wasm

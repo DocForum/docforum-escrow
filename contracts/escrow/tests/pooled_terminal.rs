@@ -57,6 +57,20 @@ fn zero_contribution_failed_round_can_be_closed_permissionlessly() {
 }
 
 #[test]
+fn close_failed_round_records_no_authorization_tree() {
+    let env = Env::default();
+    let f = setup(&env, 100);
+    env.ledger().set_timestamp(DEADLINE);
+
+    // Permissionless: the call succeeds with no mocked auth and records none.
+    env.mock_auths(&[]);
+    f.client.close_failed_round(&f.id);
+
+    assert!(env.auths().is_empty());
+    assert_eq!(f.client.get_status(&f.id), EscrowStatus::Refunded);
+}
+
+#[test]
 fn final_contributor_claim_closes_failed_round() {
     let env = Env::default();
     let f = setup(&env, 100);

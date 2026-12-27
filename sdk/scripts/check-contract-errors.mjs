@@ -85,6 +85,11 @@ const RETRY_GUIDANCE = {
   InvalidSchedule: "No",
   DuplicateConditionRef: "No",
   InvalidReleaseDeadline: "No",
+  NotMilestone: "No",
+  InvalidMilestoneSchedule: "No",
+  InvalidMilestoneIndex: "No",
+  MilestoneAlreadyReleased: "No",
+  MilestoneTopUpUnsupported: "No",
 };
 
 function parseEnumEntries(enumBody) {

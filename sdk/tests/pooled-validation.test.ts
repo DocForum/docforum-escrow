@@ -7,7 +7,13 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import { ContractError, EscrowClient, MAX_CONDITION_REF_LENGTH, pooledPhase } from "../src/index.js";
+import {
+  ContractError,
+  EscrowClient,
+  MAX_CONDITION_REF_LENGTH,
+  pooledPhase,
+  type CreatePooledQuorumEscrowParams,
+} from "../src/index.js";
 import { utf8ByteLength } from "../src/internal.js";
 import { encodeArgs, expectMatchesSpec, makeClient, readResult, sendableTx } from "./contract-spec-args.js";
 
@@ -99,6 +105,93 @@ describe("contribute validation", () => {
         client.contribute({ escrowId: 7n, payer: creator, amount })
       ).rejects.toThrow(/amount must be/);
     }
+  });
+});
+
+describe("createPooledQuorumEscrow", () => {
+  const closeTime = 1_900_000_000n;
+  const releasers = [Keypair.random().publicKey(), Keypair.random().publicKey()];
+
+  function quorumParams(overrides: Record<string, unknown> = {}): CreatePooledQuorumEscrowParams {
+    return {
+      creator,
+      payee: Keypair.random().publicKey(),
+      token: Keypair.random().publicKey(),
+      fundingTarget: 1_000_000n,
+      conditionRef: "pooled-quorum-validation",
+      releasers,
+      threshold: 2,
+      fundingDeadline: closeTime + 3_600n,
+      ...overrides,
+    } as unknown as CreatePooledQuorumEscrowParams;
+  }
+
+  function quorumClient(ledgerCloseTime = closeTime) {
+    const create_pooled_quorum_escrow = vi.fn(async (_args: Record<string, unknown>) =>
+      sendableTx(42n, "pooled-quorum-hash"),
+    );
+    const contractClient = vi.fn(() => ({ create_pooled_quorum_escrow }));
+    const getLedgerTime = vi.fn(async () => ({
+      closeTime: ledgerCloseTime,
+      sequence: 1,
+      offsetMs: 0,
+    }));
+    const client = makeClient({ contractClient, getLedgerTime });
+    return { client, contractClient, create_pooled_quorum_escrow, getLedgerTime };
+  }
+
+  it("uses a fresh ledger reading and calls the generated pooled quorum method", async () => {
+    const { client, contractClient, create_pooled_quorum_escrow, getLedgerTime } = quorumClient();
+    const params = quorumParams();
+
+    await expect(client.createPooledQuorumEscrow(params)).resolves.toEqual({
+      escrowId: 42n,
+      txHash: "pooled-quorum-hash",
+    });
+    expect(getLedgerTime).toHaveBeenCalledWith({ maxAgeMs: 0 });
+    expect(contractClient).toHaveBeenCalledWith(creator);
+    expect(create_pooled_quorum_escrow).toHaveBeenCalledTimes(1);
+    const args = create_pooled_quorum_escrow.mock.calls[0][0];
+    expectMatchesSpec("create_pooled_quorum_escrow", args);
+    expect(args).toEqual({
+      creator: creator.publicKey(),
+      payee: params.payee,
+      token: params.token,
+      funding_target: params.fundingTarget,
+      condition_ref: params.conditionRef,
+      releasers,
+      threshold: 2,
+      funding_deadline: closeTime + 3_600n,
+    });
+  });
+
+  it("rejects a non-positive target without reading the ledger or invoking the contract", async () => {
+    for (const fundingTarget of [0n, -1n]) {
+      const { client, create_pooled_quorum_escrow, getLedgerTime } = quorumClient();
+      await expect(client.createPooledQuorumEscrow(quorumParams({ fundingTarget })))
+        .rejects.toMatchObject({ code: 2 });
+      expect(getLedgerTime).not.toHaveBeenCalled();
+      expect(create_pooled_quorum_escrow).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects an expired or boundary funding deadline using ledger close time", async () => {
+    for (const fundingDeadline of [0n, closeTime - 1n, closeTime]) {
+      const { client, create_pooled_quorum_escrow, getLedgerTime } = quorumClient();
+      await expect(client.createPooledQuorumEscrow(quorumParams({ fundingDeadline })))
+        .rejects.toMatchObject({ code: 34 });
+      expect(getLedgerTime).toHaveBeenCalledWith({ maxAgeMs: 0 });
+      expect(create_pooled_quorum_escrow).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects an overlong UTF-8 condition reference", async () => {
+    const { client, create_pooled_quorum_escrow, getLedgerTime } = quorumClient();
+    await expect(
+      client.createPooledQuorumEscrow(quorumParams({ conditionRef: "é".repeat(33) })),
+    ).rejects.toMatchObject({ code: 7 });
+    expect(getLedgerTime).not.toHaveBeenCalled();
+    expect(create_pooled_quorum_escrow).not.toHaveBeenCalled();
   });
 });
 
@@ -287,6 +380,20 @@ describe("pooledPhase & getPooledPhase (issue #331)", () => {
       remaining: 0n,
       deadline: 1_760_000_000n,
     });
+  });
+
+  it("reports phases from a quorum pool's ordinary escrow and pooled fields", () => {
+    const quorumEscrow = {
+      status: "Funded" as const,
+      amount: 0n,
+      releasers: ["GONE", "GTWO"],
+      threshold: 2,
+    };
+    expect(pooledPhase(quorumEscrow, pooled, 1_759_999_999n).phase).toBe("open");
+    expect(pooledPhase({ ...quorumEscrow, amount: pooled.fundingTarget }, pooled, 1_759_999_999n).phase)
+      .toBe("funded");
+    expect(pooledPhase({ ...quorumEscrow, status: "Released" as const }, pooled, 1_759_999_999n).phase)
+      .toBe("released");
   });
 
   it("reports released when status is Released", () => {

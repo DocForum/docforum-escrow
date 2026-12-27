@@ -18,30 +18,30 @@ struct Fixture<'a> {
 
 fn fixture(env: &Env) -> Fixture<'_> {
     env.mock_all_auths();
-    let admin = Address::generate(&env);
+    let admin = Address::generate(env);
     let token_id = env.register_stellar_asset_contract_v2(admin);
-    let token = TokenClient::new(&env, &token_id.address());
-    let asset = StellarAssetClient::new(&env, &token_id.address());
-    let payer = Address::generate(&env);
-    let releaser = Address::generate(&env);
+    let token = TokenClient::new(env, &token_id.address());
+    let asset = StellarAssetClient::new(env, &token_id.address());
+    let payer = Address::generate(env);
+    let releaser = Address::generate(env);
     asset.mint(&payer, &1_000);
 
     let payee_address = env.register(
         docforum_payee_callback::PayeeCallback,
-        (Address::generate(&env), token_id.address()),
+        (Address::generate(env), token_id.address()),
     );
-    let payee = PayeeCallbackClient::new(&env, &payee_address);
+    let payee = PayeeCallbackClient::new(env, &payee_address);
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (Vec::<Address>::new(env), Address::generate(env)),
     );
-    let escrow = EscrowContractClient::new(&env, &escrow_id);
+    let escrow = EscrowContractClient::new(env, &escrow_id);
     let id = escrow.create_escrow(
         &payer,
         &payee_address,
         &token_id.address(),
         &300,
-        &String::from_str(&env, "callback-example"),
+        &String::from_str(env, "callback-example"),
         &releaser,
         &None,
         &true,

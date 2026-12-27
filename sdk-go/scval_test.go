@@ -224,7 +224,7 @@ func TestDecodeEscrowDataWithoutOptionalFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.RefundAfter != nil || got.AcceptedAt != nil || got.RequiresAcceptance {
+	if got.RefundAfter != nil || got.AcceptedAt != nil || got.RequiresAcceptance || got.Payees != nil || got.Attester != nil {
 		t.Fatalf("optional fields decoded as present: %#v", got)
 	}
 	if got.Status != EscrowStatusReleased || got.Amount.Cmp(big.NewInt(7)) != 0 {
@@ -256,6 +256,97 @@ func TestDecodeEscrowDataRefundToIsAddress(t *testing.T) {
 	}
 	if got.RefundTo == nil || *got.RefundTo != refundTo {
 		t.Fatalf("refund_to = %v, want %q", got.RefundTo, refundTo)
+	}
+}
+
+func TestDecodeEscrowDataSplitPayees(t *testing.T) {
+	payeeA := keypair.MustRandom().Address()
+	payeeB := keypair.MustRandom().Address()
+	encoded := scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("payer"), Val: mustAddress(t, keypair.MustRandom().Address())},
+		{Key: scvSymbol("payee"), Val: mustAddress(t, payeeA)},
+		{Key: scvSymbol("token"), Val: mustAddress(t, testContractID)},
+		{Key: scvSymbol("amount"), Val: mustI128(t, big.NewInt(10_000))},
+		{Key: scvSymbol("condition_ref"), Val: scvString("split-ref")},
+		{Key: scvSymbol("status"), Val: scvStatus(EscrowStatusFunded)},
+		{Key: scvSymbol("releasers"), Val: scvVec([]xdr.ScVal{mustAddress(t, keypair.MustRandom().Address())})},
+		{Key: scvSymbol("threshold"), Val: scvU32(1)},
+		{Key: scvSymbol("refund_after"), Val: scvVoid()},
+		{Key: scvSymbol("notify_payee"), Val: scvBool(false)},
+		{Key: scvSymbol("payees"), Val: scvVec([]xdr.ScVal{
+			scvMap([]xdr.ScMapEntry{
+				{Key: scvSymbol("basis_points"), Val: scvU32(7000)},
+				{Key: scvSymbol("payee"), Val: mustAddress(t, payeeA)},
+			}),
+			scvMap([]xdr.ScMapEntry{
+				{Key: scvSymbol("basis_points"), Val: scvU32(3000)},
+				{Key: scvSymbol("payee"), Val: mustAddress(t, payeeB)},
+			}),
+		})},
+	})
+
+	got, err := decodeEscrow(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []PayeeShare{
+		{Payee: payeeA, BasisPoints: 7000},
+		{Payee: payeeB, BasisPoints: 3000},
+	}
+	if !reflect.DeepEqual(got.Payees, want) {
+		t.Fatalf("payees = %#v, want %#v", got.Payees, want)
+	}
+
+	// Reject a PayeeShare missing basis_points.
+	bad := scvVec([]xdr.ScVal{
+		scvMap([]xdr.ScMapEntry{
+			{Key: scvSymbol("payee"), Val: mustAddress(t, payeeA)},
+		}),
+	})
+	if _, err := decodePayeeShares(bad); err == nil {
+		t.Fatal("decodePayeeShares accepted a share without basis_points")
+	}
+}
+
+func TestDecodeEscrowDataAttester(t *testing.T) {
+	base := func(attester xdr.ScVal) xdr.ScVal {
+		return scvMap([]xdr.ScMapEntry{
+			{Key: scvSymbol("payer"), Val: mustAddress(t, keypair.MustRandom().Address())},
+			{Key: scvSymbol("payee"), Val: mustAddress(t, keypair.MustRandom().Address())},
+			{Key: scvSymbol("token"), Val: mustAddress(t, testContractID)},
+			{Key: scvSymbol("amount"), Val: mustI128(t, big.NewInt(500))},
+			{Key: scvSymbol("condition_ref"), Val: scvString("attest-ref")},
+			{Key: scvSymbol("status"), Val: scvStatus(EscrowStatusFunded)},
+			{Key: scvSymbol("releasers"), Val: scvVec([]xdr.ScVal{mustAddress(t, keypair.MustRandom().Address())})},
+			{Key: scvSymbol("threshold"), Val: scvU32(1)},
+			{Key: scvSymbol("refund_after"), Val: scvVoid()},
+			{Key: scvSymbol("notify_payee"), Val: scvBool(false)},
+			{Key: scvSymbol("attester"), Val: attester},
+		})
+	}
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	got, err := decodeEscrow(base(scvBytes(key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Attester, key) {
+		t.Fatalf("attester = %x, want %x", got.Attester, key)
+	}
+
+	gotNone, err := decodeEscrow(base(scvVoid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNone.Attester != nil {
+		t.Fatalf("attester = %x, want nil", gotNone.Attester)
+	}
+
+	if _, err := decodeEscrow(base(scvBytes([]byte{1, 2, 3}))); err == nil {
+		t.Fatal("decodeEscrow accepted a non-32-byte attester")
 	}
 }
 
@@ -514,5 +605,133 @@ func TestDecodeEventSnapshotRejectsShort(t *testing.T) {
 func TestDecodeEventSnapshotRejectsUnknownShape(t *testing.T) {
 	if _, err := decodeEventSnapshot(&xdr.ScVal{Type: xdr.ScValTypeScvBool}); err == nil {
 		t.Fatal("decodeEventSnapshot accepted a non-vec value")
+	}
+}
+
+func TestVestingScheduleScValEncoding(t *testing.T) {
+	cliff := uint64(1_500)
+	withCliff := vestingScheduleScVal(VestingSchedule{Start: 1_000, End: 2_000, Cliff: &cliff})
+	fields := withCliff.Map
+	if withCliff.Type != xdr.ScValTypeScvMap || fields == nil || *fields == nil {
+		t.Fatalf("schedule is not a map: %v", withCliff.Type)
+	}
+	// Soroban rejects maps whose keys are not ascending; compare with
+	// contracts/escrow/src/types.rs VestingSchedule {start, end, cliff}.
+	var keys []string
+	for _, entry := range **fields {
+		keys = append(keys, string(*entry.Key.Sym))
+	}
+	if !reflect.DeepEqual(keys, []string{"cliff", "end", "start"}) {
+		t.Fatalf("keys = %v, want [cliff end start]", keys)
+	}
+	decoded, err := decodeVestingSchedule(withCliff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Start != 1_000 || decoded.End != 2_000 || decoded.Cliff == nil || *decoded.Cliff != 1_500 {
+		t.Fatalf("round trip = %+v", decoded)
+	}
+
+	noCliff := vestingScheduleScVal(VestingSchedule{Start: 1, End: 2})
+	for _, entry := range **noCliff.Map {
+		if string(*entry.Key.Sym) == "cliff" && entry.Val.Type != xdr.ScValTypeScvVoid {
+			t.Fatalf("absent cliff encoded as %v, want void", entry.Val.Type)
+		}
+	}
+	decoded, err = decodeVestingSchedule(noCliff)
+	if err != nil || decoded.Cliff != nil || decoded.Start != 1 || decoded.End != 2 {
+		t.Fatalf("no-cliff round trip = %+v, %v", decoded, err)
+	}
+}
+
+func TestDecodeVestingScheduleWithoutCliffField(t *testing.T) {
+	value := scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("end"), Val: scvU64(20)},
+		{Key: scvSymbol("start"), Val: scvU64(10)},
+	})
+	decoded, err := decodeVestingSchedule(value)
+	if err != nil || decoded.Cliff != nil || decoded.Start != 10 || decoded.End != 20 {
+		t.Fatalf("decoded = %+v, %v", decoded, err)
+	}
+}
+
+func TestDecodeVestingScheduleRejectsMissingAndWrongTypes(t *testing.T) {
+	if _, err := decodeVestingSchedule(scvMap([]xdr.ScMapEntry{{Key: scvSymbol("end"), Val: scvU64(2)}})); err == nil {
+		t.Fatal("missing start accepted")
+	}
+	if _, err := decodeVestingSchedule(scvMap([]xdr.ScMapEntry{{Key: scvSymbol("start"), Val: scvU64(1)}})); err == nil {
+		t.Fatal("missing end accepted")
+	}
+	if _, err := decodeVestingSchedule(scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("end"), Val: scvString("x")},
+		{Key: scvSymbol("start"), Val: scvU64(1)},
+	})); err == nil {
+		t.Fatal("string end accepted")
+	}
+	if _, err := decodeVestingSchedule(scvU64(1)); err == nil {
+		t.Fatal("non-map accepted")
+	}
+}
+
+func TestDecodeVestingInfoBeyondInt64(t *testing.T) {
+	// Amounts past int64 must survive decoding: they are i128 on-chain.
+	total, _ := new(big.Int).SetString("170141183460469231731687303715884105727", 10) // i128 max
+	vested := new(big.Int).Lsh(big.NewInt(1), 100)
+	withdrawn := new(big.Int).Lsh(big.NewInt(1), 70)
+	claimable := new(big.Int).Sub(vested, withdrawn)
+	cliff := uint64(5)
+	want := VestingInfo{
+		Schedule:        VestingSchedule{Start: 1, End: 10, Cliff: &cliff},
+		TotalAmount:     total,
+		VestedAmount:    vested,
+		WithdrawnAmount: withdrawn,
+		ClaimableAmount: claimable,
+	}
+	encoded, err := vestingInfoScVal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeVestingInfo(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TotalAmount.Cmp(total) != 0 || got.VestedAmount.Cmp(vested) != 0 ||
+		got.WithdrawnAmount.Cmp(withdrawn) != 0 || got.ClaimableAmount.Cmp(claimable) != 0 {
+		t.Fatalf("amounts = %v %v %v %v", got.TotalAmount, got.VestedAmount, got.WithdrawnAmount, got.ClaimableAmount)
+	}
+	if got.Schedule.Start != 1 || got.Schedule.End != 10 || got.Schedule.Cliff == nil || *got.Schedule.Cliff != 5 {
+		t.Fatalf("schedule = %+v", got.Schedule)
+	}
+}
+
+func TestDecodeVestingInfoRejectsMissingField(t *testing.T) {
+	full, err := vestingInfoScVal(VestingInfo{
+		Schedule:    VestingSchedule{Start: 1, End: 2},
+		TotalAmount: big.NewInt(1), VestedAmount: big.NewInt(1),
+		WithdrawnAmount: big.NewInt(0), ClaimableAmount: big.NewInt(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, missing := range []string{"schedule", "total_amount", "vested_amount", "withdrawn_amount", "claimable_amount"} {
+		var kept []xdr.ScMapEntry
+		for _, entry := range **full.Map {
+			if string(*entry.Key.Sym) != missing {
+				kept = append(kept, entry)
+			}
+		}
+		if _, err := decodeVestingInfo(scvMap(kept)); err == nil {
+			t.Errorf("decode accepted VestingInfo without %q", missing)
+		}
+	}
+	// A u64 where an i128 belongs is a shape error, not a silent zero.
+	if _, err := decodeVestingInfo(scvMap([]xdr.ScMapEntry{
+		{Key: scvSymbol("claimable_amount"), Val: scvU64(1)},
+		{Key: scvSymbol("schedule"), Val: vestingScheduleScVal(VestingSchedule{Start: 1, End: 2})},
+		{Key: scvSymbol("total_amount"), Val: scvU64(1)},
+		{Key: scvSymbol("vested_amount"), Val: scvU64(1)},
+		{Key: scvSymbol("withdrawn_amount"), Val: scvU64(1)},
+	})); err == nil {
+		t.Fatal("u64 amounts accepted")
 	}
 }
