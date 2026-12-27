@@ -596,6 +596,92 @@ class EscrowClient:
             ],
         )
 
+    def rotate_releaser(
+        self,
+        escrow_id: int,
+        new_releaser: str,
+        *,
+        releaser: Keypair,
+        payer: Keypair,
+    ) -> TxResult:
+        """Replace the releaser of a funded single-releaser escrow.
+
+        Both the current ``releaser`` and the escrow ``payer`` authorize the
+        operation. ``payer`` is the transaction source and pays the fee;
+        ``releaser`` signs its Soroban authorization entry. If both roles use
+        the same account, only one signature is requested.
+        """
+        self._require_secret_keypair("releaser", releaser)
+        self._require_secret_keypair("payer", payer)
+        sv.address("new_releaser", new_releaser)
+        escrow = self.get_escrow(escrow_id)
+        if escrow.status is not EscrowStatus.FUNDED:
+            raise InvalidArgumentError("rotate_releaser requires a Funded escrow")
+        if len(escrow.releasers) != 1 or escrow.threshold != 1:
+            raise InvalidArgumentError(
+                "rotate_releaser requires a single-releaser escrow; use the quorum entry point"
+            )
+        if releaser.public_key != escrow.releasers[0]:
+            raise InvalidArgumentError("releaser must be the escrow's current releaser")
+        if payer.public_key != escrow.payer:
+            raise InvalidArgumentError("payer must be the escrow's payer")
+        if new_releaser in (escrow.payee, self.contract_id, releaser.public_key):
+            raise InvalidArgumentError(
+                "new_releaser must not be the payee, contract, or current releaser"
+            )
+        extra = () if payer.public_key == releaser.public_key else (releaser,)
+        return self._transact(
+            "rotate_releaser",
+            [
+                sv.u64("escrow_id", escrow_id),
+                sv.address("caller", releaser.public_key),
+                sv.address("new_releaser", new_releaser),
+            ],
+            extra_signers=extra,
+            source_signer=payer,
+        )
+
+    def extend_refund_after(
+        self,
+        escrow_id: int,
+        new_deadline: int,
+        *,
+        payer: Keypair,
+        releaser: Keypair,
+    ) -> TxResult:
+        """Move a funded escrow's refund deadline later.
+
+        The escrow payer and single releaser must both authorize the call.
+        ``payer`` is the transaction source and pays the fee; when payer and
+        releaser are the same account, the single Soroban authorization is
+        signed only once.
+        """
+        self._require_secret_keypair("payer", payer)
+        self._require_secret_keypair("releaser", releaser)
+        sv.u64("new_deadline", new_deadline)
+        escrow = self.get_escrow(escrow_id)
+        if escrow.status is not EscrowStatus.FUNDED:
+            raise InvalidArgumentError("extend_refund_after requires a Funded escrow")
+        if escrow.refund_after is None or new_deadline <= escrow.refund_after:
+            raise InvalidArgumentError(
+                "new_deadline must be later than the escrow's current refund deadline"
+            )
+        if payer.public_key != escrow.payer:
+            raise InvalidArgumentError("payer must be the escrow's payer")
+        if not escrow.releasers:
+            raise InvalidArgumentError("escrow has no releaser")
+        if len(escrow.releasers) != 1 or escrow.threshold != 1:
+            raise InvalidArgumentError("extend_refund_after requires a single-releaser escrow")
+        if releaser.public_key != escrow.releasers[0]:
+            raise InvalidArgumentError("releaser must be the escrow's current releaser")
+        extra = () if payer.public_key == releaser.public_key else (releaser,)
+        return self._transact(
+            "extend_refund_after",
+            [sv.u64("escrow_id", escrow_id), sv.u64("new_deadline", new_deadline)],
+            extra_signers=extra,
+            source_signer=payer,
+        )
+
     def create_streamed_escrow(
         self,
         *,
@@ -1190,13 +1276,19 @@ class EscrowClient:
             raise InvalidArgumentError(f"{name} must be the signer's address")
         return value
 
+    @staticmethod
+    def _require_secret_keypair(name: str, keypair: Keypair) -> None:
+        if not isinstance(keypair, Keypair) or keypair.signing_key is None:
+            raise InvalidArgumentError(f"{name} must be a Keypair with a secret key")
+
     def _transact(
         self,
         function: str,
         args: Sequence[xdr.SCVal],
         extra_signers: Sequence[Keypair] = (),
+        source_signer: Keypair | None = None,
     ) -> TxResult:
-        response, _ = self._invoke(function, args, extra_signers)
+        response, _ = self._invoke(function, args, extra_signers, source_signer=source_signer)
         return TxResult(tx_hash=response.transaction_hash or "", ledger=response.ledger)
 
     @staticmethod
@@ -1324,8 +1416,9 @@ class EscrowClient:
         args: Sequence[xdr.SCVal],
         extra_signers: Sequence[Keypair] = (),
         contract_id: str | None = None,
+        source_signer: Keypair | None = None,
     ) -> tuple[GetTransactionResponse, xdr.SCVal]:
-        signer = self._require_signer()
+        signer = source_signer if source_signer is not None else self._require_signer()
         self._ensure_contract_version_checked()
         try:
             account = self.server.load_account(signer.public_key)

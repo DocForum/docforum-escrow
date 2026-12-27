@@ -232,6 +232,16 @@
       "return": "Result<RecurringSchedule, Error>"
     },
     {
+      "name": "next_schedule_id",
+      "args": "env: Env",
+      "return": "u64"
+    },
+    {
+      "name": "get_schedules",
+      "args": "env: Env, ids: Vec<u64>",
+      "return": "Result<Vec<Option<RecurringSchedule>>, Error>"
+    },
+    {
       "name": "extend_refund_after",
       "args": "env: Env, escrow_id: u64, new_deadline: u64",
       "return": "Result<(), Error>"

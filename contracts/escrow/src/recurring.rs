@@ -252,6 +252,36 @@ impl EscrowContract {
             .get(&DataKey::RecurringSchedule(schedule_id))
             .ok_or(Error::NotFound)
     }
+
+    /// Returns the next schedule id that `create_schedule` will assign. It is
+    /// a read-only view of the instance counter; an untouched contract
+    /// reports zero.
+    pub fn next_schedule_id(env: Env) -> u64 {
+        Self::extend_instance_ttl(&env);
+        env.storage()
+            .instance()
+            .get(&DataKey::NextScheduleId)
+            .unwrap_or(0)
+    }
+
+    /// Reads up to `MAX_GET_SCHEDULES` schedule records in one call. Unknown
+    /// ids return `None`; the over-cap case returns `BatchTooLarge` before any
+    /// persistent read.
+    pub fn get_schedules(env: Env, ids: Vec<u64>) -> Result<Vec<Option<RecurringSchedule>>, Error> {
+        Self::extend_instance_ttl(&env);
+        if ids.len() > MAX_GET_SCHEDULES {
+            return Err(Error::BatchTooLarge);
+        }
+        let mut records = Vec::new(&env);
+        for id in ids.iter() {
+            records.push_back(
+                env.storage()
+                    .persistent()
+                    .get(&DataKey::RecurringSchedule(id)),
+            );
+        }
+        Ok(records)
+    }
 }
 
 impl EscrowContract {

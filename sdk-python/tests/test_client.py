@@ -1700,6 +1700,131 @@ def test_get_contribution_decodes_and_returns_none_for_a_stranger() -> None:
     assert client(FakeServer(read_result=scval.to_void())).get_contribution(5, contributor) is None
 
 
+def multi_party_record(
+    *, payer: str, releaser: str, payee: str, refund_after: int | None
+) -> xdr.SCVal:
+    return scval.to_map(
+        {
+            scval.to_symbol("payer"): scval.to_address(payer),
+            scval.to_symbol("payee"): scval.to_address(payee),
+            scval.to_symbol("token"): scval.to_address(TOKEN_ID),
+            scval.to_symbol("amount"): scval.to_int128(10_000_000),
+            scval.to_symbol("condition_ref"): scval.to_string("rotation-test"),
+            scval.to_symbol("status"): scval.to_vec([scval.to_symbol("Funded")]),
+            scval.to_symbol("releasers"): scval.to_vec([scval.to_address(releaser)]),
+            scval.to_symbol("threshold"): scval.to_uint32(1),
+            scval.to_symbol("refund_after"): scval.to_void()
+            if refund_after is None
+            else scval.to_uint64(refund_after),
+        }
+    )
+
+
+def sent_auth_addresses(server: FakeServer) -> set[str]:
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    addresses: set[str] = set()
+    for entry in sent.transaction.operations[0].auth:
+        address = getattr(entry.credentials, "address", None)
+        if address is not None:
+            addresses.add(Address.from_xdr_sc_address(address.address).address)
+    return addresses
+
+
+def test_rotate_releaser_signs_payer_and_releaser_auth_entries() -> None:
+    payer, releaser = Keypair.random(), Keypair.random()
+    new_releaser = Keypair.random().public_key
+    server = FakeServer(
+        read_result=multi_party_record(
+            payer=payer.public_key,
+            releaser=releaser.public_key,
+            payee=Keypair.random().public_key,
+            refund_after=2_000,
+        ),
+        add_auth=[
+            foreign_auth_entry(payer.public_key, "rotate_releaser"),
+            foreign_auth_entry(releaser.public_key, "rotate_releaser"),
+        ],
+    )
+    result = client(server).rotate_releaser(7, new_releaser, releaser=releaser, payer=payer)
+    assert result == escrow.TxResult(tx_hash="ab" * 32, ledger=123)
+    function, args = invoked(server)
+    assert function == "rotate_releaser"
+    assert_matches_spec(function, args)
+    assert scval.from_uint64(args[0]) == 7
+    assert scval.from_address(args[1]).address == releaser.public_key
+    assert scval.from_address(args[2]).address == new_releaser
+    assert sent_auth_addresses(server) == {releaser.public_key}
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1  # payer's source-account auth is the envelope signature
+
+
+def test_same_address_rotation_needs_one_auth_signature() -> None:
+    payer = Keypair.random()
+    server = FakeServer(
+        read_result=multi_party_record(
+            payer=payer.public_key,
+            releaser=payer.public_key,
+            payee=Keypair.random().public_key,
+            refund_after=2_000,
+        ),
+        add_auth=[foreign_auth_entry(payer.public_key, "rotate_releaser")],
+    )
+    client(server).rotate_releaser(7, Keypair.random().public_key, releaser=payer, payer=payer)
+    assert sent_auth_addresses(server) == set()
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+    assert "latest_ledger" not in [kind for kind, _ in server.calls]
+
+
+def test_extend_refund_after_signs_both_roles_and_sends_deadline() -> None:
+    payer, releaser = Keypair.random(), Keypair.random()
+    server = FakeServer(
+        read_result=multi_party_record(
+            payer=payer.public_key,
+            releaser=releaser.public_key,
+            payee=Keypair.random().public_key,
+            refund_after=2_000,
+        ),
+        add_auth=[
+            foreign_auth_entry(payer.public_key, "extend_refund_after"),
+            foreign_auth_entry(releaser.public_key, "extend_refund_after"),
+        ],
+    )
+    client(server).extend_refund_after(7, 2_100, payer=payer, releaser=releaser)
+    function, args = invoked(server)
+    assert function == "extend_refund_after"
+    assert_matches_spec(function, args)
+    assert scval.from_uint64(args[0]) == 7
+    assert scval.from_uint64(args[1]) == 2_100
+    assert sent_auth_addresses(server) == {releaser.public_key}
+    sent = next(tx for kind, tx in server.calls if kind == "send")
+    assert len(sent.signatures) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "new_deadline"),
+    [("rotate", None), ("extend", 2_000)],
+)
+def test_multi_party_amendments_validate_preconditions_before_request(
+    method: str, new_deadline: int | None
+) -> None:
+    payer, releaser = Keypair.random(), Keypair.random()
+    server = FakeServer(
+        read_result=multi_party_record(
+            payer=payer.public_key,
+            releaser=releaser.public_key,
+            payee=Keypair.random().public_key,
+            refund_after=2_000,
+        )
+    )
+    with pytest.raises(escrow.InvalidArgumentError):
+        if method == "rotate":
+            client(server).rotate_releaser(7, releaser.public_key, releaser=releaser, payer=payer)
+        else:
+            client(server).extend_refund_after(7, new_deadline, payer=payer, releaser=releaser)
+    assert "prepare" not in [kind for kind, _ in server.calls]
+
+
 class ChunkServer(FakeServer):
     """Answers each transaction in turn: a return value, or a contract error code."""
 
