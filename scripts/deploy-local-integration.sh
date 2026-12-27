@@ -18,7 +18,11 @@
 #
 # Usage: scripts/deploy-local-integration.sh
 
-set -euo pipefail
+set -Eeuo pipefail
+
+# Surface the failing step in the GitHub check annotations; the job log is not
+# always available to contributors.
+trap 'echo "::error::deploy-local-integration.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -28,24 +32,17 @@ passphrase="Standalone Network ; February 2017"
 wasm="contracts/escrow/target/wasm32v1-none/release/docforum_escrow.wasm"
 
 # --- Install the pinned Stellar CLI -----------------------------------------
-version=$(sed -n 's/^version=//p' scripts/stellar-cli-version)
-checksum=$(sed -n 's/^linux-x86_64-sha256=//p' scripts/stellar-cli-version)
-url="https://github.com/stellar/stellar-cli/releases/download/v${version}/stellar-cli-${version}-x86_64-unknown-linux-gnu.tar.gz"
-curl -fsSL -o /tmp/stellar-cli.tar.gz "$url"
-echo "${checksum}  /tmp/stellar-cli.tar.gz" | sha256sum -c -
-mkdir -p "$HOME/.local/bin"
-tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
-"$HOME/.local/bin/stellar" --version
+bash scripts/install-stellar-cli.sh
 export PATH="$HOME/.local/bin:$PATH"
-if [[ -n "${GITHUB_PATH:-}" ]]; then
-  echo "$HOME/.local/bin" >>"$GITHUB_PATH"
-fi
 
 # --- Wait for the RPC to be healthy -----------------------------------------
 for attempt in $(seq 1 90); do
-  if curl -fsS -X POST "$rpc_url" \
+  health=$(curl -fsS -X POST "$rpc_url" \
     -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' >/dev/null; then
+    -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' 2>/dev/null || true)
+  # The endpoint can answer 200 with an unhealthy or error body while
+  # quickstart is still booting, so wait for the healthy status itself.
+  if printf '%s' "$health" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
     echo "RPC is healthy after ${attempt} attempt(s)."
     break
   fi
@@ -103,12 +100,18 @@ token_id=$(stellar contract alias show native-token --network escrow-local)
 # __constructor(allowed_tokens: Vec<Address>, pause_admin: Address) — empty
 # list keeps the legacy open-token behavior, which is fine for an ephemeral
 # local net; the deployer doubles as the pause custodian (docs/adr/0011).
-stellar contract deploy \
+deploy_out=$(mktemp)
+if ! stellar contract deploy \
   --wasm "$wasm" \
   --source-account deployer \
   --network escrow-local \
   --alias escrow \
-  -- --allowed_tokens '[]' --pause_admin "$(stellar keys public-key deployer)"
+  -- --allowed_tokens '[]' --pause_admin "$(stellar keys public-key deployer)" \
+  >"$deploy_out" 2>&1; then
+  echo "::error::contract deploy failed: $(tail -c 1500 "$deploy_out" | tr '\n' ' ')"
+  exit 1
+fi
+rm -f "$deploy_out"
 contract_id=$(stellar contract alias show escrow --network escrow-local)
 
 echo "token_id=$token_id"

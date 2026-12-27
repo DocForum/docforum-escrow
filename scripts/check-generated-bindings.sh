@@ -45,7 +45,7 @@ if [[ "$installed_version" != "$pinned_version" ]]; then
 fi
 
 echo "Building contract WASM..."
-(cd "$repo_root/contracts/escrow" && cargo build --target wasm32v1-none --release)
+STELLAR_BIN="$stellar_bin" bash "$repo_root/scripts/build-wasm.sh" escrow
 if [[ ! -f "$wasm" ]]; then
   echo "error: expected WASM at $wasm after the build" >&2
   exit 1
@@ -81,7 +81,7 @@ generated file was edited by hand (it must never be).
 Regenerate it:
 
   cd contracts/escrow
-  cargo build --target wasm32v1-none --release
+  stellar contract build --locked
   stellar contract bindings typescript \\
     --wasm target/wasm32v1-none/release/docforum_escrow.wasm \\
     --output-dir /tmp/escrow-bindings --overwrite
