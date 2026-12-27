@@ -3,13 +3,13 @@
   "threshold_percent": 20,
   "profile_method": "Soroban native budget; one successful call per fresh environment; setup excluded; every run must match",
   "last_update": {
-    "date": "2026-11-27",
-    "note": "Issue #320: added the ten previously unprofiled entry points (create_escrows, settle_many, create_pooled_escrow, contribute, claim_refund, cancel, transfer_payee, pause, unpause, solvency); existing entries unchanged."
+    "date": "2026-12-21",
+    "note": "Issue #533: add 14 worst-case entry-point profiles and release_split_8; refresh existing measurements (largest increase refund +5.3%, below the 20% threshold)"
   },
   "functions": {
     "accept": {
-      "cpu_instructions": 206926,
-      "memory_bytes": 98066
+      "cpu_instructions": 212686,
+      "memory_bytes": 100362
     },
     "cancel": {
       "cpu_instructions": 485561,
@@ -19,25 +19,33 @@
       "cpu_instructions": 501393,
       "memory_bytes": 170130
     },
+    "close_failed_round": {
+      "cpu_instructions": 146099,
+      "memory_bytes": 55982
+    },
     "contribute": {
       "cpu_instructions": 666204,
       "memory_bytes": 233697
     },
     "create_escrow": {
-      "cpu_instructions": 599522,
-      "memory_bytes": 205601
+      "cpu_instructions": 605159,
+      "memory_bytes": 207783
     },
     "create_escrow_release_time": {
-      "cpu_instructions": 599761,
-      "memory_bytes": 205883
+      "cpu_instructions": 605398,
+      "memory_bytes": 208065
     },
     "create_escrow_with_acceptance": {
-      "cpu_instructions": 599518,
-      "memory_bytes": 205569
+      "cpu_instructions": 605155,
+      "memory_bytes": 207751
     },
     "create_escrow_with_releasers": {
-      "cpu_instructions": 597810,
-      "memory_bytes": 205401
+      "cpu_instructions": 603447,
+      "memory_bytes": 207583
+    },
+    "create_escrow_with_uniqueness": {
+      "cpu_instructions": 683299,
+      "memory_bytes": 242328
     },
     "create_escrows": {
       "cpu_instructions": 8960447,
@@ -47,37 +55,89 @@
       "cpu_instructions": 260838,
       "memory_bytes": 118160
     },
+    "create_pooled_quorum_escrow": {
+      "cpu_instructions": 311620,
+      "memory_bytes": 128198
+    },
+    "create_pooled_release_deadline": {
+      "cpu_instructions": 261075,
+      "memory_bytes": 118442
+    },
+    "create_split_escrow": {
+      "cpu_instructions": 712025,
+      "memory_bytes": 256066
+    },
+    "extend_refund_after": {
+      "cpu_instructions": 227543,
+      "memory_bytes": 106500
+    },
+    "get_allowed_tokens": {
+      "cpu_instructions": 57252,
+      "memory_bytes": 21944
+    },
+    "get_contribution": {
+      "cpu_instructions": 83977,
+      "memory_bytes": 37047
+    },
     "get_escrow": {
-      "cpu_instructions": 130359,
-      "memory_bytes": 68819
+      "cpu_instructions": 133493,
+      "memory_bytes": 70697
+    },
+    "get_escrows": {
+      "cpu_instructions": 3358804,
+      "memory_bytes": 1960260
+    },
+    "get_pooled": {
+      "cpu_instructions": 81072,
+      "memory_bytes": 36525
     },
     "get_status": {
       "cpu_instructions": 69319,
       "memory_bytes": 32351
+    },
+    "get_unique_escrow": {
+      "cpu_instructions": 57555,
+      "memory_bytes": 30427
+    },
+    "next_escrow_id": {
+      "cpu_instructions": 63058,
+      "memory_bytes": 27815
     },
     "pause": {
       "cpu_instructions": 86391,
       "memory_bytes": 28102
     },
     "refund": {
-      "cpu_instructions": 492288,
-      "memory_bytes": 156843
+      "cpu_instructions": 518404,
+      "memory_bytes": 164093
     },
     "refund_with_approvals": {
-      "cpu_instructions": 468693,
-      "memory_bytes": 154019
+      "cpu_instructions": 493285,
+      "memory_bytes": 161157
     },
     "release": {
-      "cpu_instructions": 477352,
-      "memory_bytes": 160311
+      "cpu_instructions": 494516,
+      "memory_bytes": 167610
+    },
+    "release_split_8": {
+      "cpu_instructions": 2213647,
+      "memory_bytes": 500618
     },
     "release_with_approvals": {
-      "cpu_instructions": 481831,
-      "memory_bytes": 160520
+      "cpu_instructions": 498995,
+      "memory_bytes": 167819
     },
     "rotate_releaser": {
-      "cpu_instructions": 231758,
-      "memory_bytes": 107271
+      "cpu_instructions": 238106,
+      "memory_bytes": 109567
+    },
+    "rotate_releaser_with_approvals": {
+      "cpu_instructions": 615616,
+      "memory_bytes": 236316
+    },
+    "settle": {
+      "cpu_instructions": 868584,
+      "memory_bytes": 236971
     },
     "settle_many": {
       "cpu_instructions": 10445336,
@@ -88,8 +148,8 @@
       "memory_bytes": 76963
     },
     "top_up": {
-      "cpu_instructions": 641721,
-      "memory_bytes": 210934
+      "cpu_instructions": 647481,
+      "memory_bytes": 213230
     },
     "transfer_payee": {
       "cpu_instructions": 194541,

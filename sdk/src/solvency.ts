@@ -279,3 +279,88 @@ async function rebuildLiabilitiesFromEvents(
   }
   return liabilities;
 }
+
+/** Options for {@link formatSolvencyPrometheus}. */
+export interface FormatSolvencyPrometheusOptions {
+  /**
+   * Unix timestamp in whole seconds for `docforum_escrow_check_timestamp_seconds`.
+   * Defaults to `Math.floor(Date.now() / 1000)`.
+   */
+  timestampSeconds?: number;
+}
+
+function escapePrometheusLabelValue(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+}
+
+function formatLabels(labels: Record<string, string>): string {
+  const pairs = Object.entries(labels).map(
+    ([key, value]) => `${key}="${escapePrometheusLabelValue(value)}"`,
+  );
+  return `{${pairs.join(",")}}`;
+}
+
+/**
+ * Render a {@link CheckSolvencyResult} in Prometheus text exposition format (0.0.4).
+ *
+ * Emits `docforum_escrow_token_balance`, `docforum_escrow_token_liabilities`,
+ * `docforum_escrow_token_shortfall` and `docforum_escrow_solvent` labelled with
+ * `contract` and `token`, plus `docforum_escrow_check_timestamp_seconds`.
+ * Token amounts are formatted as exact base-unit integers without converting
+ * through IEEE-754 floating point.
+ */
+export function formatSolvencyPrometheus(
+  report: CheckSolvencyResult,
+  options: FormatSolvencyPrometheusOptions = {},
+): string {
+  const timestampSeconds = options.timestampSeconds ?? Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(timestampSeconds) || timestampSeconds < 0) {
+    throw new RangeError("timestampSeconds must be a non-negative safe integer.");
+  }
+
+  const lines: string[] = [
+    "# HELP docforum_escrow_token_balance Token balance held by the escrow contract in base units.",
+    "# TYPE docforum_escrow_token_balance gauge",
+  ];
+  for (const entry of report.tokens) {
+    const labels = formatLabels({ contract: report.contractId, token: entry.token });
+    lines.push(`docforum_escrow_token_balance${labels} ${entry.balance.toString()}`);
+  }
+
+  lines.push(
+    "# HELP docforum_escrow_token_liabilities Outstanding funded escrow liabilities in base units.",
+    "# TYPE docforum_escrow_token_liabilities gauge",
+  );
+  for (const entry of report.tokens) {
+    const labels = formatLabels({ contract: report.contractId, token: entry.token });
+    lines.push(`docforum_escrow_token_liabilities${labels} ${entry.liabilities.toString()}`);
+  }
+
+  lines.push(
+    "# HELP docforum_escrow_token_shortfall Token solvency shortfall in base units (0 when solvent).",
+    "# TYPE docforum_escrow_token_shortfall gauge",
+  );
+  for (const entry of report.tokens) {
+    const labels = formatLabels({ contract: report.contractId, token: entry.token });
+    const shortfall = entry.liabilities > entry.balance ? entry.liabilities - entry.balance : 0n;
+    lines.push(`docforum_escrow_token_shortfall${labels} ${shortfall.toString()}`);
+  }
+
+  lines.push(
+    "# HELP docforum_escrow_solvent Whether the escrow contract is solvent for the token (1 = solvent, 0 = insolvent).",
+    "# TYPE docforum_escrow_solvent gauge",
+  );
+  for (const entry of report.tokens) {
+    const labels = formatLabels({ contract: report.contractId, token: entry.token });
+    lines.push(`docforum_escrow_solvent${labels} ${entry.solvent ? "1" : "0"}`);
+  }
+
+  const contractLabel = formatLabels({ contract: report.contractId });
+  lines.push(
+    "# HELP docforum_escrow_check_timestamp_seconds Unix timestamp in seconds when the solvency check completed.",
+    "# TYPE docforum_escrow_check_timestamp_seconds gauge",
+    `docforum_escrow_check_timestamp_seconds${contractLabel} ${timestampSeconds.toString()}`,
+  );
+
+  return `${lines.join("\n")}\n`;
+}

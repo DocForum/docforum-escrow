@@ -78,12 +78,16 @@ ever needs two sequence numbers from different keys at once.
 
 /** Refuse anything that is not a loopback RPC endpoint. */
 export function assertLocalRpc(rpcUrl: string): void {
-  let host: string;
+  let url: URL;
   try {
-    host = new URL(rpcUrl).hostname;
+    url = new URL(rpcUrl);
   } catch {
     throw new Error(`--rpc-url is not a valid URL: ${rpcUrl}`);
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`--rpc-url must use http: or https:, got "${url.protocol}"`);
+  }
+  const host = url.hostname;
   const loopback = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
   if (!loopback.has(host)) {
     throw new Error(

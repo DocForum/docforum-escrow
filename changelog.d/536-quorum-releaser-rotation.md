@@ -1,0 +1,1 @@
+Issue #536 (Phase E6): added SDK preparation and authorization support for M-of-N releaser rotation, including pre-simulation membership and quorum validation. Added offline coverage and a testnet lifecycle case; no contract or generated binding changes.

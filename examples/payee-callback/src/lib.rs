@@ -67,7 +67,9 @@ impl PayeeCallback {
     /// Admin only.
     pub fn register_escrow(env: Env, escrow_id: u64) {
         Self::admin(&env).require_auth();
-        env.storage().persistent().set(&DataKey::Known(escrow_id), &true);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Known(escrow_id), &true);
     }
 
     /// Arm/disarm reject mode. When armed, `on_escrow_released` fails with
@@ -135,9 +137,7 @@ impl PayeeCallback {
         storage.set(&DataKey::LastBalance, &(last_balance + amount));
         storage.set(&DataKey::LastId, &escrow_id);
         storage.set(&DataKey::LastAmount, &amount);
-        let total = storage
-            .get::<_, i128>(&DataKey::TotalReceived)
-            .unwrap_or(0);
+        let total = storage.get::<_, i128>(&DataKey::TotalReceived).unwrap_or(0);
         storage.set(&DataKey::TotalReceived, &(total + amount));
         Ok(())
     }
