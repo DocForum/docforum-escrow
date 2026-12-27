@@ -782,7 +782,7 @@ reason and exit condition in `docs/supply-chain.md`.
   `scripts/deploy` using the `TESTNET_DEPLOY_SOURCE_SECRET` secret in the
   protected `testnet-deployer` environment, prevents concurrent deployments,
   and opens a PR containing the generated deployment records. Testnet only.
-- [ ] **Local-network high-volume load test** (issue #132) — `scripts/load/`
+- [x] **Local-network high-volume load test** (issue #132) — `scripts/load/`
   creates and settles thousands of escrows on a throwaway local Stellar
   network through a pool of channel accounts (each also the releaser of its
   own escrows), recording throughput, latency percentiles and classified
@@ -791,9 +791,9 @@ reason and exit condition in `docs/supply-chain.md`.
   `ChannelAccountPool`, and `.github/workflows/load-test.yml` runs the
   harness manually against Stellar Quickstart and publishes the report.
   `docs/performance.md` documents methodology, known bottlenecks and
-  recommendations. A reference run's numbers are still to be recorded: the
-  authoring environment had no Docker daemon, so no local network could be
-  booted. The harness refuses any non-loopback RPC URL.
+  recommendations. Issue #607 records the verified 1- and 20-channel
+  reference runs (2,000 escrows each, zero failures or state mismatches).
+  The harness refuses any non-loopback RPC URL.
 - [x] **Worst-case resource profiles for the unbenchmarked entry points
   (issue #320)** — `create_escrows`, `settle_many`, `create_pooled_escrow`,
   `contribute`, `claim_refund`, `cancel`, `transfer_payee`, `pause`,

@@ -13,7 +13,7 @@ Codespaces and choose "Reopen in Container", then run `make dev` from the
 workspace root. It builds and tests the contract, deploys it to a local
 quickstart, and runs the TypeScript SDK conformance suite against that
 deployment. Rust 1.96.0 and `wasm32v1-none` come from `rust-toolchain.toml`,
-Stellar CLI 28.1.0 and its checksums from `scripts/stellar-cli-version`, Node
+Stellar CLI 30.1.0 and its checksums from `scripts/stellar-cli-version`, Node
 22, Go 1.25 and Python 3.13 match CI in `.devcontainer/devcontainer.json`, and
 quickstart is pinned to the same digest CI uses in
 `.devcontainer/docker-compose.yml`. The devcontainer works on Apple Silicon
@@ -37,7 +37,7 @@ cd docforum-escrow/contracts/escrow
 cargo test
 
 # Build the deployable contract
-cargo build --target wasm32v1-none --release
+stellar contract build --locked
 # → target/wasm32v1-none/release/docforum_escrow.wasm
 ```
 
@@ -81,12 +81,12 @@ flow as the CI job):
 # 1. Start the pinned local quickstart (Soroban RPC on port 8000).
 docker run --rm -d --name stellar -p 8000:8000 \
   -e NETWORK=local -e ENABLE_SOROBAN_RPC=true \
-  stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+  stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
 
 # 2. Build the WASM and deploy it with the pinned Stellar CLI and test token.
-cd contracts/escrow
-cargo build --target wasm32v1-none --release
-cd ../..
+bash scripts/install-stellar-cli.sh   # Linux; adds ~/.local/bin/stellar
+export PATH="$HOME/.local/bin:$PATH"
+bash scripts/build-wasm.sh escrow
 bash scripts/deploy-local-integration.sh > /tmp/escrow-local.env
 
 # 3. Point the integration suite at the local deployment and run it.
@@ -178,7 +178,7 @@ Adding a new contract function touches multiple places. Verify this checklist fo
   release/refund rules, or quorum behavior.
 - Keep doc edits to your own lines: new lines go in `docs.d/`, and don't
   rewrite other people's paragraphs. See `AGENTS.md` → "Shared docs".
-- Run `cargo test` and `cargo build --target wasm32v1-none --release`
+- Run `cargo test` and `bash scripts/build-wasm.sh`
   locally — this is exactly what CI checks.
 - `cargo test` also rewrites `contracts/escrow/test_snapshots/`. Review that
   diff (it shows events, auth entries and storage writes) and **commit any
@@ -278,16 +278,42 @@ The release workflow (`.github/workflows/release-sdk.yml`) then
    long-lived token in secrets), and
 4. attaches the `npm pack` tarball to the GitHub Release for existing consumers.
 
-Version bumps and changelogs are managed with [changesets](https://github.com/changesets/changesets). Add a changeset file
-with every SDK change:
+Version bumps and changelogs are managed with [changesets](https://github.com/changesets/changesets).
+The tooling lives in the repository root: `package.json` is a minimal private
+package that pins `@changesets/cli` and declares `sdk` as its only workspace
+(that is how changesets finds `sdk/package.json`), and the config is
+`.changeset/config.json` (`baseBranch: main`, SDK only). Nothing is published
+from the root. Install it once, from the repository root:
+
+```bash
+npm ci
+```
+
+Add a changeset file with every SDK change, also from the repository root:
 
 ```bash
 npx changeset add
 ```
 
 Commit the generated `.changeset/*.md` file with your PR. Release managers
-run `npx changeset version` to bump `sdk/package.json` and update
-`sdk/CHANGELOG.md`, then tag the resulting commit.
+run, from the repository root:
+
+```bash
+npx changeset version   # bumps sdk/package.json and writes sdk/CHANGELOG.md
+git tag sdk-v<version>  # then push the tag to trigger the release workflow
+```
+
+Don't commit the `changeset version` output as part of a feature PR — that is
+the release manager's step. `packages/escrow-react` is versioned by hand (see
+below); changesets cover the SDK only. CI runs
+`npx --no-install changeset version` on every PR, so a pending changeset that
+does not parse fails before merge. This only checks that the pending files
+parse: it edits files in the throwaway CI checkout and does not require a
+changeset for every PR.
+
+The root `package-lock.json` also records the SDK's dependency set, because
+`sdk/` is an npm workspace of the root. Run `npm install` in the repository
+root in the same PR that changes `sdk/package.json` dependencies.
 
 ### One-time human setup (npm org)
 

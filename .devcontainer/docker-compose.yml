@@ -14,7 +14,7 @@ services:
       DEV_FRIENDBOT_URL: http://quickstart:8000/friendbot
       DEV_NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
   quickstart:
-    image: stellar/quickstart@sha256:4f8dfd693deba57fddef7f0bc722e4782c2e606c8675e3adc5438cebae249295
+    image: stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c
     environment:
       NETWORK: local
       ENABLE_SOROBAN_RPC: "true"
