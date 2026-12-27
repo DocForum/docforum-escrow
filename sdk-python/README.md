@@ -105,6 +105,10 @@ client.top_up(escrow_id, amount, *, payer=None) -> TxResult     # signer = payer
 client.transfer_payee(escrow_id, new_payee, *, current_payee=None)
     -> TxResult                                                 # signer = current payee
 
+# Two-party amendments: pass both keypairs; the payer pays the fee.
+client.rotate_releaser(escrow_id, new_releaser, *, releaser, payer) -> TxResult
+client.extend_refund_after(escrow_id, new_deadline, *, payer, releaser) -> TxResult
+
 # M-of-N quorum escrows (ADR 0007): the signer pays the fee, each approver
 # Keypair signs its own Soroban auth entry.
 client.create_escrow_with_releasers(*, payee, token, amount, condition_ref,
@@ -206,9 +210,13 @@ acceptance gate and hasn't been accepted (docs/adr/0010). `top_up` is rejected
 on pooled and streamed escrows (`NotSupportedForPooledError`,
 `StreamTopUpUnsupportedError`) and while the contract is paused
 (`PausedError`). `transfer_payee` refuses the contract's own address as
-`new_payee` client-side (`InvalidNewPayee` on-chain). `extend_refund_after`
-and `rotate_releaser` need two signatures, which this client can't produce,
-so they aren't wrapped.
+`new_payee` client-side (`InvalidNewPayee` on-chain). The two-party
+`extend_refund_after` and `rotate_releaser` take the payer's and releaser's
+keypairs instead of using the client's signer. The payer pays the fee and the
+releaser signs its own auth entry; if both roles are one account, it signs
+once. Both work only on a `Funded` escrow with a single releaser, and the new
+deadline must be later than the current one, which must not have passed yet.
+Use the TypeScript or Go SDK to rotate one member of an M-of-N set.
 
 ### Recurring schedules
 
