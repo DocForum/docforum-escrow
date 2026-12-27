@@ -36,6 +36,8 @@ node examples/create-and-release.ts
 | `node examples/fee-estimate-and-sponsor.ts` | Estimate a call, then prepare/sign a release, guard it, fee-bump it under a cap, and submit it as a sponsor. |
 | `node examples/streamed-vesting.ts` | Create a short vesting stream with a cliff, poll `getVesting`, make two `withdraw` calls, then `refund` to split vested vs unvested funds. |
 | `node examples/retry-safe-create.ts` | Create with `unique: true`, simulate a lost response by retrying, recover via `getUniqueEscrow`, and reject mismatched retries. |
+| `node examples/pooled-escrow.ts` | Create a pool, fund with two contributors, inspect `getPooledPhase`, release, plus failed-round `claimRefund` and `closeFailedRound`. |
+| `node examples/recurring-schedule.ts` | Approve `totalPeriods × amount`, create a schedule, fund two periods using `getLedgerTime`, and cancel. |
 
 These in-repo scripts import the SDK's local build (`../dist`). In your own
 project you would install the package and import it by name instead:

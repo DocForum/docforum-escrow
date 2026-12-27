@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: create, release, refund, or status
+        description: create, release, refund, show, or status
         required: true
         default: status
       escrow_id:

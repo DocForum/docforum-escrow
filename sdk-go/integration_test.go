@@ -12,6 +12,7 @@ import (
 	"time"
 
 	escrow "github.com/DocForum/docforum-escrow/sdk-go"
+	"github.com/stellar/go-stellar-sdk/clients/rpcclient"
 	"github.com/stellar/go-stellar-sdk/keypair"
 )
 
@@ -659,6 +660,46 @@ func TestIntegrationUnknownEscrowIsNotFound(t *testing.T) {
 	}
 }
 
+func TestIntegrationUniqueCreateRetryRecoversEscrowID(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	signer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditionRef := fmt.Sprintf("go-sdk-unique-retry-%d", time.Now().UnixNano())
+	params := escrow.CreateEscrowParams{
+		Payer:        signer.Address(),
+		Payee:        keypair.MustRandom().Address(),
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       big.NewInt(10_000_000),
+		ConditionRef: conditionRef,
+		Releaser:     signer.Address(),
+		UniqueRef:    true,
+	}
+
+	created, err := client.CreateEscrow(ctx, params)
+	if err != nil {
+		t.Fatalf("first unique create: %v", err)
+	}
+	if created.TxHash == "" {
+		t.Fatal("first unique create returned an empty transaction hash")
+	}
+	if _, err := client.CreateEscrow(ctx, params); !errors.Is(err, escrow.ErrDuplicateConditionRef) {
+		t.Fatalf("retry error = %v, want ErrDuplicateConditionRef", err)
+	}
+
+	recovered, err := client.GetUniqueEscrow(ctx, signer.Address(), conditionRef)
+	if err != nil {
+		t.Fatalf("lookup unique escrow: %v", err)
+	}
+	if recovered == nil || *recovered != created.EscrowID {
+		t.Fatalf("recovered id = %v, want %d", recovered, created.EscrowID)
+	}
+}
+
 // TestIntegrationStreamedWithdrawTwiceThenRefund creates a stream that is
 // already vesting, withdraws twice, then has the releaser refund the rest.
 func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
@@ -757,5 +798,240 @@ func TestIntegrationStreamedWithdrawTwiceThenRefund(t *testing.T) {
 	}
 	if _, err := client.Withdraw(ctx, created.EscrowID, payee); !errors.Is(err, escrow.ErrNotFunded) {
 		t.Fatalf("withdraw after refund = %v, want ErrNotFunded", err)
+	}
+}
+
+// TestIntegrationRecurringScheduleTwoPeriods creates a 2-period recurring
+// schedule as the payer, approves a SEP-41 allowance for both periods, funds
+// both periods from a separate keeper account (proving FundNext needs only a
+// fee payer), verifies ErrScheduleTooEarly before period 2 is due and
+// ErrScheduleComplete after all periods are funded, and tests CancelSchedule
+// on a second schedule.
+func TestIntegrationRecurringScheduleTwoPeriods(t *testing.T) {
+	payerClient := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	payer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper := contributorSigner(t)
+	keeperClient, err := escrow.New(escrow.Config{
+		RPCURL:            os.Getenv("STELLAR_RPC_URL"),
+		ContractID:        os.Getenv("ESCROW_CONTRACT_ID"),
+		NetworkPassphrase: os.Getenv("STELLAR_NETWORK_PASSPHRASE"),
+		Signer:            keeper,
+		PollTimeout:       2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create keeper client: %v", err)
+	}
+	t.Cleanup(func() { _ = keeperClient.Close() })
+
+	rpc := rpcclient.NewClient(os.Getenv("STELLAR_RPC_URL"), nil)
+	t.Cleanup(func() { _ = rpc.Close() })
+	latest, err := rpc.GetLatestLedger(ctx)
+	if err != nil {
+		t.Fatalf("get latest ledger: %v", err)
+	}
+
+	tokenID := os.Getenv("ESCROW_TOKEN_ID")
+	payee := keypair.MustRandom().Address()
+	periodAmount := big.NewInt(10_000_000) // 1 XLM per period
+	periodSeconds := uint64(15)
+	refundWindow := uint64(3_600)
+	firstDue := uint64(time.Now().Unix())
+
+	created, err := payerClient.CreateSchedule(ctx, escrow.CreateScheduleParams{
+		Payer:              payer.Address(),
+		Payee:              payee,
+		Token:              tokenID,
+		Amount:             periodAmount,
+		ConditionRef:       fmt.Sprintf("go-sdk-sched-%d", time.Now().UnixNano()),
+		Releaser:           payer.Address(),
+		RefundAfterSeconds: &refundWindow,
+		PeriodSeconds:      periodSeconds,
+		TotalPeriods:       2,
+		FirstDue:           firstDue,
+	})
+	if err != nil {
+		t.Fatalf("create schedule: %v", err)
+	}
+	if created.TxHash == "" {
+		t.Fatal("create schedule returned empty tx hash")
+	}
+
+	sched, err := payerClient.GetSchedule(ctx, created.ScheduleID)
+	if err != nil {
+		t.Fatalf("get schedule: %v", err)
+	}
+	if sched.Payer != payer.Address() || sched.Payee != payee || sched.TotalPeriods != 2 ||
+		sched.PeriodsFunded != 0 || sched.Cancelled || sched.NextDue != firstDue ||
+		sched.RefundAfterSeconds == nil || *sched.RefundAfterSeconds != refundWindow {
+		t.Fatalf("initial schedule = %+v", *sched)
+	}
+
+	// Approve enough allowance for both periods with a safe ledger expiration.
+	totalAllowance := new(big.Int).Mul(periodAmount, big.NewInt(2))
+	if _, err := payerClient.ApproveScheduleAllowance(ctx, tokenID, totalAllowance, latest.Sequence+1_000); err != nil {
+		t.Fatalf("approve schedule allowance: %v", err)
+	}
+
+	// Period 1: funded by the separate keeper account (fee payer only).
+	escrow1, err := keeperClient.FundNext(ctx, created.ScheduleID)
+	if err != nil {
+		t.Fatalf("fund period 1: %v", err)
+	}
+	if escrow1.TxHash == "" {
+		t.Fatal("fund period 1 returned empty tx hash")
+	}
+	if status, err := keeperClient.GetStatus(ctx, escrow1.EscrowID); err != nil {
+		t.Fatalf("get status period 1: %v", err)
+	} else if status != escrow.EscrowStatusFunded {
+		t.Fatalf("period 1 status = %s, want Funded", status)
+	}
+	sched, err = keeperClient.GetSchedule(ctx, created.ScheduleID)
+	if err != nil {
+		t.Fatalf("get schedule after period 1: %v", err)
+	}
+	if sched.PeriodsFunded != 1 || sched.NextDue != firstDue+periodSeconds {
+		t.Fatalf("schedule after period 1 = periods_funded=%d next_due=%d, want 1/%d", sched.PeriodsFunded, sched.NextDue, firstDue+periodSeconds)
+	}
+
+	// Funding again before periodSeconds elapses must yield ErrScheduleTooEarly.
+	if _, err := keeperClient.FundNext(ctx, created.ScheduleID); !errors.Is(err, escrow.ErrScheduleTooEarly) {
+		t.Fatalf("early fund_next = %v, want ErrScheduleTooEarly", err)
+	} else if escrow.IsScheduleTerminal(err) {
+		t.Fatal("ErrScheduleTooEarly reported as terminal")
+	}
+
+	// Wait for period 2 to become due, then fund it.
+	for uint64(time.Now().Unix()) <= sched.NextDue+3 {
+		time.Sleep(time.Second)
+	}
+	escrow2, err := keeperClient.FundNext(ctx, created.ScheduleID)
+	if err != nil {
+		t.Fatalf("fund period 2: %v", err)
+	}
+	if escrow2.EscrowID == escrow1.EscrowID {
+		t.Fatalf("period 2 reused period 1 escrow id %d", escrow1.EscrowID)
+	}
+	sched, err = keeperClient.GetSchedule(ctx, created.ScheduleID)
+	if err != nil {
+		t.Fatalf("get schedule after period 2: %v", err)
+	}
+	if sched.PeriodsFunded != 2 {
+		t.Fatalf("periods_funded after period 2 = %d, want 2", sched.PeriodsFunded)
+	}
+
+	// A third call after all periods are funded must yield ErrScheduleComplete.
+	if _, err := keeperClient.FundNext(ctx, created.ScheduleID); !errors.Is(err, escrow.ErrScheduleComplete) {
+		t.Fatalf("fund_next after completion = %v, want ErrScheduleComplete", err)
+	} else if !escrow.IsScheduleTerminal(err) {
+		t.Fatal("ErrScheduleComplete not reported as terminal")
+	}
+
+	// CancelSchedule marks a schedule cancelled so subsequent FundNext returns ErrScheduleCancelled.
+	toCancel, err := payerClient.CreateSchedule(ctx, escrow.CreateScheduleParams{
+		Payer:         payer.Address(),
+		Payee:         payee,
+		Token:         tokenID,
+		Amount:        periodAmount,
+		ConditionRef:  fmt.Sprintf("go-sdk-sched-cancel-%d", time.Now().UnixNano()),
+		Releaser:      payer.Address(),
+		PeriodSeconds: 60,
+		TotalPeriods:  2,
+		FirstDue:      firstDue,
+	})
+	if err != nil {
+		t.Fatalf("create cancelable schedule: %v", err)
+	}
+	if _, err := payerClient.CancelSchedule(ctx, toCancel.ScheduleID); err != nil {
+		t.Fatalf("cancel schedule: %v", err)
+	}
+	cancelled, err := payerClient.GetSchedule(ctx, toCancel.ScheduleID)
+	if err != nil {
+		t.Fatalf("get cancelled schedule: %v", err)
+	}
+	if !cancelled.Cancelled {
+		t.Fatal("expected schedule.Cancelled == true")
+	}
+	if _, err := keeperClient.FundNext(ctx, toCancel.ScheduleID); !errors.Is(err, escrow.ErrScheduleCancelled) {
+		t.Fatalf("fund_next on cancelled schedule = %v, want ErrScheduleCancelled", err)
+	} else if !escrow.IsScheduleTerminal(err) {
+		t.Fatal("ErrScheduleCancelled not reported as terminal")
+	}
+}
+
+func TestIntegrationBulkReadsNextIDAndAllowedTokens(t *testing.T) {
+	client := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	signer, err := escrow.NewKeypairSigner(os.Getenv("STELLAR_SECRET_KEY"), os.Getenv("STELLAR_NETWORK_PASSPHRASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetAllowedTokens(ctx); err != nil {
+		t.Fatalf("get allowed tokens: %v", err)
+	}
+
+	before, err := client.NextEscrowID(ctx)
+	if err != nil {
+		t.Fatalf("next escrow id before create: %v", err)
+	}
+
+	payee := keypair.MustRandom().Address()
+	amount := big.NewInt(10_000_000)
+	created, err := client.CreateEscrow(ctx, escrow.CreateEscrowParams{
+		Payer:        signer.Address(),
+		Payee:        payee,
+		Token:        os.Getenv("ESCROW_TOKEN_ID"),
+		Amount:       amount,
+		ConditionRef: fmt.Sprintf("go-sdk-bulk-%d", time.Now().UnixNano()),
+		Releaser:     signer.Address(),
+	})
+	if err != nil {
+		t.Fatalf("create escrow: %v", err)
+	}
+
+	after, err := client.NextEscrowID(ctx)
+	if err != nil {
+		t.Fatalf("next escrow id after create: %v", err)
+	}
+	if after <= before {
+		t.Fatalf("next escrow id did not advance: before=%d after=%d", before, after)
+	}
+
+	const unknownID uint64 = 9_999_999_999
+	got, err := client.GetEscrows(ctx, []uint64{created.EscrowID, unknownID, created.EscrowID})
+	if err != nil {
+		t.Fatalf("get escrows: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2", len(got))
+	}
+	if got[created.EscrowID] == nil || got[created.EscrowID].Amount.Cmp(amount) != 0 || got[created.EscrowID].Payee != payee {
+		t.Fatalf("got[%d] = %+v, want amount %s / payee %s", created.EscrowID, got[created.EscrowID], amount, payee)
+	}
+	if entry, ok := got[unknownID]; !ok || entry != nil {
+		t.Fatalf("got[%d] = %+v (present=%t), want nil entry", unknownID, entry, ok)
+	}
+
+	if _, err := client.Release(ctx, created.EscrowID); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	afterSettle, err := client.GetEscrows(ctx, []uint64{created.EscrowID})
+	if err != nil {
+		t.Fatalf("get escrows after release: %v", err)
+	}
+	if entry, ok := afterSettle[created.EscrowID]; !ok || entry != nil {
+		t.Fatalf("reclaimed escrow %d = %+v (present=%t), want nil", created.EscrowID, entry, ok)
+	}
+	if status, err := client.GetStatus(ctx, created.EscrowID); err != nil {
+		t.Fatalf("get status after release: %v", err)
+	} else if status != escrow.EscrowStatusReleased {
+		t.Fatalf("status = %s, want Released", status)
 	}
 }

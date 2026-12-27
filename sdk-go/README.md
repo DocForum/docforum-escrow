@@ -100,6 +100,46 @@ func main() {
 }
 ```
 
+## Retry-safe creation
+
+Set `UniqueRef: true` to use the contract's on-chain `(payer, condition_ref)`
+uniqueness index. A retry after a timed-out or lost response cannot create a
+second escrow: the duplicate attempt returns the typed
+`ErrDuplicateConditionRef` error, and `GetUniqueEscrow` recovers the original
+id. Keep `UniqueRef` false (the default) to retain the existing
+`create_escrow` behavior.
+
+```go
+params := escrow.CreateEscrowParams{
+    Payer:        signer.Address(),
+    Payee:        payee,
+    Token:        token,
+    Amount:       big.NewInt(10_000_000),
+    ConditionRef: "invoice-42",
+    Releaser:     signer.Address(),
+    UniqueRef:    true,
+}
+
+created, err := client.CreateEscrow(ctx, params)
+if errors.Is(err, escrow.ErrDuplicateConditionRef) {
+    // A previous attempt may have committed even though its response was lost.
+    id, lookupErr := client.GetUniqueEscrow(ctx, signer.Address(), params.ConditionRef)
+    if lookupErr != nil {
+        return lookupErr
+    }
+    if id == nil {
+        return fmt.Errorf("duplicate condition reference has no indexed escrow")
+    }
+    created.EscrowID = *id
+} else if err != nil {
+    return err
+}
+```
+
+The uniqueness index is scoped to the payer and condition reference. Use the
+same pair on every retry; changing either value represents a different create
+request. This does not make non-unique `CreateEscrow` calls idempotent.
+
 ### Configuration defaults
 
 | Field | Default |
@@ -131,7 +171,7 @@ func New(Config) (*Client, error)
 func (*Client) CheckNetwork(ctx context.Context) error
 func (*Client) ContractID() string
 
-func (*Client) CreateEscrow(ctx context.Context, CreateEscrowParams) (CreateEscrowResult, error)
+func (*Client) CreateEscrow(ctx context.Context, CreateEscrowParams) (CreateEscrowResult, error) // UniqueRef opts into idempotency
 func (*Client) CreateEscrowWithReleasers(ctx context.Context, CreateEscrowWithReleasersParams) (CreateEscrowResult, error)
 func (*Client) CreateEscrowWithReleaseTime(ctx context.Context, CreateEscrowWithReleaseTimeParams) (CreateEscrowResult, error)
 func (*Client) CreateEscrowWithAcceptance(ctx context.Context, CreateEscrowWithAcceptanceParams) (CreateEscrowResult, error)
@@ -140,6 +180,10 @@ func (*Client) Cancel(ctx context.Context, escrowID uint64, payer Signer) (TxRes
 func (*Client) TransferPayee(ctx context.Context, escrowID uint64, currentPayee Signer, newPayee string) (TxResult, error)
 func (*Client) GetStatus(ctx context.Context, escrowID uint64) (EscrowStatus, error)
 func (*Client) GetEscrow(ctx context.Context, escrowID uint64) (Escrow, error)
+func (*Client) GetUniqueEscrow(ctx context.Context, payer, conditionRef string) (*uint64, error)
+func (*Client) GetEscrows(ctx context.Context, ids []uint64) (map[uint64]*Escrow, error)
+func (*Client) NextEscrowID(ctx context.Context) (uint64, error)
+func (*Client) GetAllowedTokens(ctx context.Context) ([]string, error)
 func (*Client) Release(ctx context.Context, escrowID uint64) (TxResult, error)
 func (*Client) Refund(ctx context.Context, escrowID uint64) (TxResult, error)
 func (*Client) TopUp(ctx context.Context, escrowID uint64, amount *big.Int) (TxResult, error)
@@ -173,9 +217,18 @@ func (*Client) GetVesting(ctx context.Context, escrowID uint64) (VestingInfo, er
 func (*Client) Withdraw(ctx context.Context, escrowID uint64, payee Signer) (WithdrawResult, error)
 func (VestingSchedule) Validate() error
 
+// Recurring schedules (ADR 0015)
+func (*Client) CreateSchedule(ctx context.Context, CreateScheduleParams) (CreateScheduleResult, error)
+func (*Client) FundNext(ctx context.Context, scheduleID uint64) (CreateEscrowResult, error)
+func (*Client) CancelSchedule(ctx context.Context, scheduleID uint64) (TxResult, error)
+func (*Client) GetSchedule(ctx context.Context, scheduleID uint64) (*RecurringSchedule, error)
+func (*Client) ApproveScheduleAllowance(ctx context.Context, token string, amount *big.Int, liveUntilLedger uint32) (TxResult, error)
+func IsScheduleTerminal(err error) bool
+
 const (
-    MaxBatchSize = 16 // contract MAX_BATCH_SIZE (contracts/escrow/src/constants.rs)
-    MaxSettleOps = 12 // contract MAX_SETTLE_OPS  (contracts/escrow/src/constants.rs)
+    MaxBatchSize  = 16 // contract MAX_BATCH_SIZE  (contracts/escrow/src/constants.rs)
+    MaxSettleOps  = 12 // contract MAX_SETTLE_OPS  (contracts/escrow/src/constants.rs)
+    MaxGetEscrows = 24 // contract MAX_GET_ESCROWS (contracts/escrow/src/constants.rs)
 )
 ```
 
@@ -287,6 +340,87 @@ latest closed ledger, so a refund sent in the same ledger as a withdrawal
 simulates a zero payee payout and can fail once a later ledger has vested more;
 retry it after the next ledger closes.
 
+## Recurring schedules
+
+Recurring schedules (`create_schedule`, `fund_next`, `cancel_schedule`,
+`get_schedule`, ADR 0015) let a payer record terms once and grant a SEP-41
+token allowance to the escrow contract. Any keeper can then call `FundNext`
+whenever a period is due — `FundNext` needs only a fee payer (`Config.Signer`),
+never the schedule's payer.
+
+### Payer setup (create + allowance)
+
+```go
+periodAmount := big.NewInt(10_000_000) // 1 XLM per period
+refundWindow := uint64(86_400)         // 24h relative refund window per period
+created, err := payerClient.CreateSchedule(ctx, escrow.CreateScheduleParams{
+    Payer:              payer.Address(),
+    Payee:              payeeAddress,
+    Token:              tokenID,
+    Amount:             periodAmount,
+    ConditionRef:       "retainer-2026",
+    Releaser:           payer.Address(),
+    RefundAfterSeconds: &refundWindow, // nil for no timeout refund
+    PeriodSeconds:      2_592_000,     // 30 days
+    TotalPeriods:       12,
+    FirstDue:           uint64(time.Now().Unix()),
+})
+
+// Grant the escrow contract a SEP-41 allowance covering all remaining periods
+// (total_periods * period_amount). SEP-41 approve replaces any prior allowance
+// and is shared across every schedule this payer has on this escrow contract
+// for the same token.
+totalAllowance := new(big.Int).Mul(periodAmount, big.NewInt(12))
+_, err = payerClient.ApproveScheduleAllowance(ctx, tokenID, totalAllowance, liveUntilLedger)
+
+// The payer can stop future periods at any time without affecting escrows
+// already created:
+// _, err = payerClient.CancelSchedule(ctx, created.ScheduleID)
+```
+
+### Minimal keeper loop
+
+`FundNext` returns typed errors so a keeper can distinguish "wait"
+(`ErrScheduleTooEarly`) from "stop" (`ErrScheduleComplete`,
+`ErrScheduleCancelled`, or `escrow.IsScheduleTerminal(err)`):
+
+```go
+func runKeeper(ctx context.Context, keeperClient *escrow.Client, scheduleID uint64) error {
+    for {
+        res, err := keeperClient.FundNext(ctx, scheduleID)
+        if err == nil {
+            fmt.Printf("funded period escrow %d (tx %s)\n", res.EscrowID, res.TxHash)
+            continue
+        }
+        if escrow.IsScheduleTerminal(err) {
+            // ErrScheduleComplete or ErrScheduleCancelled: nothing more to fund.
+            return nil
+        }
+        if errors.Is(err, escrow.ErrScheduleTooEarly) {
+            // Next period is not due yet; back off and poll again later.
+            wait := 30 * time.Second
+            if sched, readErr := keeperClient.GetSchedule(ctx, scheduleID); readErr == nil {
+                if d := time.Until(time.Unix(int64(sched.NextDue), 0)); d > 0 {
+                    wait = d
+                }
+            }
+            select {
+            case <-ctx.Done():
+                return ctx.Err()
+            case <-time.After(wait):
+                continue
+            }
+        }
+        // Transient RPC/network error or ErrAllowanceExhausted: log and retry with backoff.
+        select {
+        case <-ctx.Done():
+            return ctx.Err()
+        case <-time.After(10 * time.Second):
+        }
+    }
+}
+```
+
 ## Pooled escrows
 
 A pooled escrow funds one agreement from many payers (`create_pooled_escrow`,
@@ -348,6 +482,40 @@ when the address never contributed (the contract's `Option<Contribution>`), so
 `EscrowStatusFunded` from `GetStatus` — status describes settlement, not funding
 — so classify it with `GetEscrow().Amount` plus the deadline (see
 `docs/adr/0011`).
+
+## Bulk reads, next id and token allowlist
+
+Three read-only helpers avoid one-simulation-per-escrow loops and expose
+contract-wide state without submitting transactions:
+
+- `GetEscrows(ctx, ids)` wraps `get_escrows(ids)` (contract cap
+  `MaxGetEscrows = 24`, mirroring `MAX_GET_ESCROWS` in
+  `contracts/escrow/src/constants.rs`). Duplicate ids are deduplicated before
+  chunking, larger inputs are split into 24-id chunks executed with bounded
+  concurrency, and an empty input returns an empty map without a network call.
+  Every requested id appears as a key in the returned map; unknown ids and
+  settled ids whose full records were reclaimed (`docs/adr/0013`) both map to
+  `nil`. Call `GetStatus(ctx, id)` to distinguish an unknown id (`ErrNotFound`)
+  from a settled one (`EscrowStatusReleased`, `EscrowStatusRefunded`, or
+  `EscrowStatusCancelled`).
+- `NextEscrowID(ctx)` wraps `next_escrow_id()`, returning the next id a
+  creation entry point will assign (`0` on an untouched contract).
+- `GetAllowedTokens(ctx)` wraps `get_allowed_tokens()`, returning the immutable
+  deploy-time token allowlist. An empty slice means any token is accepted.
+
+```go
+tokens, err := client.GetAllowedTokens(ctx) // empty slice => any token allowed
+nextID, err := client.NextEscrowID(ctx)
+
+escrows, err := client.GetEscrows(ctx, []uint64{0, 1, 2, 999})
+for id, rec := range escrows {
+    if rec == nil {
+        // Unknown or settled/reclaimed: check GetStatus(ctx, id) to tell apart.
+        continue
+    }
+    fmt.Println(id, rec.Amount, rec.Status)
+}
+```
 
 ## Batch creation and settlement
 
@@ -543,6 +711,10 @@ unless `ESCROW_INTEGRATION=1`. It covers:
   → `ReleaseWithApprovals` → `EscrowStatusReleased`
 - `create_escrows` of two items → `settle_many` with two releases and one
   duplicate op (`ErrNotFunded` in `Results`, in input order)
+- recurring schedule → `ApproveScheduleAllowance` → `FundNext` from a separate
+  keeper account for two periods, asserting `ErrScheduleTooEarly` between
+  periods and `ErrScheduleComplete` after the last, plus `CancelSchedule` →
+  `ErrScheduleCancelled`
 - unknown id → `ErrNotFound` (contract code 1)
 
 The two-party cases need `STELLAR_CONTRIBUTOR_SECRET_KEY` and skip without it,

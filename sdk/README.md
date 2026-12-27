@@ -194,6 +194,43 @@ formatAmount(12500000n, 2);  // "125000"
 formatAmount(1n, 7);         // "0.0000001"
 ```
 
+## `formatAmountLocale(value, decimals, options)`
+
+Formats a raw `bigint` amount for a locale. The integer part uses the
+locale's grouping (from `Intl.NumberFormat`), and the exact fractional digits
+use the locale's decimal separator. No amount arithmetic goes through
+`Number`, so amounts above `Number.MAX_SAFE_INTEGER` stay exact.
+
+`options.locale` is a BCP 47 tag. `minimumFractionDigits` pads trailing
+zeros; `maximumFractionDigits` defaults to `decimals` and rejects an amount
+whose exact fraction is longer instead of rounding it.
+
+```ts
+formatAmountLocale(12345675000000n, 7, { locale: "en-US" }); // "1,234,567.5"
+formatAmountLocale(12345675000000n, 7, { locale: "de-DE" }); // "1.234.567,5"
+formatAmountLocale(12345675000000n, 7, { locale: "fr-FR" }); // "1\u202f234\u202f567,5"
+formatAmountLocale(12345675000000n, 7, { locale: "hi-IN" }); // "12,34,567.5"
+formatAmountLocale(125000000n, 7, { locale: "de-DE", minimumFractionDigits: 2 }); // "12,50"
+```
+
+## `parseAmountLocale(text, decimals, options)`
+
+Parses a decimal string written with a locale's grouping and decimal
+separators, then delegates the validated digits to `parseAmount`. Grouping is
+optional, but when present it must use the locale's group sizes. Foreign
+separators, a repeated decimal separator, misplaced groups, signs and
+excess precision are rejected with `AmountError`.
+
+```ts
+parseAmountLocale("1,234,567.5", 7, { locale: "en-US" }); // 12345675000000n
+parseAmountLocale("1.234.567,5", 7, { locale: "de-DE" }); // 12345675000000n
+parseAmountLocale("1\u202f234\u202f567,5", 7, { locale: "fr-FR" }); // 12345675000000n
+parseAmountLocale("12,34,567.5", 7, { locale: "hi-IN" }); // 12345675000000n
+parseAmountLocale("1.234,5", 7, { locale: "en-US" }); // throws AmountError
+```
+
+For every locale, `parseAmountLocale(formatAmountLocale(raw, decimals, { locale }), decimals, { locale })` returns `raw` unchanged.
+
 ## Property: `format(parse(x)) == normalise(x)`
 
 `sdk/tests/amounts.test.ts` includes property tests asserting that for any valid input string `x` and decimals `d`, `formatAmount(parseAmount(x, d), d)` equals `normaliseAmount(x, d)` (leading and trailing zeros trimmed), and that any raw `bigint` round-trips through `formatAmount` and `parseAmount` unchanged.
@@ -210,6 +247,41 @@ await client.createEscrow({ payer, payee, token, amount, conditionRef, releaser 
 ```
 
 The amount helpers are additive and follow strict semver for the SDK. Existing callers that pass raw `bigint` amounts continue to work unchanged.
+
+## Releaser rotation
+
+For a funded single-releaser escrow, use `prepareRotateReleaser`. For an
+M-of-N escrow, use `prepareRotateReleaserWithApprovals` and provide at least
+the configured threshold of distinct current releasers. The outgoing
+releaser may approve its own replacement. The payer must also authorize
+unless the payer is included among the approvers.
+
+The prepare call validates escrow status, quorum, and releaser membership
+before simulation. Each required signer signs their own authorization entry.
+Merge the signed copies and submit them using the transaction source:
+
+```ts
+const prepared = await client.prepareRotateReleaserWithApprovals({
+  escrowId,
+  approvers: [releaserA, releaserB],
+  oldReleaser: releaserA.publicKey(),
+  newReleaser: replacement.publicKey(),
+  source: submitter.publicKey(),
+});
+
+const signedByA = await client.signRotationAuth(prepared, releaserA);
+const signedByB = await client.signRotationAuth(prepared, releaserB);
+const signedByPayer = await client.signRotationAuth(prepared, payer);
+
+await client.submitRotation(
+  [signedByA, signedByB, signedByPayer],
+  submitter,
+);
+```
+
+If the payer is one of the approvers, that signer signs only once. Authorization
+entries expire after the configured ledger window; collect signatures and
+submit before `expiresAtLedger`.
 
 ## Transaction lifecycle
 
@@ -253,3 +325,30 @@ Retry semantics:
   reported as success. If its status is still unknown it throws
   `TransactionPendingError` with `hash`: check that hash later before retrying.
 - An on-chain failure throws `TransactionFailedError` with `hash`.
+
+## Pooled quorum creation
+
+`createPooledQuorumEscrow` creates a pooled escrow settled by an M-of-N
+releaser set. Creation moves no tokens. Contributors call `contribute` until
+the `fundingTarget` is reached; then the required number of distinct
+releasers can approve the release with `releaseWithApprovals`.
+
+```ts
+const { closeTime } = await client.getLedgerTime({ maxAgeMs: 0 });
+const { escrowId, txHash } = await client.createPooledQuorumEscrow({
+  creator,
+  payee,
+  token,
+  fundingTarget: 1_000_000n,
+  conditionRef: "order-123",
+  releasers: [releaserA, releaserB, releaserC],
+  threshold: 2,
+  fundingDeadline: closeTime + 3_600n,
+});
+```
+
+`fundingDeadline` is unix seconds and must be later than the latest ledger
+close time. The SDK reads that ledger time immediately before creation.
+`releasers` must contain 1 to `MAX_RELEASERS` distinct addresses, and
+`threshold` must be an integer between 1 and the set size. The method returns
+the new `escrowId` and submitted transaction's `txHash`.

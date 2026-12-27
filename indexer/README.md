@@ -4,10 +4,12 @@ This SubQuery project indexes the escrow contract's `created`, `released`,
 `refunded` and `cancelled` snapshots, plus the narrower events that change one
 field of a stored escrow without republishing a snapshot (`pay_xfer`, `rotate`,
 `top_up`, `accepted`, `contrib`, `claimed`, `settled`,
-`refund_deadline_extended`). SubQuery owns its cursor and canonical-chain
-rollback behavior; unknown event topics are ignored. No endpoint
-is deployed or hardcoded for consumers. Run your own indexer against Stellar
-testnet.
+`refund_deadline_extended`) and the recurring schedule events
+(`schedule` `created`, `funded`, `cancel`). SubQuery owns its cursor and
+canonical-chain rollback behavior; unknown event topics are ignored. No endpoint
+is deployed or hardcoded for consumers: testnet is the default, and local
+quickstarts or futurenet are configured with environment variables. Run your
+own indexer against Stellar testnet.
 
 ## Pin and codegen policy
 
@@ -70,8 +72,26 @@ const mine = await indexer.listEscrows({ payer: address, first: 50 });
 
 Pass `payer` and/or `payee` to restrict a page to one address's escrows
 (ADR 0015). `EscrowIndexerClient.listEscrows` also accepts `status` and `token`
-filters. All four filter the `Escrow` entity's indexed fields; there is no
-on-chain `list_by_payer` / `list_by_payee`.
+filters. All four filter the `Escrow` entity's indexed fields and **combine with
+AND**; there is no on-chain `list_by_payer` / `list_by_payee`.
+
+`status` is one status or a non-empty list, mapped to the PostGraphile `equalTo`
+or `in` filter:
+
+```ts
+// "My open escrows in USDC"
+await indexer.listEscrows({ payer: address, status: "Funded", token: usdc });
+// Everything that has settled
+await indexer.listEscrows({ status: ["Released", "Refunded"] });
+```
+
+`listEscrowEvents(escrowId, { first, after })` returns an escrow's history from
+the `EscrowEvent` entity as `{ action, transactionHash, ledger }` nodes, oldest
+ledger first (ties broken by row id), for an escrow history page:
+
+```ts
+const history = await indexer.listEscrowEvents(7n, { first: 50 });
+```
 
 ## Indexes and schema changes
 
@@ -242,5 +262,7 @@ npm test
 
 Vitest, fully offline: `tests/mappings.test.ts` covers both the 12- and 13-field
 snapshot layouts, every non-lifecycle handler (including `settled` and
-`refund_deadline_extended`), the ordering guard, the missing-record skip and
-malformed payloads, using in-memory fakes for the generated entities.
+`refund_deadline_extended`), the ordering guard, the
+missing-record skip and malformed payloads, and the three schedule events,
+including the period escrow link with the snapshot processed before and after
+`funded` in the same ledger, using in-memory fakes for the generated entities.
