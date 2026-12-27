@@ -84,7 +84,12 @@ async function main(): Promise<void> {
       onEvent: (event) => {
         const address = event.attributes["account.address"];
         const hash = event.attributes["tx.hash"];
-        if (event.name === "confirm" && event.attributes["contract.function"] === "create_escrow" && address && hash) {
+        if (
+          event.name === "confirm" &&
+          event.attributes["contract.function"] === "create_escrow" &&
+          typeof address === "string" &&
+          typeof hash === "string"
+        ) {
           submittedHashes.set(address, hash);
         }
       },
