@@ -12,7 +12,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { DEFAULT_POLL_INTERVAL_MS, useEscrowContext } from "./context.js";
-import { isNotFoundError, isTerminalStatus } from "./errors.js";
+import { isNotFoundError, isNotFoundOrNotFundedError, isTerminalStatus } from "./errors.js";
 import { escrowKeys } from "./queryKeys.js";
 import type { Escrow, EscrowStatus } from "./types.js";
 
@@ -288,9 +288,14 @@ function hasNonTerminalEscrow(
  *
  * Polling stops automatically once the status is terminal — `Released`,
  * `Refunded` or `Cancelled` (see `isTerminalStatus`) — and never runs at all
- * for a call that already returned a terminal status. Transient read errors
- * keep polling as long as data is not terminal, so a dropped RPC connection
- * doesn't freeze the UI.
+ * for a call that already returned a terminal status. When a previously seen
+ * escrow settles and the contract reclaims its full record (ADR 0013),
+ * `getEscrow` rejects with `NotFoundError` / `NotFundedError`; the hook falls
+ * back to `getStatus` and, if that status is terminal, returns the last known
+ * snapshot with the updated terminal `status` so polling stops cleanly. An id
+ * that has never been seen before still surfaces the `NotFoundError`.
+ * Transient read errors keep polling as long as data is not terminal, so a
+ * dropped RPC connection doesn't freeze the UI.
  *
  * When a `useEscrows` batch query covering `escrowId` is mounted on the same
  * page (or has just seeded the detail cache), `useEscrow` reuses its cached
@@ -305,6 +310,7 @@ export function useEscrow(
   const coordinator = coordinatorFor(queryClient);
   const interval = options.pollIntervalMs ?? pollIntervalMs;
   const idKey = escrowId.toString();
+  const queryKey = escrowKeys.detail(clientKey, escrowId);
 
   const coverageFlags = useSyncExternalStore(
     coordinator.subscribe,
@@ -322,7 +328,7 @@ export function useEscrow(
         : coordinator.getSeededStaleTime(queryClient, clientKey, escrowId);
 
   return useQuery({
-    queryKey: escrowKeys.detail(clientKey, escrowId),
+    queryKey,
     queryFn: async () => {
       const startedAt = Date.now();
       let inFlight = coordinator.getInFlightBatch(clientKey, idKey);
@@ -346,7 +352,16 @@ export function useEscrow(
         const fromBatch = batchResult.get(escrowId);
         if (fromBatch !== undefined) return fromBatch;
       }
-      return client.getEscrow(escrowId);
+      try {
+        return await client.getEscrow(escrowId);
+      } catch (error) {
+        if (!isNotFoundOrNotFundedError(error)) throw error;
+        const previous = queryClient.getQueryData<Escrow>(queryKey);
+        if (!previous) throw error;
+        const status = await client.getStatus(escrowId);
+        if (!isTerminalStatus(status)) throw error;
+        return { ...previous, status };
+      }
     },
     enabled: options.enabled ?? true,
     ...(effectiveStaleTime !== undefined ? { staleTime: effectiveStaleTime } : {}),

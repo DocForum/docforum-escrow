@@ -145,6 +145,7 @@ impl EscrowContract {
         // tranche flags, and token liability before any token transfer or
         // payee callback. Any transfer/callback error rolls back atomically.
         data.amount = remaining;
+        Self::check_pool_balance(&env, &data.token, tranche.amount)?;
         Self::sub_liability(&env, &data.token, tranche.amount)?;
         Self::write_milestones(&env, escrow_id, &tranches);
 
