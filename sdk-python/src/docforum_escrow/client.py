@@ -80,9 +80,11 @@ from .errors import (
 )
 from .events import EscrowEvent, EventPage, decode_event
 from .types import (
+    Contribution,
     CreateEscrowResult,
     Escrow,
     EscrowStatus,
+    PooledData,
     SolvencyReport,
     TxResult,
     VestingInfo,
@@ -850,6 +852,27 @@ class EscrowClient:
                 break
             seen_cursors.add(next_cursor)
             current_cursor, current_ledger = next_cursor, None
+
+    def get_pooled(self, escrow_id: int) -> PooledData:
+        """A pooled escrow's funding target and deadlines.
+
+        Raises ``NotPooledError`` when the id is not a pooled escrow or does
+        not exist: the contract reports both with the same code.
+        """
+        return sv.decode_pooled(self._read("get_pooled", [sv.u64("escrow_id", escrow_id)]))
+
+    def get_contribution(self, escrow_id: int, contributor: str) -> Contribution | None:
+        """One contributor's record on a pooled escrow.
+
+        ``None`` means the address never contributed. Raises ``NotFoundError``
+        for an unknown id and ``NotPooledError`` for a non-pooled escrow.
+        """
+        return sv.decode_contribution(
+            self._read(
+                "get_contribution",
+                [sv.u64("escrow_id", escrow_id), sv.address("contributor", contributor)],
+            )
+        )
 
     def get_vesting(self, escrow_id: int) -> VestingInfo:
         """Current schedule and vested/withdrawn/claimable amounts for a stream.
