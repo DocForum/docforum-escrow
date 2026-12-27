@@ -125,6 +125,19 @@ client.get_vesting(escrow_id)
                    withdrawn_amount, claimable_amount)
 client.withdraw(escrow_id, *, payee=None)
     -> WithdrawResult(amount, tx_hash, ledger)
+
+# Pooled escrows: several contributors fund one target before a deadline.
+client.create_pooled_escrow(*, payee, token, funding_target, condition_ref,
+                            funding_deadline, releaser=None, creator=None,
+                            release_deadline=None) -> CreateEscrowResult
+client.create_pooled_quorum_escrow(*, payee, token, funding_target, condition_ref,
+                                   releasers, threshold, funding_deadline,
+                                   creator=None) -> CreateEscrowResult
+client.contribute(escrow_id, amount, *, payer=None) -> TxResult
+client.claim_refund(escrow_id, *, contributor=None) -> TxResult   # failed rounds only
+client.close_failed_round(escrow_id) -> TxResult                  # empty failed rounds
+client.get_pooled(escrow_id) -> PooledData
+client.get_contribution(escrow_id, contributor) -> Contribution | None
 ```
 
 ### Retry-safe and time-locked creation (issue #566)

@@ -342,3 +342,33 @@ def test_next_escrow_id_and_get_escrows_mixed_set(client: EscrowClient, payee: K
     assert isinstance(bulk_with_status[funded_id], escrow.Escrow)
     assert bulk_with_status[funded_id].amount == AMOUNT
     assert bulk_with_status[unknown_id] is None
+
+
+# ── pooled escrows (issue #563) ──
+
+
+def test_pooled_round_funds_and_releases(
+    client: EscrowClient, payer: Keypair, payee: Keypair
+) -> None:
+    deadline = int(time.time()) + 3_600
+    escrow_id = client.create_pooled_escrow(
+        payee=payee.public_key,
+        token=os.environ.get("ESCROW_TOKEN_ID", NATIVE_XLM_SAC),
+        funding_target=AMOUNT,
+        condition_ref="sdk-python-pooled",
+        funding_deadline=deadline,
+    ).escrow_id
+    assert client.get_pooled(escrow_id) == escrow.PooledData(AMOUNT, deadline)
+    assert client.get_contribution(escrow_id, payer.public_key) is None
+
+    client.contribute(escrow_id, 400)
+    with pytest.raises(escrow.FundingIncompleteError):
+        client.release(escrow_id)
+    client.contribute(escrow_id, AMOUNT - 400)
+    assert client.get_contribution(escrow_id, payer.public_key) == escrow.Contribution(
+        AMOUNT, False
+    )
+    assert client.get_contribution(escrow_id, payee.public_key) is None
+
+    client.release(escrow_id)
+    assert client.get_status(escrow_id) is EscrowStatus.RELEASED
