@@ -17,6 +17,7 @@ import (
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/network"
 	protocol "github.com/stellar/go-stellar-sdk/protocols/rpc"
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/txnbuild"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -896,6 +897,510 @@ func TestGetVestingDecodesSimulation(t *testing.T) {
 	if got.ClaimableAmount.Cmp(big.NewInt(300)) != 0 || got.TotalAmount.Cmp(big.NewInt(1_000)) != 0 ||
 		got.Schedule.Cliff == nil || *got.Schedule.Cliff != 15 {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestCreateScheduleArgs(t *testing.T) {
+	payer := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	releaser := keypair.MustRandom().Address()
+	amount, _ := new(big.Int).SetString("90000000000000000000000", 10) // > int64
+	refundAfterSeconds := uint64(86_400)
+
+	args, err := createScheduleArgs(payer, CreateScheduleParams{
+		Payee:              payee,
+		Token:              testContractID,
+		Amount:             amount,
+		ConditionRef:       "sched-1",
+		Releaser:           releaser,
+		RefundAfterSeconds: &refundAfterSeconds,
+		PeriodSeconds:      2_592_000,
+		TotalPeriods:       12,
+		FirstDue:           1_900_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// create_schedule(payer, payee, token, amount, condition_ref, releaser,
+	// refund_after_seconds, period_seconds, total_periods, first_due)
+	if len(args) != 10 {
+		t.Fatalf("arg count = %d, want 10", len(args))
+	}
+	for i, want := range []string{payer, payee, testContractID} {
+		if got, err := decodeAddress(args[i]); err != nil || got != want {
+			t.Fatalf("arg %d = %q, %v, want %q", i, got, err, want)
+		}
+	}
+	if got, err := decodeI128(args[3]); err != nil || got.Cmp(amount) != 0 {
+		t.Fatalf("amount = %v, %v", got, err)
+	}
+	if got, err := decodeString(args[4]); err != nil || got != "sched-1" {
+		t.Fatalf("condition_ref = %q, %v", got, err)
+	}
+	if got, err := decodeAddress(args[5]); err != nil || got != releaser {
+		t.Fatalf("releaser = %q, %v", got, err)
+	}
+	if got, err := decodeOptionU64(args[6]); err != nil || got == nil || *got != refundAfterSeconds {
+		t.Fatalf("refund_after_seconds = %v, %v", got, err)
+	}
+	if got, err := decodeU64(args[7]); err != nil || got != 2_592_000 {
+		t.Fatalf("period_seconds = %d, %v", got, err)
+	}
+	if got, err := decodeU32(args[8]); err != nil || got != 12 {
+		t.Fatalf("total_periods = %d, %v", got, err)
+	}
+	if got, err := decodeU64(args[9]); err != nil || got != 1_900_000_000 {
+		t.Fatalf("first_due = %d, %v", got, err)
+	}
+
+	// Optional refund_after_seconds absent encodes as void.
+	args, err = createScheduleArgs(payer, CreateScheduleParams{
+		Payee:         payee,
+		Token:         testContractID,
+		Amount:        big.NewInt(1),
+		Releaser:      releaser,
+		PeriodSeconds: 60,
+		TotalPeriods:  1,
+		FirstDue:      0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args[6].Type != xdr.ScValTypeScvVoid {
+		t.Fatalf("refund_after_seconds = %v, want void", args[6].Type)
+	}
+}
+
+func setupFakeWrite(t *testing.T, f *fakeRPC, returnVal xdr.ScVal) {
+	t.Helper()
+	txData, err := xdr.MarshalBase64(xdr.SorobanTransactionData{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.simulateResponse = protocol.SimulateTransactionResponse{
+		LatestLedger:       f.latestLedger,
+		TransactionDataXDR: txData,
+		Results:            []protocol.SimulateHostFunctionResult{{}},
+	}
+	meta := xdr.TransactionMeta{
+		V: 3,
+		V3: &xdr.TransactionMetaV3{
+			SorobanMeta: &xdr.SorobanTransactionMeta{
+				ReturnValue: returnVal,
+			},
+		},
+	}
+	metaXDR, err := xdr.MarshalBase64(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.finalResponse = protocol.GetTransactionResponse{
+		TransactionDetails: protocol.TransactionDetails{
+			Status:        protocol.TransactionStatusSuccess,
+			Ledger:        101,
+			ResultMetaXDR: metaXDR,
+		},
+	}
+}
+
+func decodeSentInvoke(t *testing.T, envelopeXDR string) (xdr.TransactionEnvelope, xdr.InvokeContractArgs) {
+	t.Helper()
+	var env xdr.TransactionEnvelope
+	if err := xdr.SafeUnmarshalBase64(envelopeXDR, &env); err != nil {
+		t.Fatalf("unmarshal sent envelope: %v", err)
+	}
+	if env.V1 == nil || len(env.V1.Tx.Operations) != 1 {
+		t.Fatalf("expected 1 operation in V1 envelope")
+	}
+	op := env.V1.Tx.Operations[0].Body.InvokeHostFunctionOp
+	if op == nil || op.HostFunction.InvokeContract == nil {
+		t.Fatalf("operation is not InvokeContract")
+	}
+	return env, *op.HostFunction.InvokeContract
+}
+
+func TestCreateScheduleArgsValidation(t *testing.T) {
+	payer := keypair.MustRandom().Address()
+	payee := keypair.MustRandom().Address()
+	releaser := keypair.MustRandom().Address()
+	base := func() CreateScheduleParams {
+		return CreateScheduleParams{
+			Payee:         payee,
+			Token:         testContractID,
+			Amount:        big.NewInt(100),
+			ConditionRef:  "sched-1",
+			Releaser:      releaser,
+			PeriodSeconds: 3600,
+			TotalPeriods:  3,
+			FirstDue:      1_900_000_000,
+		}
+	}
+	tests := map[string]func(*CreateScheduleParams){
+		"no payee":          func(p *CreateScheduleParams) { p.Payee = "" },
+		"no token":          func(p *CreateScheduleParams) { p.Token = "" },
+		"no releaser":       func(p *CreateScheduleParams) { p.Releaser = "" },
+		"nil amount":        func(p *CreateScheduleParams) { p.Amount = nil },
+		"zero amount":       func(p *CreateScheduleParams) { p.Amount = big.NewInt(0) },
+		"negative amount":   func(p *CreateScheduleParams) { p.Amount = big.NewInt(-1) },
+		"over i128":         func(p *CreateScheduleParams) { p.Amount = new(big.Int).Add(maxI128, big.NewInt(1)) },
+		"zero period":       func(p *CreateScheduleParams) { p.PeriodSeconds = 0 },
+		"zero total":        func(p *CreateScheduleParams) { p.TotalPeriods = 0 },
+		"condition too big": func(p *CreateScheduleParams) { p.ConditionRef = string(make([]byte, maxConditionRefLength+1)) },
+	}
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			params := base()
+			mutate(&params)
+			if _, err := createScheduleArgs(payer, params); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("error = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+	// Zero period/total also wrap ErrInvalidSchedule.
+	p := base()
+	p.PeriodSeconds = 0
+	if _, err := createScheduleArgs(payer, p); !errors.Is(err, ErrInvalidSchedule) {
+		t.Fatalf("zero period error = %v, want ErrInvalidSchedule", err)
+	}
+	p = base()
+	p.TotalPeriods = 0
+	if _, err := createScheduleArgs(payer, p); !errors.Is(err, ErrInvalidSchedule) {
+		t.Fatalf("zero total error = %v, want ErrInvalidSchedule", err)
+	}
+}
+
+func TestCreateScheduleFakeRPC(t *testing.T) {
+	f := newFakeRPC()
+	setupFakeWrite(t, f, scvU64(9))
+	client := newTestClient(t, f)
+
+	res, err := client.CreateSchedule(context.Background(), CreateScheduleParams{
+		Payee:         keypair.MustRandom().Address(),
+		Token:         testContractID,
+		Amount:        big.NewInt(500),
+		ConditionRef:  "monthly",
+		Releaser:      keypair.MustRandom().Address(),
+		PeriodSeconds: 86_400,
+		TotalPeriods:  6,
+		FirstDue:      1_900_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ScheduleID != 9 || res.TxHash != "fakehash" {
+		t.Fatalf("CreateSchedule result = %+v, want ScheduleID=9 TxHash=fakehash", res)
+	}
+	if len(f.simulatedCalls) != 1 || f.simulatedCalls[0] != "create_schedule" {
+		t.Fatalf("simulatedCalls = %v, want [create_schedule]", f.simulatedCalls)
+	}
+	// Mismatched payer fails offline with ErrUnsupportedAuthorization.
+	_, err = client.CreateSchedule(context.Background(), CreateScheduleParams{
+		Payer:         keypair.MustRandom().Address(),
+		Payee:         keypair.MustRandom().Address(),
+		Token:         testContractID,
+		Amount:        big.NewInt(500),
+		Releaser:      keypair.MustRandom().Address(),
+		PeriodSeconds: 86_400,
+		TotalPeriods:  6,
+	})
+	if !errors.Is(err, ErrUnsupportedAuthorization) {
+		t.Fatalf("mismatched payer error = %v, want ErrUnsupportedAuthorization", err)
+	}
+}
+
+func TestFundNextEncodingAndFeePayerOnly(t *testing.T) {
+	f := newFakeRPC()
+	setupFakeWrite(t, f, scvU64(42))
+
+	keeperKP := keypair.MustRandom()
+	keeperSigner := NewKeypairSignerFromKeypair(keeperKP, network.TestNetworkPassphrase)
+	client, err := New(Config{
+		ContractID:   testContractID,
+		PollInterval: 1,
+		PollTimeout:  1_000_000_000,
+		Signer:       keeperSigner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.rpc = f
+
+	res, err := client.FundNext(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.EscrowID != 42 || res.TxHash != "fakehash" {
+		t.Fatalf("FundNext result = %+v, want EscrowID=42 TxHash=fakehash", res)
+	}
+	if len(f.sentRequests) != 1 {
+		t.Fatalf("sentRequests = %d, want 1", len(f.sentRequests))
+	}
+
+	env, invoke := decodeSentInvoke(t, f.sentRequests[0].Transaction)
+	if string(invoke.FunctionName) != "fund_next" {
+		t.Fatalf("function = %q, want fund_next", invoke.FunctionName)
+	}
+	if len(invoke.Args) != 1 {
+		t.Fatalf("fund_next args = %d, want 1", len(invoke.Args))
+	}
+	if got, err := decodeU64(invoke.Args[0]); err != nil || got != 7 {
+		t.Fatalf("schedule_id arg = %d, %v, want 7", got, err)
+	}
+
+	// Verify the transaction is signed by the keeper (fee payer) only, with no
+	// Soroban auth entries required for the schedule's payer.
+	if env.V1.Tx.SourceAccount.ToAccountId().Address() != keeperKP.Address() {
+		t.Fatalf("source account = %s, want keeper %s", env.V1.Tx.SourceAccount.ToAccountId().Address(), keeperKP.Address())
+	}
+	if len(env.V1.Signatures) != 1 {
+		t.Fatalf("signatures = %d, want 1 (fee payer only)", len(env.V1.Signatures))
+	}
+	hash, err := network.HashTransactionInEnvelope(env, network.TestNetworkPassphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keeperKP.Verify(hash[:], env.V1.Signatures[0].Signature); err != nil {
+		t.Fatalf("keeper fee-payer signature verification failed: %v", err)
+	}
+	if auth := env.V1.Tx.Operations[0].Body.InvokeHostFunctionOp.Auth; len(auth) != 0 {
+		t.Fatalf("fund_next auth entries = %d, want 0 (allowance authorizes pull)", len(auth))
+	}
+}
+
+func TestCancelScheduleEncodingAndFakeRPC(t *testing.T) {
+	f := newFakeRPC()
+	setupFakeWrite(t, f, scvVoid())
+	client := newTestClient(t, f)
+
+	res, err := client.CancelSchedule(context.Background(), 13)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TxHash != "fakehash" {
+		t.Fatalf("CancelSchedule TxHash = %q, want fakehash", res.TxHash)
+	}
+	if len(f.sentRequests) != 1 {
+		t.Fatalf("sentRequests = %d, want 1", len(f.sentRequests))
+	}
+	_, invoke := decodeSentInvoke(t, f.sentRequests[0].Transaction)
+	if string(invoke.FunctionName) != "cancel_schedule" {
+		t.Fatalf("function = %q, want cancel_schedule", invoke.FunctionName)
+	}
+	if len(invoke.Args) != 2 {
+		t.Fatalf("cancel_schedule args = %d, want 2", len(invoke.Args))
+	}
+	if got, err := decodeU64(invoke.Args[0]); err != nil || got != 13 {
+		t.Fatalf("schedule_id = %d, %v, want 13", got, err)
+	}
+	if got, err := decodeAddress(invoke.Args[1]); err != nil || got != client.signer.Address() {
+		t.Fatalf("payer = %q, %v, want %q", got, err, client.signer.Address())
+	}
+}
+
+func TestGetScheduleDecodesAllFields(t *testing.T) {
+	refundWindow := uint64(86_400)
+	amount, _ := new(big.Int).SetString("123456789012345678901234", 10) // > int64
+	cases := []struct {
+		name string
+		want RecurringSchedule
+	}{
+		{
+			name: "with refund window active",
+			want: RecurringSchedule{
+				Payer:              keypair.MustRandom().Address(),
+				Payee:              keypair.MustRandom().Address(),
+				Token:              testContractID,
+				Amount:             amount,
+				ConditionRef:       "retainer-2026",
+				Releaser:           keypair.MustRandom().Address(),
+				RefundAfterSeconds: &refundWindow,
+				PeriodSeconds:      2_592_000,
+				TotalPeriods:       12,
+				PeriodsFunded:      3,
+				NextDue:            1_900_000_000,
+				Cancelled:          false,
+			},
+		},
+		{
+			name: "no refund window cancelled",
+			want: RecurringSchedule{
+				Payer:              keypair.MustRandom().Address(),
+				Payee:              keypair.MustRandom().Address(),
+				Token:              testContractID,
+				Amount:             big.NewInt(1_000),
+				ConditionRef:       "",
+				Releaser:           keypair.MustRandom().Address(),
+				RefundAfterSeconds: nil,
+				PeriodSeconds:      60,
+				TotalPeriods:       2,
+				PeriodsFunded:      1,
+				NextDue:            1_900_000_060,
+				Cancelled:          true,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			val, err := recurringScheduleScVal(tc.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newFakeRPC()
+			simulateReturning(t, f, val)
+			client := newTestClient(t, f)
+
+			got, err := client.GetSchedule(context.Background(), 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil {
+				t.Fatal("GetSchedule returned nil")
+			}
+			if len(f.simulatedCalls) != 1 || f.simulatedCalls[0] != "get_schedule" {
+				t.Fatalf("simulatedCalls = %v, want [get_schedule]", f.simulatedCalls)
+			}
+			if got.Payer != tc.want.Payer || got.Payee != tc.want.Payee || got.Token != tc.want.Token ||
+				got.Amount.Cmp(tc.want.Amount) != 0 || got.ConditionRef != tc.want.ConditionRef ||
+				got.Releaser != tc.want.Releaser || got.PeriodSeconds != tc.want.PeriodSeconds ||
+				got.TotalPeriods != tc.want.TotalPeriods || got.PeriodsFunded != tc.want.PeriodsFunded ||
+				got.NextDue != tc.want.NextDue || got.Cancelled != tc.want.Cancelled {
+				t.Fatalf("got %+v, want %+v", *got, tc.want)
+			}
+			if (got.RefundAfterSeconds == nil) != (tc.want.RefundAfterSeconds == nil) ||
+				(got.RefundAfterSeconds != nil && *got.RefundAfterSeconds != *tc.want.RefundAfterSeconds) {
+				t.Fatalf("RefundAfterSeconds = %v, want %v", got.RefundAfterSeconds, tc.want.RefundAfterSeconds)
+			}
+		})
+	}
+}
+
+func TestGetScheduleMissingReturnsNilAndNotFound(t *testing.T) {
+	f := newFakeRPC()
+	f.simulateResponse = protocol.SimulateTransactionResponse{
+		Error: "HostError: Error(Contract, #1)",
+	}
+	client := newTestClient(t, f)
+
+	got, err := client.GetSchedule(context.Background(), 999)
+	if got != nil {
+		t.Fatalf("GetSchedule on missing id = %+v, want nil", got)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSchedule error = %v, want ErrNotFound", err)
+	}
+	var contractErr *ContractError
+	if !errors.As(err, &contractErr) || contractErr.Code != 1 {
+		t.Fatalf("errors.As = %#v, want code 1", contractErr)
+	}
+}
+
+func TestApproveScheduleAllowanceEncodingAndValidation(t *testing.T) {
+	// Generate a distinct valid C... token contract address.
+	var rawToken [32]byte
+	for i := range rawToken {
+		rawToken[i] = byte(i + 1)
+	}
+	tokenID, err := strkey.Encode(strkey.VersionByteContract, rawToken[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFakeRPC()
+	setupFakeWrite(t, f, scvVoid())
+	client := newTestClient(t, f)
+
+	// Invalid arguments must fail BEFORE any network call.
+	invalid := []struct {
+		name   string
+		token  string
+		amount *big.Int
+		ledger uint32
+	}{
+		{"zero amount", tokenID, big.NewInt(0), 5000},
+		{"negative amount", tokenID, big.NewInt(-10), 5000},
+		{"nil amount", tokenID, nil, 5000},
+		{"over i128", tokenID, new(big.Int).Add(maxI128, big.NewInt(1)), 5000},
+		{"zero ledger", tokenID, big.NewInt(100), 0},
+		{"empty token", "", big.NewInt(100), 5000},
+		{"account address as token", keypair.MustRandom().Address(), big.NewInt(100), 5000},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := client.ApproveScheduleAllowance(context.Background(), tc.token, tc.amount, tc.ledger); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("error = %v, want ErrInvalidArgument", err)
+			}
+		})
+	}
+	if len(f.simulatedCalls) != 0 || len(f.sentRequests) != 0 {
+		t.Fatalf("invalid ApproveScheduleAllowance reached network: simulated=%v sent=%d", f.simulatedCalls, len(f.sentRequests))
+	}
+
+	// Valid call invokes the token contract's SEP-41 approve(from, spender, amount, live_until_ledger).
+	amount := big.NewInt(120_000_000)
+	res, err := client.ApproveScheduleAllowance(context.Background(), tokenID, amount, 250_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TxHash != "fakehash" {
+		t.Fatalf("TxHash = %q, want fakehash", res.TxHash)
+	}
+	if len(f.sentRequests) != 1 {
+		t.Fatalf("sentRequests = %d, want 1", len(f.sentRequests))
+	}
+	_, invoke := decodeSentInvoke(t, f.sentRequests[0].Transaction)
+	targetContract, err := scAddressString(invoke.ContractAddress)
+	if err != nil || targetContract != tokenID {
+		t.Fatalf("target contract = %q (%v), want token %q", targetContract, err, tokenID)
+	}
+	if string(invoke.FunctionName) != "approve" {
+		t.Fatalf("function = %q, want approve", invoke.FunctionName)
+	}
+	if len(invoke.Args) != 4 {
+		t.Fatalf("approve args = %d, want 4", len(invoke.Args))
+	}
+	if from, err := decodeAddress(invoke.Args[0]); err != nil || from != client.signer.Address() {
+		t.Fatalf("from = %q (%v), want payer %q", from, err, client.signer.Address())
+	}
+	if spender, err := decodeAddress(invoke.Args[1]); err != nil || spender != testContractID {
+		t.Fatalf("spender = %q (%v), want escrow contract %q", spender, err, testContractID)
+	}
+	if gotAmount, err := decodeI128(invoke.Args[2]); err != nil || gotAmount.Cmp(amount) != 0 {
+		t.Fatalf("amount = %v (%v), want %v", gotAmount, err, amount)
+	}
+	if ledger, err := decodeU32(invoke.Args[3]); err != nil || ledger != 250_000 {
+		t.Fatalf("live_until_ledger = %d (%v), want 250000", ledger, err)
+	}
+}
+
+func TestScheduleRespectsContextCancellation(t *testing.T) {
+	f := newFakeRPC()
+	client := newTestClient(t, f)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := client.CreateSchedule(ctx, CreateScheduleParams{
+		Payee:         keypair.MustRandom().Address(),
+		Token:         testContractID,
+		Amount:        big.NewInt(100),
+		Releaser:      keypair.MustRandom().Address(),
+		PeriodSeconds: 60,
+		TotalPeriods:  2,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CreateSchedule with canceled ctx = %v, want context.Canceled", err)
+	}
+	if _, err := client.FundNext(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("FundNext with canceled ctx = %v, want context.Canceled", err)
+	}
+	if _, err := client.CancelSchedule(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CancelSchedule with canceled ctx = %v, want context.Canceled", err)
+	}
+	if _, err := client.GetSchedule(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetSchedule with canceled ctx = %v, want context.Canceled", err)
+	}
+	if _, err := client.ApproveScheduleAllowance(ctx, testContractID, big.NewInt(100), 1000); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ApproveScheduleAllowance with canceled ctx = %v, want context.Canceled", err)
 	}
 }
 
