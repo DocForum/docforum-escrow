@@ -1,6 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEscrowContext } from "./context.js";
-import { isEscrowPreconditionError, isUserRejection, preconditionFailure } from "./errors.js";
+import {
+  isEscrowPreconditionError,
+  isNothingToWithdrawError,
+  isUserRejection,
+  preconditionFailure,
+} from "./errors.js";
 import { escrowKeys } from "./queryKeys.js";
 import type {
   CreateEscrowParams,
@@ -10,6 +15,7 @@ import type {
   EscrowSigner,
   PreparedLifecycleCall,
   TxResult,
+  WithdrawResult,
 } from "./types.js";
 
 export type CreateEscrowActionParams = Omit<CreateEscrowParams, "payer">;
@@ -51,7 +57,8 @@ type EscrowAction =
       ttlLedgers?: number;
     }
   | { kind: "signExtendRefundAfter"; prepared: PreparedLifecycleCall }
-  | { kind: "submitExtendRefundAfter"; prepared: PreparedLifecycleCall; escrowId?: bigint };
+  | { kind: "submitExtendRefundAfter"; prepared: PreparedLifecycleCall; escrowId?: bigint }
+  | { kind: "withdraw"; escrowId: bigint };
 
 /**
  * A user rejection is a normal outcome: it resolves, it doesn't reject.
@@ -106,7 +113,7 @@ export function useEscrowActions(signer?: EscrowSigner) {
   };
 
   const mutation = useMutation<
-    EscrowActionResult<CreateResult | TxResult | PreparedLifecycleCall>,
+    EscrowActionResult<CreateResult | TxResult | PreparedLifecycleCall | WithdrawResult>,
     Error,
     EscrowAction
   >({
@@ -212,11 +219,30 @@ export function useEscrowActions(signer?: EscrowSigner) {
               status: "success",
               data: await client.submitLifecycleCall(action.prepared, activeSigner, "extend_refund_after"),
             };
+          case "withdraw":
+            return {
+              status: "success",
+              data: await client.withdraw({
+                escrowId: action.escrowId,
+                payee: activeSigner,
+              }),
+            };
         }
       } catch (error) {
         if (isUserRejection(error)) return { status: "rejected" };
         if (isEscrowPreconditionError(error)) {
           return { status: "precondition", error: preconditionFailure(error) };
+        }
+        if (action.kind === "withdraw" && isNothingToWithdrawError(error)) {
+          return {
+            status: "precondition",
+            error: {
+              name: "EscrowPreconditionError",
+              code: "NothingToWithdraw",
+              method: "withdraw",
+              message: error instanceof Error ? error.message : "Nothing to withdraw",
+            },
+          };
         }
         throw error;
       }
@@ -325,6 +351,9 @@ export function useEscrowActions(signer?: EscrowSigner) {
       ...(escrowId !== undefined ? { escrowId } : {}),
     }) as Promise<EscrowActionResult<TxResult>>;
 
+  const withdraw = (escrowId: bigint) =>
+    mutation.mutateAsync({ kind: "withdraw", escrowId }) as Promise<EscrowActionResult<WithdrawResult>>;
+
   return {
     ...mutation,
     createEscrow,
@@ -343,5 +372,6 @@ export function useEscrowActions(signer?: EscrowSigner) {
     prepareExtendRefundAfter,
     signExtendRefundAfter,
     submitExtendRefundAfter,
+    withdraw,
   };
 }

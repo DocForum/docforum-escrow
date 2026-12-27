@@ -77,9 +77,7 @@ impl EscrowContract {
         }
         let contract_address = env.current_contract_address();
         let token_client = token::Client::new(&env, &data.token);
-        if token_client.balance(&contract_address) < claimable {
-            return Err(Error::PoolInsufficient);
-        }
+        Self::check_pool_balance(&env, &data.token, claimable)?;
         let updated_withdrawn = withdrawn.checked_add(claimable).ok_or(Error::Overflow)?;
         data.amount = data.amount.checked_sub(claimable).ok_or(Error::Overflow)?;
         Self::write_escrow(&env, escrow_id, &data);
@@ -88,6 +86,13 @@ impl EscrowContract {
             .set(&DataKey::Withdrawn(escrow_id), &updated_withdrawn);
         Self::sub_liability(&env, &data.token, claimable)?;
         token_client.transfer(&contract_address, &payee, &claimable);
+        Withdrawn {
+            escrow_id,
+            payee,
+            amount: claimable,
+            withdrawn_total: updated_withdrawn,
+        }
+        .publish(&env);
         Ok(claimable)
     }
 }

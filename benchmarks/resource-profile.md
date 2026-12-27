@@ -56,12 +56,22 @@ public function arrives with a reviewed cost.
 |---|---:|---:|
 | `accept` | 212,686 | 100,362 |
 | `cancel` | 485,561 | 159,733 |
+| `cancel_schedule` | 158,321 | 68,032 |
+| `create_escrow_with_attester` | 606,422 | 208,599 |
+| `create_schedule` | 167,334 | 69,359 |
+| `create_streamed_escrow` | 690,360 | 249,402 |
+| `fund_next` | 914,884 | 283,347 |
+| `get_schedule` | 104,540 | 53,118 |
+| `get_vesting` | 179,023 | 99,335 |
+| `release_with_attestation` | 912,742 | 158,492 |
+| `withdraw` | 605,712 | 221,731 |
 | `claim_refund` | 501,393 | 170,130 |
 | `close_failed_round` | 146,099 | 55,982 |
 | `contribute` | 666,204 | 233,697 |
 | `create_escrow` | 605,159 | 207,783 |
 | `create_escrow_release_time` | 605,398 | 208,065 |
 | `create_escrow_with_acceptance` | 605,155 | 207,751 |
+| `create_escrow_with_options` | 604,392 | 207,519 |
 | `create_escrow_with_releasers` | 603,447 | 207,583 |
 | `create_escrow_with_uniqueness` | 683,299 | 242,328 |
 | `create_escrows` | 8,960,447 | 2,116,299 |
@@ -119,6 +129,7 @@ sees the trade instead of a diff that silently absorbs it.
 | `create_escrow` | Auth, token balance reads and transfer, `EscrowData` and status writes |
 | `create_escrow_release_time` | Same as `create_escrow`; validates and stores the release timestamp |
 | `create_escrow_with_acceptance` | Same as `create_escrow`; validates and stores the acceptance flag |
+| `create_escrow_with_options` | Same as `create_escrow`; decodes `EscrowOptions` and runs the shared creation checks |
 | `create_escrow_with_releasers` | Token balance reads and transfer, releaser-set validation, `EscrowData` and status writes |
 | `create_escrow_with_uniqueness` | Fee/callback creation path plus the payer-scoped uniqueness index write |
 | `create_split_escrow` | Eight-payee validation and share storage, maximum fee, token transfer, callback configuration |
@@ -186,6 +197,15 @@ callback to the first payee.
 | `release_split_8` | 2,213,647 (0.55%) | 500,618 (1.2%) | 2,612 event bytes; 14 writes / 2,584 write bytes |
 | `rotate_releaser_with_approvals` | 615,616 (0.15%) | 236,316 (0.6%) | Ten-member set, all ten approvals |
 | `get_escrows` | 3,358,804 (0.84%) | 1,960,260 (4.7%) | 26 in-memory ledger entries (6.5% of 400); 37,740-byte return |
+| `create_streamed_escrow` | 690,360 (0.17%) | 249,402 (0.6%) | Cliffed stream fixture |
+| `withdraw` | 605,712 (0.15%) | 221,731 (0.5%) | Full-vesting withdraw fixture |
+| `get_vesting` | 179,023 (0.04%) | 99,335 (0.2%) | Cliffed-stream read fixture |
+| `create_schedule` | 167,334 (0.04%) | 69,359 (0.2%) | Maximum 64-byte condition reference |
+| `fund_next` | 914,884 (0.23%) | 283,347 (0.7%) | Final-period funding fixture |
+| `cancel_schedule` | 158,321 (0.04%) | 68,032 (0.2%) | Payer cancellation fixture |
+| `get_schedule` | 104,540 (0.03%) | 53,118 (0.1%) | Schedule read fixture |
+| `create_escrow_with_attester` | 606,422 (0.15%) | 208,599 (0.5%) | Maximum 64-byte condition reference |
+| `release_with_attestation` | 912,742 (0.23%) | 158,492 (0.4%) | Deterministic ed25519 fixture |
 
 The split creation and pooled-quorum creation use about 5% of the
 16,384-byte events-plus-return limit after allowing 16 bytes for the returned
