@@ -5,6 +5,41 @@ use soroban_sdk::auth::{ContractContext, InvokerContractAuthEntry, SubContractIn
 
 #[contractimpl]
 impl EscrowContract {
+    /// Sets, once, the older deployments this one accepts escrows from. Only
+    /// the pause admin may call it, and the list can't be changed afterwards.
+    /// Kept out of `__constructor` so the constructor's arguments stay the same.
+    // Scout's `dynamic-storage`: the list is written once, by the admin, and
+    // its length is bounded below.
+    #[allow(unknown_lints, dynamic_storage)]
+    pub fn configure_migration_sources(
+        env: Env,
+        admin: Address,
+        sources: Vec<Address>,
+    ) -> Result<(), Error> {
+        Self::extend_instance_ttl(&env);
+        let pause_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PauseAdmin)
+            .ok_or(Error::Unauthorized)?;
+        if admin != pause_admin
+            || env
+                .storage()
+                .instance()
+                .has(&DataKey::TrustedMigrationSources)
+        {
+            return Err(Error::Unauthorized);
+        }
+        admin.require_auth();
+        if sources.is_empty() || sources.len() > MAX_MIGRATION_SOURCES {
+            return Err(Error::MigrationNotAllowed);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedMigrationSources, &sources);
+        Ok(())
+    }
+
     /// Moves one ordinary funded escrow to a trusted newer deployment.
     ///
     /// The payer and the sole releaser both authorize this operation. The
@@ -46,13 +81,13 @@ impl EscrowContract {
     /// deployment. `source.require_auth()` is intentional: it prevents an
     /// externally supplied source address from being used to mint a fake
     /// escrow, even if a caller knows an address on the allowlist.
-    pub fn import_from(
-        env: Env,
-        source: Address,
-        source_escrow_id: u64,
-        data: EscrowData,
-    ) -> Result<u64, Error> {
+    pub fn import_from(env: Env, source: Address, data: EscrowData) -> Result<u64, Error> {
         Self::extend_instance_ttl(&env);
+        // An import is a deposit, so the emergency pause covers it
+        // (docs/adr/0011). The export reverts and the source is untouched.
+        if Self::is_paused(env.clone()) {
+            return Err(Error::Paused);
+        }
         let trusted: Vec<Address> = env
             .storage()
             .instance()
@@ -62,16 +97,9 @@ impl EscrowContract {
             return Err(Error::MigrationInvalidSource);
         }
         source.require_auth();
-        if data.status != EscrowStatus::Funded
-            || env
-                .storage()
-                .persistent()
-                .has(&DataKey::Pooled(source_escrow_id))
-            || env
-                .storage()
-                .persistent()
-                .has(&DataKey::Vesting(source_escrow_id))
-        {
+        // The source rejects pooled, streamed and milestone escrows. Their
+        // records live in its storage, so they can't be checked from here.
+        if data.status != EscrowStatus::Funded {
             return Err(Error::MigrationNotAllowed);
         }
         Self::validate_import(&env, &data)?;
@@ -99,6 +127,10 @@ impl EscrowContract {
         if data.status != EscrowStatus::Funded
             || env.storage().persistent().has(&DataKey::Pooled(escrow_id))
             || env.storage().persistent().has(&DataKey::Vesting(escrow_id))
+            || env
+                .storage()
+                .persistent()
+                .has(&DataKey::Milestones(escrow_id))
         {
             return Err(Error::MigrationNotAllowed);
         }
@@ -122,6 +154,20 @@ impl EscrowContract {
             || data.payees.len() > MAX_PAYEES
             || data.refund_to == env.current_contract_address()
         {
+            return Err(Error::MigrationNotAllowed);
+        }
+        // Same share rules as a new escrow: positive, never this contract,
+        // and 10,000 bps in total.
+        let mut total_bps: u32 = 0;
+        for share in data.payees.iter() {
+            if share.basis_points == 0 || share.payee == env.current_contract_address() {
+                return Err(Error::MigrationNotAllowed);
+            }
+            total_bps = total_bps
+                .checked_add(share.basis_points)
+                .ok_or(Error::MigrationNotAllowed)?;
+        }
+        if total_bps != 10_000 {
             return Err(Error::MigrationNotAllowed);
         }
         Self::check_releaser_set(env, &data.releasers, data.threshold)?;
@@ -157,7 +203,7 @@ impl EscrowContract {
         let new_id: u64 = env.invoke_contract(
             new_contract,
             &soroban_sdk::Symbol::new(env, "import_from"),
-            (source.clone(), escrow_id, data.clone()).into_val(env),
+            (source.clone(), data.clone()).into_val(env),
         );
         Self::sub_liability(env, &data.token, data.amount)?;
         env.storage()

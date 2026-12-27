@@ -404,18 +404,6 @@
                       "key": {
                         "vec": [
                           {
-                            "symbol": "MigrationSourcesConfigured"
-                          }
-                        ]
-                      },
-                      "val": {
-                        "bool": false
-                      }
-                    },
-                    {
-                      "key": {
-                        "vec": [
-                          {
                             "symbol": "NextId"
                           }
                         ]
@@ -446,18 +434,6 @@
                       },
                       "val": {
                         "bool": false
-                      }
-                    },
-                    {
-                      "key": {
-                        "vec": [
-                          {
-                            "symbol": "TrustedMigrationSources"
-                          }
-                        ]
-                      },
-                      "val": {
-                        "vec": []
                       }
                     }
                   ]
@@ -510,7 +486,7 @@
               "val": {
                 "vec": [
                   {
-                    "symbol": "V1"
+                    "symbol": "V2"
                   },
                   {
                     "map": [
@@ -649,6 +625,12 @@
                       },
                       {
                         "key": {
+                          "symbol": "spender"
+                        },
+                        "val": "void"
+                      },
+                      {
+                        "key": {
                           "symbol": "status"
                         },
                         "val": {
@@ -768,18 +750,6 @@
                       },
                       "val": {
                         "vec": []
-                      }
-                    },
-                    {
-                      "key": {
-                        "vec": [
-                          {
-                            "symbol": "MigrationSourcesConfigured"
-                          }
-                        ]
-                      },
-                      "val": {
-                        "bool": true
                       }
                     },
                     {

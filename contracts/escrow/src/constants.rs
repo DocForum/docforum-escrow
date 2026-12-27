@@ -55,3 +55,6 @@ pub const ESCROW_GRACE_PERIOD_LEDGERS: u32 = 518_400;
 pub const MAX_NETWORK_TTL_LEDGERS: u32 = 6_312_000;
 pub const SETTLED_ESCROW_TTL_THRESHOLD: u32 = 120_960;
 pub const SETTLED_ESCROW_EXTEND_TO: u32 = 518_400;
+
+/// Most older deployments one deployment can trust for `import_from` (issue #117).
+pub const MAX_MIGRATION_SOURCES: u32 = 10;

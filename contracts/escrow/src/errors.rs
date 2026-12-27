@@ -153,11 +153,19 @@ pub enum Error {
     DuplicateConditionRef = 60,
     /// The release deadline was not strictly after the funding deadline at creation (issue #288).
     InvalidReleaseDeadline = 61,
-    /// The escrow shape is not supported by the first migration protocol
-    /// (pooled and vesting escrows have auxiliary records that need their own
-    /// migration payload).
+    /// `release_milestone` or `get_milestones` called on an escrow without a milestone schedule (issue #21).
+    NotMilestone = 2100,
+    /// Milestone schedule is empty, exceeds `MAX_MILESTONES`, has a non-positive tranche, overflows, or does not sum to `amount` (issue #21).
+    InvalidMilestoneSchedule = 2101,
+    /// Milestone tranche index is out of bounds (issue #21).
+    InvalidMilestoneIndex = 2102,
+    /// The requested milestone tranche was already released (issue #21).
+    MilestoneAlreadyReleased = 2103,
+    /// Milestone escrows have a fixed schedule total; `top_up` is rejected (issue #21).
+    MilestoneTopUpUnsupported = 2104,
+    /// The escrow can't be migrated: it isn't `Funded`, its terms are invalid,
+    /// or it is pooled, streamed or milestone-based (issue #117).
     MigrationNotAllowed = 11700,
-    /// The receiving deployment is not configured to trust the source
-    /// deployment, or the source did not authorize the import call.
+    /// This deployment doesn't trust the source contract (issue #117).
     MigrationInvalidSource = 11701,
 }

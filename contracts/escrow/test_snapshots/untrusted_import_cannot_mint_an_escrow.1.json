@@ -49,18 +49,6 @@
                       "key": {
                         "vec": [
                           {
-                            "symbol": "MigrationSourcesConfigured"
-                          }
-                        ]
-                      },
-                      "val": {
-                        "bool": false
-                      }
-                    },
-                    {
-                      "key": {
-                        "vec": [
-                          {
                             "symbol": "PauseAdmin"
                           }
                         ]
@@ -79,18 +67,6 @@
                       },
                       "val": {
                         "bool": false
-                      }
-                    },
-                    {
-                      "key": {
-                        "vec": [
-                          {
-                            "symbol": "TrustedMigrationSources"
-                          }
-                        ]
-                      },
-                      "val": {
-                        "vec": []
                       }
                     }
                   ]
