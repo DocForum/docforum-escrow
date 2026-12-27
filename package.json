@@ -15,6 +15,7 @@
     "node": ">=22"
   },
   "workspaces": [
-    "sdk"
+    "sdk",
+    "packages/escrow-react"
   ]
 }
