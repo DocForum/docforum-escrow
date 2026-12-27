@@ -51,6 +51,13 @@ or `Cancelled` (payer withdrawal before acceptance) — and an escrow that is
 already terminal is never polled. Pass `pollIntervalMs={0}` to disable polling
 entirely.
 
+When a previously fetched escrow settles and the contract reclaims its full
+record (ADR 0013), `getEscrow(id)` rejects with `NotFoundError` /
+`NotFundedError`. `useEscrow` falls back to `getStatus(id)` and, once a
+terminal status is returned, resolves to the last known snapshot with that
+updated terminal `status` and stops polling. An id that has never been seen
+still surfaces `NotFoundError`.
+
 ```tsx
 const { data: escrow, isPending, error } = useEscrow(escrowId);
 ```
@@ -102,6 +109,7 @@ const {
   prepareExtendRefundAfter,
   signExtendRefundAfter,
   submitExtendRefundAfter,
+  withdraw,
   isPending,
   error,
 } = useEscrowActions(signer);
@@ -122,7 +130,9 @@ if (result.status === "precondition") {
   **payer**; `topUp(escrowId, amount)` adds funds as the original payer.
   `contribute(escrowId, amount)` funds a pooled escrow as the payer and
   `claimRefund(escrowId)` pulls the signer's own contribution back from a
-  failed pool.
+  failed pool. `withdraw(escrowId)` withdraws vested funds from a streamed
+  escrow as the **payee** and reports `NothingToWithdraw` as a
+  `{ status: "precondition" }` result.
 - `releaseWithApprovals` / `refundWithApprovals` default to `[signer]`.
 - `transferPayee(escrowId, newPayee)` moves the payout address as the
   current payee. The new payee must not be the payer or the contract id; the
@@ -152,8 +162,9 @@ if (result.status === "precondition") {
   `submitExtendRefundAfter` invalidates the escrow detail (or every escrow
   query when `escrowId` is omitted).
 - A successful call invalidates the matching query (`useEscrow`'s detail
-  entry, plus both `usePooledEscrow` and `useContribution` for the pooled
-  actions), so status, phase and timeline update without extra wiring.
+  entry, plus `usePooledEscrow`, `useContribution` and `useVesting` because
+  they share the `detail` key prefix), so status, phase, vesting and timeline
+  update without extra wiring.
 - A wallet rejection resolves as `{ status: "rejected" }`. A client-side
   `EscrowPreconditionError` resolves as
   `{ status: "precondition", error: { name, code, method, message } }`, so a
@@ -195,6 +206,30 @@ default). `pollIntervalMs={0}` disables polling.
 or `undefined` when the address never contributed. It is held while the
 address is empty, does not poll, and is invalidated by `contribute` /
 `claimRefund`.
+
+## `useVesting(id)`
+
+Reads on-chain vesting state (`getVesting`) for a streamed escrow and polls at
+the provider interval while the stream is `Funded` and `claimableAmount` is
+below the remaining unwithdrawn total (`totalAmount - withdrawnAmount`).
+
+```tsx
+const { data: vesting, isPending } = useVesting(escrowId);
+const { withdraw } = useEscrowActions(payeeSigner);
+
+const result = await withdraw(escrowId);
+if (result.status === "precondition" && result.error.code === "NothingToWithdraw") {
+  // Nothing vested since the last withdrawal.
+}
+```
+
+- Claimable grows with **ledger time**, not wall-clock, so the hook polls the
+  contract rather than computing vesting client-side.
+- Polling stops automatically once `claimableAmount >= totalAmount - withdrawnAmount`
+  or the escrow settles (`Released`, `Refunded`, `Cancelled`). Pass
+  `pollIntervalMs={0}` to disable polling.
+- Requires `@docforum/escrow-sdk` `>=0.9.0` (where `getVesting` and `withdraw`
+  were added).
 
 ## `useEscrowEvents({ escrowId?, types?, cursor? })`
 
@@ -242,6 +277,63 @@ const refund = useSettlementCheck(escrowId, { action: "refund", caller });
 - The query is held when `caller` is missing and polls while the escrow is
   `Funded`, stopping once the escrow reaches a terminal status.
 - It refetches when the escrow query updates (for example after acceptance).
+
+## `useSchedule(scheduleId)` and `useScheduleActions(signer)`
+
+Recurring schedules (`createSchedule`, `fundNext`, `cancelSchedule`,
+`approveScheduleAllowance` in the SDK) get a query hook and an actions hook.
+
+```tsx
+const { schedule, remainingPeriods, nextDueInMs, state } = useSchedule(scheduleId);
+// "3 of 12 periods funded, next due in 2 days"
+```
+
+`useSchedule` returns the React Query result plus the stored `RecurringSchedule`
+and three derived fields:
+
+- `remainingPeriods`: periods not yet funded (`0` once cancelled or complete);
+- `nextDueInMs`: milliseconds until the next period is due, floored at `0`
+  (`0` means due now; `undefined` once cancelled or complete);
+- `state`: `due`, `waiting`, `complete` or `cancelled` (the SDK's
+  `scheduleState`), and `isFinished` for the last two.
+
+The countdown uses **ledger time**, the clock `fund_next` compares against, not
+the browser clock: each poll reads `getLedgerTime()` with the schedule and the
+countdown between polls advances from that reading. It is advisory; the contract
+decides, and a due period can still fail on the payer's allowance or balance.
+The hook polls every `pollIntervalMs` (the provider's default, `0` disables) and
+**stops once the schedule is cancelled or complete**.
+
+```tsx
+const { createSchedule, approveScheduleAllowance, fundNext, cancelSchedule } =
+  useScheduleActions(signer);
+
+await approveScheduleAllowance({ token, amount, expirationLedger }); // its own step
+await createSchedule({ payee, token, amount, conditionRef, releaser, periodSeconds, totalPeriods, firstDue });
+
+// Keeper screen: permissionless, the signer only pays the fee.
+const result = await fundNext(scheduleId);
+if (result.status === "precondition" && result.error.code === "ScheduleTooEarly") {
+  // not due yet: show nextDueInMs instead of an error
+}
+```
+
+- `createSchedule` and `cancelSchedule` sign as the payer (the hook signer);
+  `fundNext` uses the signer as the fee `source`.
+- `approveScheduleAllowance` is a token call and stays a separate action so a UI
+  can show it as its own step; it changes no schedule state.
+- The contract refusing `fund_next` or `cancel_schedule` with `ScheduleTooEarly`,
+  `ScheduleComplete` or `ScheduleCancelled` resolves as
+  `{ status: "precondition", error }` with that `code` (like the escrow
+  preconditions); a rejected wallet prompt resolves as `{ status: "rejected" }`.
+- On success the schedule query is invalidated (`createSchedule` invalidates
+  every schedule; `fundNext` also refreshes escrow queries because it creates a
+  period escrow). Schedule keys (`escrowKeys.schedule` / `escrowKeys.schedules`)
+  live in their own namespace, so escrow invalidations never touch them.
+
+`EscrowClientLike` now also requires `getSchedule`, `getLedgerTime`,
+`createSchedule`, `fundNext`, `cancelSchedule` and `approveScheduleAllowance`
+(all on `EscrowClient`); a hand-written client needs them to type-check.
 
 ## `useEscrowTimeline(escrow)`
 

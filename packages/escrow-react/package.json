@@ -22,7 +22,7 @@
     "test": "vitest run"
   },
   "peerDependencies": {
-    "@docforum/escrow-sdk": ">=0.6.0 <1",
+    "@docforum/escrow-sdk": ">=0.9.0 <1",
     "@tanstack/react-query": ">=5.0.0 <6",
     "react": ">=18.0.0 <20"
   },
