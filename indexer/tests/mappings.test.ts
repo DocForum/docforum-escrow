@@ -658,6 +658,9 @@ const DELIBERATELY_IGNORED_TOPICS: Readonly<Record<string, string>> = {
   // `payee_refunded`, so the Escrow entity is already updated to status Refunded.
   payee_refunded:
     "Voluntary payee refunds also emit an ESCROW/refunded lifecycle snapshot, which updates the Escrow entity.",
+  // Streamed payout (issue #512). Escrow stores no withdrawn amount, and an ESCROW lifecycle
+  // snapshot reports the settlement itself.
+  withdrawn: "Streamed withdrawal amounts are not stored in Escrow entities.",
 };
 
 describe("contract golden snapshots (issue #615)", () => {
