@@ -75,10 +75,10 @@ pub struct EscrowData {
 }
 
 // Frozen V1 `EscrowData` layout (issue #37): every field set written by
-// builds before `spender` was added (issue #116). Storage-only (`export =
-// false`), used solely by [`StoredEscrow::V1`] and the untagged-legacy
+// builds before `spender` was added (issue #116). Storage-only (not
+// reachable from the interface), used solely by [`StoredEscrow::V1`] and the untagged-legacy
 // decode path to upgrade older entries in memory.
-#[contracttype(export = false)]
+#[contracttype]
 #[derive(Clone)]
 pub struct EscrowDataV1 {
     pub payer: Address,
@@ -273,7 +273,7 @@ pub struct MilestoneReleased {
     pub remaining: i128,
 }
 
-#[contracttype(export = false)]
+#[contracttype]
 pub enum DataKey {
     Escrow(u64),
     NextId,

@@ -32,18 +32,8 @@ passphrase="Standalone Network ; February 2017"
 wasm="contracts/escrow/target/wasm32v1-none/release/docforum_escrow.wasm"
 
 # --- Install the pinned Stellar CLI -----------------------------------------
-version=$(sed -n 's/^version=//p' scripts/stellar-cli-version)
-checksum=$(sed -n 's/^linux-x86_64-sha256=//p' scripts/stellar-cli-version)
-url="https://github.com/stellar/stellar-cli/releases/download/v${version}/stellar-cli-${version}-x86_64-unknown-linux-gnu.tar.gz"
-curl -fsSL -o /tmp/stellar-cli.tar.gz "$url"
-echo "${checksum}  /tmp/stellar-cli.tar.gz" | sha256sum -c -
-mkdir -p "$HOME/.local/bin"
-tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
-"$HOME/.local/bin/stellar" --version
+bash scripts/install-stellar-cli.sh
 export PATH="$HOME/.local/bin:$PATH"
-if [[ -n "${GITHUB_PATH:-}" ]]; then
-  echo "$HOME/.local/bin" >>"$GITHUB_PATH"
-fi
 
 # --- Wait for the RPC to be healthy -----------------------------------------
 for attempt in $(seq 1 90); do

@@ -51,6 +51,9 @@ jobs:
             contracts/escrow/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/escrow/Cargo.lock') }}
 
+      - name: Install pinned Stellar CLI
+        run: bash scripts/install-stellar-cli.sh
+
       - name: Build escrow contract WASM
         run: bash scripts/build-wasm.sh escrow
 
