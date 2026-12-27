@@ -1,11 +1,10 @@
 import {
   EscrowClient,
-  EventCursorExpiredError,
   formatAmount,
   networks,
   type Escrow,
-  type EscrowEvent,
 } from "../../../sdk/src/index.js";
+import { loadHistory, type History } from "./history.js";
 import "./styles.css";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -90,7 +89,7 @@ async function inspect(): Promise<void> {
     }
 
     const [history, tokenInfo] = await Promise.all([
-      loadHistory(client, escrowId),
+      loadHistory(client, networks.testnet.rpcUrl, escrowId),
       escrow
         ? client.getTokenInfo(escrow.token).catch(() => undefined)
         : Promise.resolve(undefined),
@@ -104,25 +103,12 @@ async function inspect(): Promise<void> {
   }
 }
 
-async function loadHistory(
-  client: EscrowClient,
-  escrowId: bigint,
-): Promise<EscrowEvent[]> {
-  try {
-    const result = await client.getEvents({ fromLedger: 1, escrowId });
-    return result.events;
-  } catch (error) {
-    if (error instanceof EventCursorExpiredError) return [];
-    return [];
-  }
-}
-
 function renderResult(
   id: bigint,
   escrow: Escrow | undefined,
   status: Escrow["status"],
   tokenInfo: { symbol: string; decimals: number } | undefined,
-  history: EscrowEvent[],
+  history: History,
 ): void {
   const safeStatus = escapeHtml(status);
   const statusClass = escapeHtml(status.toLowerCase());
@@ -232,8 +218,16 @@ function deadlineMarkup(deadline: bigint | undefined): string {
   return `${days} ${days === 1 ? "day" : "days"} · ${date.toLocaleString()}`;
 }
 
-function historyMarkup(history: EscrowEvent[]): string {
-  if (!history.length) {
+function historyMarkup(history: History): string {
+  if (history.state === "unavailable") {
+    return `
+      <div class="history">
+        <h3>Transaction history</h3>
+        <p class="muted" role="alert">The transaction history couldn't be loaded. This doesn't mean the escrow has no events. Inspect it again to retry.</p>
+      </div>`;
+  }
+  const { events, complete } = history;
+  if (!events.length && complete) {
     return `
       <div class="history">
         <h3>Transaction history</h3>
@@ -245,7 +239,7 @@ function historyMarkup(history: EscrowEvent[]): string {
     <div class="history">
       <h3>Transaction history</h3>
       <ol>
-        ${history.map((event) => {
+        ${events.map((event) => {
           const hash = escapeHtml(event.transactionHash);
           const shortHash = escapeHtml(`${event.transactionHash.slice(0, 12)}…`);
           return `<li>
@@ -256,6 +250,7 @@ function historyMarkup(history: EscrowEvent[]): string {
           </li>`;
         }).join("")}
       </ol>
+      ${complete ? "" : `<p class="muted">This contract is very busy, so only part of the retained history was searched.</p>`}
     </div>`;
 }
 

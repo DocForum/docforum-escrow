@@ -13,9 +13,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Allow one concurrent deployment; let an in-progress run finish. Pull request
+# builds get their own group, so they can never displace a waiting deploy.
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
