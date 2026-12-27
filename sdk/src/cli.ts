@@ -8,14 +8,10 @@ import { resolve } from "node:path";
 import { Keypair, rpc } from "@stellar/stellar-sdk";
 import { Client } from "./generated/contract-client.js";
 import { rpcTokenInfoSource, type TokenInfoSource } from "./amounts.js";
-import { parseArgs, parseOutputFormat, parseUnitsOption, type Options } from "./cli-args.js";
+import { parseArgs, parseOutputFormat, parseUnitsOption, resolveNetworkConfig, type Options } from "./cli-args.js";
 import { formatShowText, formatSolvencyText, parseCliAmount } from "./cli-amounts.js";
 import { checkSolvency, formatSolvencyPrometheus } from "./solvency.js";
 import { assertTransactionSucceeded } from "./transaction-lifecycle.js";
-
-const TESTNET_RPC = "https://soroban-testnet.stellar.org";
-const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
-const MAINNET_PASSPHRASE = "Public Global Stellar Network ; September 2015";
 
 export interface CliDeps {
   argv?: string[];
@@ -112,20 +108,19 @@ export async function run(deps: CliDeps = {}): Promise<void> {
   const format = parseOutputFormat(options);
   const json = format === "json";
   if (options.flags.has("help") || !options.command) {
-    const help = `docforum-escrow ${options.command ?? "<create|accept|cancel|top-up|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\nAmount options: --units <base|token> (default: base; applies to create and top-up)\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
+    const help = `docforum-escrow ${options.command ?? "<create|accept|cancel|top-up|status|show|release|refund|list|check-solvency>"}\n\nCommon options: --network <testnet|futurenet|local> --contract-id ID --rpc-url URL --network-passphrase TEXT --format <text|json|prometheus> --json --dry-run\n  --network resolves the RPC URL, passphrase and contract id (from the latest verified deployment record, or DOCFORUM_LOCAL_* env vars for local); explicit flags override individual values.\nAmount options: --units <base|token> (default: base; applies to create and top-up)\nSigner options: --signer-file PATH, --signer-env NAME, or DOCFORUM_SECRET_KEY (otherwise prompt)\nState changes require confirmation unless --yes is passed. list requires --from-events. check-solvency needs --tokens (comma-separated contract addresses), supports --format text|json|prometheus, and exits 1 on a shortfall; it needs no signer.`;
     output(help, false, log);
     return;
   }
   if (format === "prometheus" && options.command !== "check-solvency") {
     throw new Error("--format prometheus is only supported by check-solvency");
   }
-  const contractId = required(options, "contract-id");
-  const rpcUrl = options.values["rpc-url"] ?? TESTNET_RPC;
-  const rpcHost = new URL(rpcUrl).hostname.toLowerCase();
-  const mainnetRpc = rpcHost === "soroban.stellar.org" || /mainnet|pubnet/.test(rpcHost);
-  const networkPassphrase = options.values["network-passphrase"] ?? (mainnetRpc ? MAINNET_PASSPHRASE : TESTNET_PASSPHRASE);
-  if ((mainnetRpc || networkPassphrase === MAINNET_PASSPHRASE) && !options.flags.has("allow-mainnet")) {
-    throw new Error("Mainnet is disabled; pass --allow-mainnet to explicitly enable it");
+  const { contractId, contractIdSource, rpcUrl, networkPassphrase } = resolveNetworkConfig(options, envVars);
+  if (contractIdSource !== "flag" && !json) {
+    // Says which contract a preset picked. Goes to stderr, so piped output stays clean.
+    (deps.warn ?? ((message: string): void => { console.error(message); }))(
+      `Using contract ${contractId} (from ${contractIdSource === "env" ? "DOCFORUM_LOCAL_CONTRACT_ID" : "the bundled deployment record"})`,
+    );
   }
   const dryRun = options.flags.has("dry-run");
   const mutate = ["create", "accept", "cancel", "top-up", "release", "refund"].includes(options.command);

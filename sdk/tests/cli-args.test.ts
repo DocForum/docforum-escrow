@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { StrKey } from "@stellar/stellar-sdk";
 import { AmountError, clearTokenInfoCache, type TokenInfoSource } from "../src/amounts.js";
-import { parseArgs, parseOutputFormat, parseUnitsOption } from "../src/cli-args.js";
+import { parseArgs, parseOutputFormat, parseUnitsOption, resolveNetworkConfig } from "../src/cli-args.js";
 import {
   formatCliAmount,
   formatShowText,
@@ -9,6 +9,8 @@ import {
   parseCliAmount,
 } from "../src/cli-amounts.js";
 import type { EscrowData } from "../src/generated/contract-client.js";
+import { knownNetworkConfig, type DeploymentsDocument } from "../src/deployments.js";
+import { MAINNET_NETWORK_PASSPHRASE, networks } from "../src/networks.js";
 import type { CheckSolvencyResult } from "../src/solvency.js";
 
 const contractId = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -194,5 +196,177 @@ describe("CLI decimal amount parsing and formatting (#553)", () => {
     expect(text).toContain("balance=2.5 XLM (25000000 base units), liabilities=1.5 XLM (15000000 base units)");
     expect(text).toContain("balance=1 USDC (1000000 base units), liabilities=2.5 USDC (2500000 base units)");
     expect(text).toContain(`shortfall ${tokenUsdc}: 1.5 USDC (1500000 base units)`);
+  });
+});
+
+describe("CLI --network option", () => {
+  it("parses --network option", () => {
+    const parsed = parseArgs(["status", "--network", "testnet", "--escrow-id", "0"]);
+    expect(parsed.values).toEqual({ network: "testnet", "escrow-id": "0" });
+  });
+});
+
+describe("CLI network preset resolution", () => {
+  it("resolves --network testnet from the bundled deployment record", () => {
+    const expected = knownNetworkConfig("testnet");
+    const resolved = resolveNetworkConfig(parseArgs(["status", "--network", "testnet", "--escrow-id", "0"]), {});
+    expect(resolved).toEqual({
+      network: "testnet",
+      contractId: expected.contractId,
+      contractIdSource: "record",
+      rpcUrl: expected.rpcUrl,
+      networkPassphrase: expected.networkPassphrase,
+    });
+  });
+
+  it("lets explicit flags override individual --network testnet values", () => {
+    const expected = knownNetworkConfig("testnet");
+    const resolved = resolveNetworkConfig(
+      parseArgs([
+        "status",
+        "--network",
+        "testnet",
+        "--contract-id",
+        "COVERRIDE",
+        "--rpc-url",
+        "https://custom-rpc.example.org",
+        "--network-passphrase",
+        "Custom Passphrase",
+      ]),
+      {},
+    );
+    expect(resolved).toEqual({
+      network: "testnet",
+      contractId: "COVERRIDE",
+      contractIdSource: "flag",
+      rpcUrl: "https://custom-rpc.example.org",
+      networkPassphrase: "Custom Passphrase",
+    });
+
+    const partialOverride = resolveNetworkConfig(
+      parseArgs(["status", "--network", "testnet", "--rpc-url", "https://custom-rpc.example.org"]),
+      {},
+    );
+    expect(partialOverride.contractId).toBe(expected.contractId);
+    expect(partialOverride.contractIdSource).toBe("record");
+    expect(partialOverride.rpcUrl).toBe("https://custom-rpc.example.org");
+    expect(partialOverride.networkPassphrase).toBe(expected.networkPassphrase);
+  });
+
+  it("picks the latest verified deployment when multiple records exist", () => {
+    const docs: DeploymentsDocument = {
+      version: 1,
+      deployments: [
+        {
+          network: "testnet",
+          networkPassphrase: networks.testnet.networkPassphrase,
+          rpcUrl: "https://old-rpc.example.org",
+          contractId: `C${"A".repeat(55)}`,
+          wasmHash: "0".repeat(64),
+          gitSha: "a".repeat(40),
+          deployedAt: "2026-01-01T00:00:00Z",
+          uploadTxHash: null,
+          deployTxHash: "1".repeat(64),
+          allowedTokens: [],
+          verification: [{ case: "release", result: "Passed", escrowId: 0, txHash: "2".repeat(64), expected: "Released" }],
+        },
+        {
+          network: "testnet",
+          networkPassphrase: networks.testnet.networkPassphrase,
+          rpcUrl: "https://new-rpc.example.org",
+          contractId: `C${"B".repeat(55)}`,
+          wasmHash: "0".repeat(64),
+          gitSha: "b".repeat(40),
+          deployedAt: "2026-02-01T00:00:00Z",
+          uploadTxHash: null,
+          deployTxHash: "3".repeat(64),
+          allowedTokens: [],
+          verification: [{ case: "release", result: "Passed", escrowId: 0, txHash: "4".repeat(64), expected: "Released" }],
+        },
+      ],
+    };
+    const resolved = resolveNetworkConfig(parseArgs(["status", "--network", "testnet"]), {}, docs);
+    expect(resolved.contractId).toBe(`C${"B".repeat(55)}`);
+    expect(resolved.contractIdSource).toBe("record");
+    expect(resolved.rpcUrl).toBe("https://new-rpc.example.org");
+  });
+
+  it("resolves --network local from DOCFORUM_LOCAL_* env vars with flag overrides", () => {
+    const env = {
+      DOCFORUM_LOCAL_CONTRACT_ID: "CLOCAL123",
+      DOCFORUM_LOCAL_RPC_URL: "http://quickstart:8000/rpc",
+      DOCFORUM_LOCAL_NETWORK_PASSPHRASE: "Standalone Network ; February 2017",
+    };
+    const resolved = resolveNetworkConfig(parseArgs(["status", "--network", "local"]), env);
+    expect(resolved).toEqual({
+      network: "local",
+      contractId: "CLOCAL123",
+      contractIdSource: "env",
+      rpcUrl: "http://quickstart:8000/rpc",
+      networkPassphrase: "Standalone Network ; February 2017",
+    });
+
+    const overridden = resolveNetworkConfig(
+      parseArgs(["status", "--network", "local", "--contract-id", "CFLAG123", "--rpc-url", "http://127.0.0.1:8000/rpc"]),
+      env,
+    );
+    expect(overridden).toEqual({
+      network: "local",
+      contractId: "CFLAG123",
+      contractIdSource: "flag",
+      rpcUrl: "http://127.0.0.1:8000/rpc",
+      networkPassphrase: "Standalone Network ; February 2017",
+    });
+  });
+
+  it("falls back to networks.local defaults when local env RPC/passphrase are unset, and requires a contract id", () => {
+    const resolved = resolveNetworkConfig(
+      parseArgs(["status", "--network", "local", "--contract-id", "CFLAG123"]),
+      {},
+    );
+    expect(resolved).toEqual({
+      network: "local",
+      contractId: "CFLAG123",
+      contractIdSource: "flag",
+      rpcUrl: networks.local.rpcUrl,
+      networkPassphrase: networks.local.networkPassphrase,
+    });
+
+    expect(() => resolveNetworkConfig(parseArgs(["status", "--network", "local"]), {})).toThrow(
+      /DOCFORUM_LOCAL_CONTRACT_ID/,
+    );
+  });
+
+  it("keeps the mainnet guard for --network mainnet and has no mainnet record", () => {
+    expect(() => resolveNetworkConfig(parseArgs(["status", "--network", "mainnet"]), {})).toThrow(
+      /--allow-mainnet/,
+    );
+    expect(() =>
+      resolveNetworkConfig(parseArgs(["status", "--network", "mainnet", "--allow-mainnet"]), {}),
+    ).toThrow(/No mainnet deployment record/);
+
+    const allowed = resolveNetworkConfig(
+      parseArgs(["status", "--network", "mainnet", "--allow-mainnet", "--contract-id", "CMAINNET"]),
+      {},
+    );
+    expect(allowed.contractId).toBe("CMAINNET");
+    expect(allowed.contractIdSource).toBe("flag");
+    expect(allowed.networkPassphrase).toBe(MAINNET_NETWORK_PASSPHRASE);
+  });
+
+  it("lists valid networks when given an unknown --network name", () => {
+    expect(() => resolveNetworkConfig(parseArgs(["status", "--network", "devnet"]), {})).toThrow(
+      /Unknown network "devnet".*testnet.*futurenet.*local/,
+    );
+  });
+
+  it("preserves default behavior when --network is omitted", () => {
+    const resolved = resolveNetworkConfig(parseArgs(["status", "--contract-id", "C123"]), {});
+    expect(resolved).toEqual({
+      contractId: "C123",
+      contractIdSource: "flag",
+      rpcUrl: networks.testnet.rpcUrl,
+      networkPassphrase: networks.testnet.networkPassphrase,
+    });
   });
 });

@@ -1,3 +1,11 @@
+import {
+  KNOWN_DEPLOYMENTS,
+  UnknownDeploymentError,
+  knownNetworkConfig,
+  type DeploymentsDocument,
+} from "./deployments.js";
+import { MAINNET_NETWORK_PASSPHRASE, networks } from "./networks.js";
+
 export type OutputFormat = "text" | "json" | "prometheus";
 export type AmountUnits = "base" | "token";
 
@@ -24,7 +32,7 @@ const VALID_NETWORKS = Object.keys(networks);
 
 const FLAG_OPTIONS = new Set(["help", "json", "dry-run", "yes", "allow-mainnet", "from-events"]);
 const VALUE_OPTIONS = new Set([
-  "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
+  "network", "contract-id", "rpc-url", "network-passphrase", "signer-file", "signer-env",
   "payee", "token", "tokens", "amount", "units", "condition-ref", "releaser", "refund-after",
   "escrow-id", "from-ledger", "start-ledger", "limit", "format",
 ]);
