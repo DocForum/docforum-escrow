@@ -49,7 +49,7 @@ curl -s "http://localhost:8000/friendbot?addr=$(stellar keys address deployer)"
 CONTRACT_ID=$(stellar contract deploy \
   --wasm contracts/escrow/target/wasm32v1-none/release/docforum_escrow.wasm \
   --source deployer --network local -- \
-  --allowed_tokens '[]' --pause_admin "$(stellar keys address deployer)")
+  --allowed_tokens '[]' --pause_admin "$(stellar keys address deployer)" --token_caps '[]')
 TOKEN_ID=$(stellar contract id asset --asset native --network local)
 
 # 3. Run the load test
@@ -70,7 +70,7 @@ is wrong.
 The same thing runs in GitHub Actions: **Actions → Load test (local
 network) → Run workflow**
 (`.github/workflows/load-test.yml`, `workflow_dispatch`). It boots
-Quickstart, deploys with `--allowed_tokens '[]'` and the deployer as `--pause_admin`, runs the harness, and
+Quickstart, deploys with `--allowed_tokens '[]'`, the deployer as `--pause_admin`, and `--token_caps '[]'`, runs the harness, and
 uploads the report. The job summary shows the generated Markdown. For a
 paired reference comparison on one runner, enable `reference_pair`; it
 uses the documented fixed workload and deploys a fresh contract before

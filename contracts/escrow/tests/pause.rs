@@ -61,6 +61,7 @@ const DEPOSIT_ENTRYPOINTS: &[&str] = &[
 const NON_DEPOSIT_ENTRYPOINTS: &[&str] = &[
     "__constructor",
     "get_allowed_tokens",
+    "get_token_caps",
     "version",
     "accept",
     "pause",
@@ -155,7 +156,11 @@ fn deploy(env: &Env) -> Fixture<'_> {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), custodian.clone()),
+        (
+            Vec::<Address>::new(env),
+            custodian.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
 

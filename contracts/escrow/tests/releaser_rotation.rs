@@ -35,7 +35,11 @@ fn funded_escrow(
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let id = client.create_escrow(
@@ -77,7 +81,11 @@ fn escrow_with_refund_after(
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let id = client.create_escrow(
@@ -122,7 +130,11 @@ fn pooled_escrow(
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let id = client.create_pooled_escrow(
@@ -240,7 +252,11 @@ fn quorum_escrow(
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let mut releasers = Vec::new(env);
@@ -667,7 +683,11 @@ fn self_releaser_rotation_requires_the_payer_once() {
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let id = client.create_escrow(
@@ -835,7 +855,11 @@ fn quorum_rotation_allows_the_payer_to_approve_once() {
     StellarAssetClient::new(&env, &token_id).mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let releasers = vec![&env, payer.clone(), other_releaser.clone()];

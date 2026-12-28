@@ -46,7 +46,11 @@ fn setup<'a>(env: &Env) -> (Address, TokenClient<'a>, StellarAssetClient<'a>) {
 fn deploy(env: &Env) -> (Address, EscrowContractClient<'_>) {
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     (
         contract_id.clone(),
@@ -565,7 +569,11 @@ fn creation_still_honors_pause_and_token_allowlist() {
 
     let paused_contract = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), pause_admin.clone()),
+        (
+            Vec::<Address>::new(&env),
+            pause_admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let paused = EscrowContractClient::new(&env, &paused_contract);
     paused.pause(&pause_admin);
@@ -585,7 +593,14 @@ fn creation_still_honors_pause_and_token_allowlist() {
     let other_token = Address::generate(&env);
     let mut allowlist = Vec::new(&env);
     allowlist.push_back(other_token);
-    let restricted_contract = env.register(EscrowContract, (allowlist, Address::generate(&env)));
+    let restricted_contract = env.register(
+        EscrowContract,
+        (
+            allowlist,
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
+    );
     let restricted = EscrowContractClient::new(&env, &restricted_contract);
     assert_eq!(
         restricted.try_create_escrow_with_options(

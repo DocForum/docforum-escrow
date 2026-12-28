@@ -61,7 +61,11 @@ fn quorum_escrow(
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
 
@@ -130,7 +134,11 @@ fn create_escrow_with_releasers_records_the_payers_exact_tree_with_the_nested_tr
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let condition_ref = String::from_str(&env, "quorum-create-auth");
@@ -678,7 +686,11 @@ fn single_releaser_escrow_behaves_as_a_one_of_one_quorum() {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 
@@ -741,7 +753,11 @@ fn pooled_quorum_releases_only_when_fully_funded_and_threshold_is_met() {
     let releasers = releaser_set(&env, 3);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let escrow_id = client.create_pooled_quorum_escrow(
@@ -806,7 +822,11 @@ fn settle_many_rejects_a_quorum_pool_with_threshold_not_met() {
     let releasers = releaser_set(&env, 3);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let escrow_id = client.create_pooled_quorum_escrow(
@@ -847,7 +867,11 @@ fn pooled_quorum_refunds_and_single_rotation_stay_rejected() {
     let releasers = releaser_set(&env, 3);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let escrow_id = client.create_pooled_quorum_escrow(
@@ -886,7 +910,11 @@ fn empty_fixture(env: &Env) -> (EscrowContractClient<'_>, Address, Address) {
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     (client, token_id, payer)

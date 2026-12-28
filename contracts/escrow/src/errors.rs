@@ -168,4 +168,8 @@ pub enum Error {
     MigrationNotAllowed = 11700,
     /// This deployment doesn't trust the source contract (issue #117).
     MigrationInvalidSource = 11701,
+    /// A deposit path would leave the escrow above the deploy-time per-token
+    /// maximum amount (issue #56, provisional code; maintainers assign the
+    /// final code).
+    TokenCapExceeded = 5600,
 }

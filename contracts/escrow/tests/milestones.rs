@@ -34,7 +34,11 @@ fn setup(env: &Env, payer_balance: i128) -> Fixture<'_> {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), pause_admin.clone()),
+        (
+            Vec::<Address>::new(env),
+            pause_admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
 

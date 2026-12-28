@@ -1,6 +1,18 @@
 import { type EscrowSigner } from "./signers/types.js";
 
 /**
+ * One deploy-time per-token escrow amount cap (issue #56), as returned by
+ * {@link EscrowClient.getTokenCaps}. A token absent from the returned list
+ * is uncapped. The caps are immutable for the deployment.
+ */
+export interface TokenCap {
+  /** Token (SEP-41 contract) address the cap applies to. */
+  token: string;
+  /** Maximum total amount one escrow in this token may hold, in base units. */
+  maxAmount: bigint;
+}
+
+/**
  * The lifecycle state of an escrow, as returned by {@link EscrowClient.getStatus}
  * and carried on {@link Escrow.status}: `Funded` after creation, then `Released`
  * (paid to the payee), `Refunded` (returned to `refundTo`), or `Cancelled`.

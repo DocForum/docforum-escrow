@@ -30,7 +30,7 @@ fn run(input: &[u8]) {
     asset.mint(&payer, &START_BALANCE);
     let contract = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (Vec::<Address>::new(&env), Address::generate(&env), soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env)),
     );
     let client = EscrowContractClient::new(&env, &contract);
 

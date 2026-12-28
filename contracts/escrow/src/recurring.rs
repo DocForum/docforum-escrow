@@ -76,6 +76,7 @@ impl EscrowContract {
         if !allowed_tokens.is_empty() && !Self::contains(&allowed_tokens, &token) {
             return Err(Error::DisallowedToken);
         }
+        Self::check_token_cap(&env, &token, amount)?;
         payer.require_auth();
 
         let schedule_id: u64 = env

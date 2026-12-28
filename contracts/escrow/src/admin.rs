@@ -21,7 +21,12 @@ impl EscrowContract {
     // no setter, so no caller can grow it after deployment
     // (docs/supply-chain.md, Scout findings triage).
     #[allow(unknown_lints, dynamic_storage)]
-    pub fn __constructor(env: Env, allowed_tokens: Vec<Address>, pause_admin: Address) {
+    pub fn __constructor(
+        env: Env,
+        allowed_tokens: Vec<Address>,
+        pause_admin: Address,
+        token_caps: Vec<TokenCap>,
+    ) {
         env.storage()
             .instance()
             .set(&DataKey::AllowedTokens, &allowed_tokens);
@@ -30,6 +35,27 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::PauseAdmin, &pause_admin);
         env.storage().instance().set(&DataKey::Paused, &false);
+        // An empty cap list means "no token is capped" — the legacy behavior —
+        // so leave the key absent and keep existing deployments' storage
+        // shape and test snapshots unchanged.
+        if !token_caps.is_empty() {
+            env.storage()
+                .instance()
+                .set(&DataKey::TokenCaps, &token_caps);
+        }
+    }
+
+    /// Read-only: the immutable per-token amount caps fixed at deployment
+    /// (issue #56). An empty list means no token is capped; a token absent
+    /// from a non-empty list is also uncapped. Like the allowlist, there is
+    /// no setter, so one read answers the question for the deployment's
+    /// lifetime.
+    pub fn get_token_caps(env: Env) -> Vec<TokenCap> {
+        Self::extend_instance_ttl(&env);
+        env.storage()
+            .instance()
+            .get(&DataKey::TokenCaps)
+            .unwrap_or_else(|| Vec::new(&env))
     }
 
     /// Read-only: the immutable token allowlist fixed at deployment

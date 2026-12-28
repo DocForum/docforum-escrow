@@ -10,7 +10,7 @@
 
 ## Contract surface
 ```
-__constructor(allowed_tokens: Vec<Address>, pause_admin: Address)    // immutable token allowlist (empty = allow all) + the one pause custodian; no setter, no upgrade
+__constructor(allowed_tokens: Vec<Address>, pause_admin: Address, token_caps: Vec<TokenCap>)    // immutable token allowlist (empty = allow all) + the one pause custodian + per-token escrow amount caps (empty = no caps; absent token = uncapped, ADR 0019); no setter, no upgrade
 get_allowed_tokens() -> Vec<Address>   // IMPLEMENTED (issue #299) — read-only immutable deploy-time allowlist (empty = any token)
 pause(caller) -> result                // IMPLEMENTED (Phase E5, ADR 0011) — custodian only; blocks every deposit path, never release/refund
 unpause(caller) -> result              // IMPLEMENTED (Phase E5, ADR 0011) — custodian only; re-opens new deposits

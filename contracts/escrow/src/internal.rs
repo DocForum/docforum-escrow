@@ -104,6 +104,7 @@ impl EscrowContract {
         if amount <= 0 {
             return Err(Error::InvalidAmount);
         }
+        Self::check_token_cap(env, &token, amount)?;
         let payees = if let Some(payees) = payee_shares {
             if payees.is_empty() {
                 return Err(Error::InvalidPayeeList);
@@ -872,6 +873,35 @@ impl EscrowContract {
         let balance = token::Client::new(env, token).balance(&env.current_contract_address());
         if balance < amount {
             return Err(Error::PoolInsufficient);
+        }
+        Ok(())
+    }
+
+    /// Deployment-time cap for `token`, if one was configured (issue #56).
+    /// A missing entry means the token is uncapped (the legacy behavior).
+    pub(crate) fn token_cap(env: &Env, token: &Address) -> Option<i128> {
+        let caps: Vec<TokenCap> = env
+            .storage()
+            .instance()
+            .get(&DataKey::TokenCaps)
+            .unwrap_or_else(|| Vec::new(env));
+        for cap in caps.iter() {
+            if cap.token == *token {
+                return Some(cap.max_amount);
+            }
+        }
+        None
+    }
+
+    /// Rejects a deposit that would leave an escrow above its token's
+    /// deploy-time maximum (issue #56). `amount` is the escrow's resulting
+    /// total, so `top_up` and `contribute` pass the grown total, not just
+    /// the increment.
+    pub(crate) fn check_token_cap(env: &Env, token: &Address, amount: i128) -> Result<(), Error> {
+        if let Some(max_amount) = Self::token_cap(env, token) {
+            if amount > max_amount {
+                return Err(Error::TokenCapExceeded);
+            }
         }
         Ok(())
     }

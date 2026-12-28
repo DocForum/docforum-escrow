@@ -24,6 +24,7 @@ fn clawed_back_pool_is_rejected_before_release_state_changes() {
         (
             soroban_sdk::Vec::<Address>::new(&env),
             Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
         ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
@@ -85,6 +86,7 @@ fn unauthorized_sac_payee_leaves_escrow_funded_and_can_be_retried() {
         (
             soroban_sdk::Vec::<Address>::new(&env),
             soroban_sdk::Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
         ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
@@ -138,6 +140,7 @@ fn unauthorized_sac_fee_recipient_blocks_release_atomically_and_can_be_retried()
         (
             soroban_sdk::Vec::<Address>::new(&env),
             soroban_sdk::Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
         ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
@@ -259,6 +262,7 @@ fn rejecting_contract_payee_returns_dedicated_error_without_settling() {
         (
             soroban_sdk::Vec::<Address>::new(&env),
             soroban_sdk::Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
         ),
     );
     token.set_escrow(&contract_id);

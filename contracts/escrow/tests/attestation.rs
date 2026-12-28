@@ -51,7 +51,11 @@ fn fund_attested_escrow(env: &Env, amount: i128) -> Fixture<'_> {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
 
@@ -180,7 +184,11 @@ fn release_with_attestation_rejects_cross_contract_replay() {
     // release here, because the message binds the contract id.
     let other_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let other = EscrowContractClient::new(&env, &other_id);
     let other_escrow = other.create_escrow_with_attester(
@@ -315,7 +323,11 @@ fn create_escrow_with_attester_records_the_payers_exact_tree_with_nested_transfe
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let signing_key = SigningKey::from_bytes(&[7u8; 32]);
@@ -386,7 +398,11 @@ fn create_escrow_with_attester_rejects_a_stranger_or_a_tree_without_the_transfer
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let attester = BytesN::from_array(&env, &[7u8; 32]);

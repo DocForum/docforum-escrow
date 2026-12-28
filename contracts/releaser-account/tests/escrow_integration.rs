@@ -34,7 +34,11 @@ fn custom_account_can_be_configured_as_escrow_releaser() {
 
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let escrow = EscrowContractClient::new(&env, &escrow_id);
     let signer_key = soroban_sdk::BytesN::from_array(&env, &[7; 32]);
@@ -97,7 +101,11 @@ fn custom_account_can_be_one_member_of_a_quorum() {
 
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let escrow = EscrowContractClient::new(&env, &escrow_id);
     let signer_key = soroban_sdk::BytesN::from_array(&env, &[8; 32]);
@@ -148,7 +156,11 @@ fn custom_account_can_authorize_settle_many() {
 
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let escrow = EscrowContractClient::new(&env, &escrow_id);
     let signer_key = soroban_sdk::BytesN::from_array(&env, &[7; 32]);
@@ -331,7 +343,11 @@ impl Fixture {
         let token_id = env.register_stellar_asset_contract_v2(Address::generate(&env));
         let escrow_id = env.register(
             EscrowContract,
-            (Vec::<Address>::new(&env), Address::generate(&env)),
+            (
+                Vec::<Address>::new(&env),
+                Address::generate(&env),
+                soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+            ),
         );
         let escrow = EscrowContractClient::new(&env, &escrow_id);
         let key = signing_key(ACCOUNT_SEED);
@@ -533,7 +549,11 @@ fn account_refuses_to_authorize_a_call_on_a_different_escrow_contract() {
     let mut f = Fixture::new(10, 10, false);
     let other_id = f.env.register(
         EscrowContract,
-        (Vec::<Address>::new(&f.env), Address::generate(&f.env)),
+        (
+            Vec::<Address>::new(&f.env),
+            Address::generate(&f.env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&f.env),
+        ),
     );
     let other = EscrowContractClient::new(&f.env, &other_id);
     let other_escrow = f.fund(&other_id, 250);

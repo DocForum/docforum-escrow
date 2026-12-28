@@ -111,7 +111,14 @@ fn fixture_with_allowlist_size(allowlist_size: u32) -> Fixture<'static> {
             allowed_tokens.push_back(Address::generate(&env));
         }
     }
-    let contract = env.register(EscrowContract, (allowed_tokens, pause_admin.clone()));
+    let contract = env.register(
+        EscrowContract,
+        (
+            allowed_tokens,
+            pause_admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
+    );
     let client = EscrowContractClient::new(&env, &contract);
     Fixture {
         env,

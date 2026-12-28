@@ -26,7 +26,11 @@ fn setup_token<'a>(env: &Env) -> (Address, TokenClient<'a>, StellarAssetClient<'
 fn deploy(env: &Env) -> Address {
     env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     )
 }
 
