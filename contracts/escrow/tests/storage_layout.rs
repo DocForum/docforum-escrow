@@ -322,6 +322,29 @@ fn tagged_v1_entry_stored_directly_is_read_and_settled() {
     assert_eq!(f.solvency(), (0, 0));
 }
 
+/// The decoder fills `spender` in only when an older entry lacks it, and never
+/// overwrites one that is there. No released build wrote these two forms, so
+/// this pins the rule itself rather than a known deployment.
+///
+/// Kills layout.rs `decode_escrow`: delete `!` in both `spender` checks.
+#[test]
+fn older_layouts_keep_a_spender_that_is_already_recorded() {
+    let env = Env::default();
+    let f = fixture(&env);
+    let id = f.create(100, None);
+    let mut data = f.client.get_escrow(&id);
+    data.spender = Some(Address::generate(&env));
+
+    let untagged: Val = data.clone().into_val(&env);
+    let tagged_v1: Val = (symbol_short!("V1"), data.clone()).into_val(&env);
+    for raw in [untagged, tagged_v1] {
+        env.as_contract(&f.contract_id, || {
+            env.storage().persistent().set(&DataKey::Escrow(id), &raw);
+        });
+        assert_same(&f.client.get_escrow(&id), &data);
+    }
+}
+
 // ── Old entries through settlement ────────────────────────────────────────
 
 #[test]
