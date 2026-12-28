@@ -1643,7 +1643,8 @@ export class EscrowClient {
    * Reassigns future payout rights to `newPayee` (contract `transfer_payee`,
    * issue #45). Only the escrow's current payee may call it, only while
    * `Funded`; `newPayee` must not be the payer or the contract id
-   * (`InvalidNewPayee`). If the escrow had `notifyPayee` set, it is reset
+   * (`InvalidNewPayee`). The contract rejects a split escrow with
+   * `SplitPayeeTransferUnsupported`. If the escrow had `notifyPayee` set, it is reset
    * to `false` upon transfer so the new payee receives standard push payouts
    * without needing to implement the callback hook (issue #286).
    * Returns the transaction's hash.

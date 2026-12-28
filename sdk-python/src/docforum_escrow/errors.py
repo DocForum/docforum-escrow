@@ -111,6 +111,7 @@ __all__ = [
     "MilestoneTopUpUnsupportedError",
     "MigrationNotAllowedError",
     "MigrationInvalidSourceError",
+    "SplitPayeeTransferUnsupportedError",
 ]
 
 # The contract's `Error` enum. tests/test_errors.py checks this against
@@ -182,6 +183,7 @@ CONTRACT_ERROR_NAMES: dict[int, str] = {
     2104: "MilestoneTopUpUnsupported",
     11700: "MigrationNotAllowed",
     11701: "MigrationInvalidSource",
+    4501: "SplitPayeeTransferUnsupported",
 }
 
 
@@ -754,6 +756,13 @@ class MigrationInvalidSourceError(ContractError):
 
     code = 11701
     contract_error = "MigrationInvalidSource"
+
+
+class SplitPayeeTransferUnsupportedError(ContractError):
+    """Contract error 4501: ``SplitPayeeTransferUnsupported``."""
+
+    code = 4501
+    contract_error = "SplitPayeeTransferUnsupported"
 
 
 _CLASSES: dict[int, type[ContractError]] = {

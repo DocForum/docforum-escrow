@@ -13,6 +13,9 @@ impl EscrowContract {
     /// - Only while the escrow is `Funded` (no effect after release or
     ///   refund; the transfer is a payout-claim reassignment, not an
     ///   undo of a settlement).
+    /// - Only on an escrow with one payee. A split escrow pays the shares
+    ///   fixed at creation (docs/adr/0014), so a transfer could not redirect
+    ///   anything and is rejected with `SplitPayeeTransferUnsupported`.
     /// - `new_payee` may not be the contract's own address (it can never
     ///   sign to claim funds) or the `payer`'s address (preventing a
     ///   payer from using a colluding payee to redirect the escrow to
@@ -39,6 +42,9 @@ impl EscrowContract {
             return Err(Error::Unauthorized);
         }
         Self::check_active(&data)?;
+        if data.payees.len() > 1 {
+            return Err(Error::SplitPayeeTransferUnsupported);
+        }
         if new_payee == env.current_contract_address() || new_payee == data.payer {
             return Err(Error::InvalidNewPayee);
         }

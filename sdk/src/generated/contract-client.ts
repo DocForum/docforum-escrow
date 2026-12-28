@@ -443,7 +443,12 @@ export const Errors = {
   /**
    * This deployment doesn't trust the source contract (issue #117).
    */
-  11701: {message:"MigrationInvalidSource"}
+  11701: {message:"MigrationInvalidSource"},
+  /**
+   * `transfer_payee` was called on a split escrow. Its payout shares are
+   * fixed at creation, so there is no single claim to reassign (issue #45).
+   */
+  4501: {message:"SplitPayeeTransferUnsupported"}
 }
 
 
