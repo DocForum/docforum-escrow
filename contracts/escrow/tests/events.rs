@@ -1368,3 +1368,25 @@ fn allowance_snapshot_publishes_the_spender() {
     assert_eq!(snap.8, client.get_escrow(&escrow_id).spender);
     assert_eq!(snap.1 .0, payer);
 }
+
+/// After `transfer_payee` the single stored share still names the original
+/// payee, so the snapshot must list it instead of publishing the empty list,
+/// which decoders expand to `[(payee, 10_000)]` (docs/adr/0017).
+///
+/// Kills internal.rs `publish_state`: both `&&` -> `||`.
+#[test]
+fn snapshot_after_transfer_payee_lists_the_unchanged_share() {
+    use soroban_sdk::TryFromVal;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    let f = funded_escrow(&env, 500);
+    let new_payee = Address::generate(&env);
+    f.client.transfer_payee(&f.escrow_id, &f.payee, &new_payee);
+    f.client.release(&f.escrow_id, &f.releaser);
+
+    let (_topics, data) = only_event(&env, &f.contract_id);
+    let snap = SnapshotV2::try_from_val(&env, &data).expect("schema-2 layout");
+    assert_eq!(snap.1 .1, new_payee);
+    assert_eq!(snap.5, vec![&env, (f.payee.clone(), 10_000)]);
+}
