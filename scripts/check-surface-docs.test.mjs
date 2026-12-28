@@ -190,3 +190,14 @@ test('a doc covered by a pending README fragment passes', () => {
     '---\nfile: README.md\nsection: Documentation\n---\n| [`docs/new.md`](docs/new.md) | New. |\n');
   assert.deepEqual(findUnlistedDocs(root), []);
 });
+
+test('every create_* function in contract-spec.json has a row in docs/guides/creation-matrix.md', () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const spec = JSON.parse(fs.readFileSync(path.join(repoRoot, 'contract-spec.json'), 'utf8'));
+  const matrix = fs.readFileSync(path.join(repoRoot, 'docs', 'guides', 'creation-matrix.md'), 'utf8');
+  const createFns = spec.functions
+    .map((f) => f.name)
+    .filter((name) => name.startsWith('create_'));
+  const missing = createFns.filter((name) => !matrix.includes(`\`${name}\``));
+  assert.deepEqual(missing, []);
+});
