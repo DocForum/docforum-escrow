@@ -782,10 +782,22 @@ export interface Client {
    * Construct and simulate a get_escrows transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Reads up to `MAX_GET_ESCROWS` funded escrow records in one call.
    * Unknown ids and settled ids whose full records were reclaimed return
-   * `None`; use `get_status` for a settled id's terminal status. The
-   * over-cap case returns `BatchTooLarge` before any persistent read.
+   * `None`; use `get_status` or `get_statuses` for a settled id's terminal
+   * status. The over-cap case returns `BatchTooLarge` before any persistent
+   * read.
    */
   get_escrows: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<Array<Option<EscrowData>>>>>
+
+  /**
+   * Construct and simulate a get_statuses transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * Reads up to `MAX_GET_STATUSES` escrow statuses in one call, in input
+   * order. Reads only `DataKey::Status`, so settled escrows whose full
+   * records were reclaimed (docs/adr/0013) still return their terminal
+   * status, while `None` means the id was never created. Duplicate ids are
+   * allowed and answered at each position. The over-cap case returns
+   * `BatchTooLarge` before any persistent read.
+   */
+  get_statuses: ({ids}: {ids: Array<u64>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<Array<Option<EscrowStatus>>>>>
 
   /**
    * Construct and simulate a next_escrow_id transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
@@ -1018,7 +1030,8 @@ export class Client extends ContractClient {
         "AAAAAAAAAHVBZGRzIGZ1bmRzIHRvIGEgZnVuZGVkIGVzY3JvdyB3aXRob3V0IGNoYW5naW5nIGl0cyBwYXJ0aWVzIG9yIGlkLgpPbmx5IGl0cyBvcmlnaW5hbCBwYXllciBtYXkgYXV0aG9yaXplIHRoZSB0cmFuc2Zlci4AAAAAAAAGdG9wX3VwAAAAAAADAAAAAAAAAAllc2Nyb3dfaWQAAAAAAAAGAAAAAAAAAAVwYXllcgAAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAEAAAPpAAAAAgAAB9AAAAAFRXJyb3IAAAA=",
         "AAAAAAAAAMVSZWFkLW9ubHkgYWNjZXNzb3IgZm9yIGEgYEZ1bmRlZGAgZXNjcm93J3Mgc3RvcmVkIGBFc2Nyb3dEYXRhYAooaW5jbHVkaW5nIGBzcGVuZGVyYCwgcmVjb3JkZWQgZm9yIHRyYW5zcGFyZW5jeSBvbmx5IHdpdGggbm8gcmVsZWFzZQpvciByZWZ1bmQgcmlnaHRzKS4gUmV0dXJucyBgTm90Rm91bmRgIGZvciB1bmtub3duIG9yIHNldHRsZWQgaWRzLgAAAAAAAApnZXRfZXNjcm93AAAAAAABAAAAAAAAAAllc2Nyb3dfaWQAAAAAAAAGAAAAAQAAA+kAAAfQAAAACkVzY3Jvd0RhdGEAAAAAB9AAAAAFRXJyb3IAAAA=",
         "AAAAAAAAAO9SZWFkLW9ubHkgc3RhdHVzIHF1ZXJ5LiBSZWFkcyB0aGUgbGlnaHR3ZWlnaHQgYFN0YXR1c2AgZW50cnksIHdoaWNoCm91dGxpdmVzIHRoZSBmdWxsIHJlY29yZDogYSBzZXR0bGVkIGVzY3JvdyBrZWVwcyBhbnN3ZXJpbmcgYWZ0ZXIgaXRzCnJlY29yZCBpcyByZWNsYWltZWQgKGRvY3MvYWRyLzAwMTMpLCBzbyBgTm90Rm91bmRgIG1lYW5zIGV4YWN0bHkgb25lCnRoaW5nOiB0aGlzIGlkIHdhcyBuZXZlciBjcmVhdGVkLgAAAAAKZ2V0X3N0YXR1cwAAAAAAAQAAAAAAAAAJZXNjcm93X2lkAAAAAAAABgAAAAEAAAPpAAAH0AAAAAxFc2Nyb3dTdGF0dXMAAAfQAAAABUVycm9yAAAA",
-        "AAAAAAAAAQhSZWFkcyB1cCB0byBgTUFYX0dFVF9FU0NST1dTYCBmdW5kZWQgZXNjcm93IHJlY29yZHMgaW4gb25lIGNhbGwuClVua25vd24gaWRzIGFuZCBzZXR0bGVkIGlkcyB3aG9zZSBmdWxsIHJlY29yZHMgd2VyZSByZWNsYWltZWQgcmV0dXJuCmBOb25lYDsgdXNlIGBnZXRfc3RhdHVzYCBmb3IgYSBzZXR0bGVkIGlkJ3MgdGVybWluYWwgc3RhdHVzLiBUaGUKb3Zlci1jYXAgY2FzZSByZXR1cm5zIGBCYXRjaFRvb0xhcmdlYCBiZWZvcmUgYW55IHBlcnNpc3RlbnQgcmVhZC4AAAALZ2V0X2VzY3Jvd3MAAAAAAQAAAAAAAAADaWRzAAAAA+oAAAAGAAAAAQAAA+kAAAPqAAAD6AAAB9AAAAAKRXNjcm93RGF0YQAAAAAH0AAAAAVFcnJvcgAAAA==",
+        "AAAAAAAAARpSZWFkcyB1cCB0byBgTUFYX0dFVF9FU0NST1dTYCBmdW5kZWQgZXNjcm93IHJlY29yZHMgaW4gb25lIGNhbGwuClVua25vd24gaWRzIGFuZCBzZXR0bGVkIGlkcyB3aG9zZSBmdWxsIHJlY29yZHMgd2VyZSByZWNsYWltZWQgcmV0dXJuCmBOb25lYDsgdXNlIGBnZXRfc3RhdHVzYCBvciBgZ2V0X3N0YXR1c2VzYCBmb3IgYSBzZXR0bGVkIGlkJ3MgdGVybWluYWwKc3RhdHVzLiBUaGUgb3Zlci1jYXAgY2FzZSByZXR1cm5zIGBCYXRjaFRvb0xhcmdlYCBiZWZvcmUgYW55IHBlcnNpc3RlbnQKcmVhZC4AAAAAAAtnZXRfZXNjcm93cwAAAAABAAAAAAAAAANpZHMAAAAD6gAAAAYAAAABAAAD6QAAA+oAAAPoAAAH0AAAAApFc2Nyb3dEYXRhAAAAAAfQAAAABUVycm9yAAAA",
+        "AAAAAAAAAX5SZWFkcyB1cCB0byBgTUFYX0dFVF9TVEFUVVNFU2AgZXNjcm93IHN0YXR1c2VzIGluIG9uZSBjYWxsLCBpbiBpbnB1dApvcmRlci4gUmVhZHMgb25seSBgRGF0YUtleTo6U3RhdHVzYCwgc28gc2V0dGxlZCBlc2Nyb3dzIHdob3NlIGZ1bGwKcmVjb3JkcyB3ZXJlIHJlY2xhaW1lZCAoZG9jcy9hZHIvMDAxMykgc3RpbGwgcmV0dXJuIHRoZWlyIHRlcm1pbmFsCnN0YXR1cywgd2hpbGUgYE5vbmVgIG1lYW5zIHRoZSBpZCB3YXMgbmV2ZXIgY3JlYXRlZC4gRHVwbGljYXRlIGlkcyBhcmUKYWxsb3dlZCBhbmQgYW5zd2VyZWQgYXQgZWFjaCBwb3NpdGlvbi4gVGhlIG92ZXItY2FwIGNhc2UgcmV0dXJucwpgQmF0Y2hUb29MYXJnZWAgYmVmb3JlIGFueSBwZXJzaXN0ZW50IHJlYWQuAAAAAAAMZ2V0X3N0YXR1c2VzAAAAAQAAAAAAAAADaWRzAAAAA+oAAAAGAAAAAQAAA+kAAAPqAAAD6AAAB9AAAAAMRXNjcm93U3RhdHVzAAAH0AAAAAVFcnJvcgAAAA==",
         "AAAAAAAAAJ5SZXR1cm5zIHRoZSBuZXh0IGlkIHRoYXQgYSBjcmVhdGlvbiBlbnRyeSBwb2ludCB3aWxsIGFzc2lnbi4gSXQgaXMgYQpyZWFkLW9ubHkgdmlldyBvZiB0aGUgaW5zdGFuY2UgY291bnRlcjsgYW4gdW5kZXBsb3llZCBvciB1bnRvdWNoZWQKY29udHJhY3QgcmVwb3J0cyB6ZXJvLgAAAAAADm5leHRfZXNjcm93X2lkAAAAAAAAAAAAAQAAAAY=",
         "AAAAAAAAALpSZXR1cm5zIHRoZSBlc2Nyb3cgaWQgaW5kZXhlZCBmb3IgYSB1bmlxdWVuZXNzLWVuYWJsZWQgYChwYXllciwKY29uZGl0aW9uX3JlZilgIHBhaXIsIGlmIG9uZSBleGlzdHMuIFRoZSBpbmRleCBpcyByZXRhaW5lZCB0aHJvdWdoCnNldHRsZW1lbnQgYW5kIGV4cGlyZXMgd2l0aCBpdHMgcGVyc2lzdGVudCBzdG9yYWdlIFRUTC4AAAAAABFnZXRfdW5pcXVlX2VzY3JvdwAAAAAAAAIAAAAAAAAABXBheWVyAAAAAAAAEwAAAAAAAAANY29uZGl0aW9uX3JlZgAAAAAAABAAAAABAAAD6AAAAAY=",
         "AAAAAAAAAHhUcmFuc2ZlcnMgdmVzdGVkIHRva2VucyB0byB0aGUgcGF5ZWUgYW5kIHJlZHVjZXMgdGhlIHJlbWFpbmluZwplc2Nyb3cgYW1vdW50IGFuZCBwZXItdG9rZW4gbGlhYmlsaXR5IGJ5IHRoZSBzYW1lIGFtb3VudC4AAAAId2l0aGRyYXcAAAACAAAAAAAAAAllc2Nyb3dfaWQAAAAAAAAGAAAAAAAAAAVwYXllZQAAAAAAABMAAAABAAAD6QAAAAsAAAfQAAAABUVycm9yAAAA",
@@ -1083,6 +1096,7 @@ export class Client extends ContractClient {
         get_escrow: this.txFromJSON<Result<EscrowData>>,
         get_status: this.txFromJSON<Result<EscrowStatus>>,
         get_escrows: this.txFromJSON<Result<Array<Option<EscrowData>>>>,
+        get_statuses: this.txFromJSON<Result<Array<Option<EscrowStatus>>>>,
         next_escrow_id: this.txFromJSON<u64>,
         get_unique_escrow: this.txFromJSON<Option<u64>>,
         withdraw: this.txFromJSON<Result<i128>>,

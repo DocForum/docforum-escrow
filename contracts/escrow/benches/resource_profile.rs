@@ -28,8 +28,8 @@ use std::string::String as StdString;
 
 use docforum_escrow::{
     CreateItem, EscrowContract, EscrowContractClient, EscrowOptions, SettleAction, VestingSchedule,
-    MAX_BATCH_SIZE, MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_GET_ESCROWS, MAX_PAYEES, MAX_RELEASERS,
-    MAX_SETTLE_OPS,
+    MAX_BATCH_SIZE, MAX_CONDITION_REF_LEN, MAX_FEE_BPS, MAX_GET_ESCROWS, MAX_GET_STATUSES,
+    MAX_PAYEES, MAX_RELEASERS, MAX_SETTLE_OPS,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
@@ -496,6 +496,25 @@ fn profile_once() -> std::vec::Vec<Measurement> {
     assert_eq!(records.len(), MAX_GET_ESCROWS);
     assert!(records.iter().all(|record| record
         .is_some_and(|escrow| escrow.status == docforum_escrow::EscrowStatus::Funded)));
+    measurements.push(measurement);
+
+    // Worst-case batch status read: MAX_GET_STATUSES distinct settled ids so
+    // every lookup hits persistent storage (`DataKey::Status`).
+    let f = fixture();
+    f.fund_payer();
+    let mut status_ids = Vec::new(&f.env);
+    for _ in 0..MAX_GET_STATUSES {
+        let id = f.create();
+        f.client.release(&id, &f.releaser);
+        status_ids.push_back(id);
+    }
+    let (measurement, statuses) = measure_query("get_statuses", &f.env, || {
+        f.client.get_statuses(&status_ids)
+    });
+    assert_eq!(statuses.len(), MAX_GET_STATUSES);
+    assert!(statuses
+        .iter()
+        .all(|status| status == Some(docforum_escrow::EscrowStatus::Released)));
     measurements.push(measurement);
 
     let f = fixture();
