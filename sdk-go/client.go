@@ -902,7 +902,8 @@ func cancelArgs(escrowID uint64, payer string) ([]xdr.ScVal, error) {
 // TransferPayee lets the current payee reassign future payout rights to
 // newPayee (contract `transfer_payee`, issue #45). Only the current payee may
 // authorize it, only while the escrow is Funded, and newPayee may not be the
-// payer or the contract itself (ErrInvalidNewPayee). A notify-payee escrow has
+// payer or the contract itself (ErrInvalidNewPayee). A split escrow is rejected
+// with ErrSplitPayeeTransferUnsupported. A notify-payee escrow has
 // its callback flag cleared by the transfer (issue #286). This is a wallet
 // rotation tool, not key-loss recovery: a payee who lost their key cannot sign
 // it.

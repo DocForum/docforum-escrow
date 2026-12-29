@@ -129,7 +129,7 @@ Do not weaken invariants to hide a real contract behavior difference.
 | `TimeoutRefund` | `refund` timeout branch | `contracts/escrow/src/lib.rs` | Anyone may trigger refund once `refund_after` is reached |
 | `CancelEscrow` | `cancel` | `contracts/escrow/src/release_refund.rs` | Payer cancellation is limited to funded, unaccepted acceptance escrows |
 | `AcceptEscrow` | `accept` | `contracts/escrow/src/lib.rs` | Optional payee authorization for release gating |
-| `TransferPayee` | `transfer_payee` | `contracts/escrow/src/payee_transfer.rs` | The current payee may change the stored payee while funded; payout destinations remain the conserved `payeeSet`, and the new payee cannot be the payer |
+| `TransferPayee` | `transfer_payee` | `contracts/escrow/src/payee_transfer.rs` | The current payee of a single-payee escrow may change the stored payee while funded; split escrows reject the call, and the new payee cannot be the payer |
 | `ExtendRefundAfter` | `extend_refund_after` | `contracts/escrow/src/refund_extension.rs` | Funded, an existing deadline not yet reached, strictly later new value, threshold 1; payer and the single releaser authorize |
 | `RotateReleaser` | `rotate_releaser` | `contracts/escrow/src/releasers.rs` | Single-releaser escrows; caller is the current releaser, payer consents, new releaser differs from the current one and from the stored payee |
 | `RotateReleaserWithApprovals` | `rotate_releaser_with_approvals` | `contracts/escrow/src/releasers.rs` | At least `threshold` current members approve (the outgoing one counts); replaces one member, size and threshold unchanged; new is not a member or the stored payee |

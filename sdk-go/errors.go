@@ -137,6 +137,7 @@ var contractErrorNames = map[uint32]string{
 	2104:  "MilestoneTopUpUnsupported",
 	11700: "MigrationNotAllowed",
 	11701: "MigrationInvalidSource",
+	4501:  "SplitPayeeTransferUnsupported",
 }
 
 // ContractError is an error returned by the escrow contract. Code matches the
@@ -238,18 +239,19 @@ var (
 	ErrScheduleComplete = NewContractError(56)
 	// ErrScheduleCancelled (code 57) means the payer cancelled the schedule.
 	// Terminal: keepers should stop polling this schedule.
-	ErrScheduleCancelled         = NewContractError(57)
-	ErrAllowanceExhausted        = NewContractError(58)
-	ErrInvalidSchedule           = NewContractError(59)
-	ErrDuplicateConditionRef     = NewContractError(60)
-	ErrInvalidReleaseDeadline    = NewContractError(61)
-	ErrNotMilestone              = NewContractError(2100)
-	ErrInvalidMilestoneSchedule  = NewContractError(2101)
-	ErrInvalidMilestoneIndex     = NewContractError(2102)
-	ErrMilestoneAlreadyReleased  = NewContractError(2103)
-	ErrMilestoneTopUpUnsupported = NewContractError(2104)
-	ErrMigrationNotAllowed       = NewContractError(11700)
-	ErrMigrationInvalidSource    = NewContractError(11701)
+	ErrScheduleCancelled             = NewContractError(57)
+	ErrAllowanceExhausted            = NewContractError(58)
+	ErrInvalidSchedule               = NewContractError(59)
+	ErrDuplicateConditionRef         = NewContractError(60)
+	ErrInvalidReleaseDeadline        = NewContractError(61)
+	ErrNotMilestone                  = NewContractError(2100)
+	ErrInvalidMilestoneSchedule      = NewContractError(2101)
+	ErrInvalidMilestoneIndex         = NewContractError(2102)
+	ErrMilestoneAlreadyReleased      = NewContractError(2103)
+	ErrMilestoneTopUpUnsupported     = NewContractError(2104)
+	ErrMigrationNotAllowed           = NewContractError(11700)
+	ErrMigrationInvalidSource        = NewContractError(11701)
+	ErrSplitPayeeTransferUnsupported = NewContractError(4501)
 )
 
 // IsScheduleTerminal reports whether err is a terminal recurring-schedule

@@ -9,7 +9,9 @@
 //   - the contract's own address
 //   - the payer's address
 
-use docforum_escrow::{EscrowContract, EscrowContractClient, EscrowStatus, SettleAction};
+use docforum_escrow::{
+    Error, EscrowContract, EscrowContractClient, EscrowStatus, PayeeShare, SettleAction,
+};
 use soroban_sdk::{
     testutils::{Address as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
@@ -429,4 +431,70 @@ fn transfer_payee_fails_without_the_current_payees_signature() {
         Err(Err(soroban_sdk::InvokeError::Abort))
     ));
     assert_eq!(f.client.get_escrow(&f.escrow_id).payee, f.payee);
+}
+
+// --- split escrows ---
+
+fn create_split(env: &Env, f: &Fixture<'_>, shares: &[(&Address, u32)]) -> u64 {
+    let mut payees = Vec::new(env);
+    for (payee, basis_points) in shares {
+        payees.push_back(PayeeShare {
+            payee: (*payee).clone(),
+            basis_points: *basis_points,
+        });
+    }
+    f.client.create_split_escrow(
+        &f.payer,
+        &payees,
+        &f.token.address,
+        &100,
+        &String::from_str(env, "split"),
+        &f.releaser,
+        &None,
+        &true,
+        &None,
+        &None,
+        &None,
+    )
+}
+
+#[test]
+fn transfer_payee_rejects_a_split_escrow_and_changes_nothing() {
+    let env = Env::default();
+    let f = setup(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    let id = create_split(&env, &f, &[(&first, 6_000), (&second, 4_000)]);
+    let before = f.client.get_escrow(&id);
+
+    assert_eq!(
+        f.client
+            .try_transfer_payee(&id, &first, &Address::generate(&env)),
+        Err(Ok(Error::SplitPayeeTransferUnsupported))
+    );
+    // The other recipients never had a claim that this call could move.
+    assert_eq!(
+        f.client
+            .try_transfer_payee(&id, &second, &Address::generate(&env)),
+        Err(Ok(Error::Unauthorized))
+    );
+    let after = f.client.get_escrow(&id);
+    assert_eq!(after.payee, before.payee);
+    assert_eq!(after.payees, before.payees);
+    assert_eq!(after.notify_payee, before.notify_payee);
+}
+
+#[test]
+fn transfer_payee_still_works_on_a_split_escrow_with_one_recipient() {
+    let env = Env::default();
+    let f = setup(&env);
+    let only = Address::generate(&env);
+    let new_payee = Address::generate(&env);
+    let id = create_split(&env, &f, &[(&only, 10_000)]);
+
+    f.client.transfer_payee(&id, &only, &new_payee);
+    f.client.release(&id, &f.releaser);
+
+    assert_eq!(f.token.balance(&new_payee), 100);
+    assert_eq!(f.token.balance(&only), 0);
 }

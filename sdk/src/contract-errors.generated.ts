@@ -66,4 +66,5 @@ export const CONTRACT_ERROR_NAMES = {
   2104: "MilestoneTopUpUnsupported",
   11700: "MigrationNotAllowed",
   11701: "MigrationInvalidSource",
+  4501: "SplitPayeeTransferUnsupported",
 } as const;

@@ -168,4 +168,7 @@ pub enum Error {
     MigrationNotAllowed = 11700,
     /// This deployment doesn't trust the source contract (issue #117).
     MigrationInvalidSource = 11701,
+    /// `transfer_payee` was called on a split escrow. Its payout shares are
+    /// fixed at creation, so there is no single claim to reassign (issue #45).
+    SplitPayeeTransferUnsupported = 4501,
 }

@@ -576,6 +576,10 @@
     {
       "name": "MigrationInvalidSource",
       "code": 11701
+    },
+    {
+      "name": "SplitPayeeTransferUnsupported",
+      "code": 4501
     }
   ]
 }
