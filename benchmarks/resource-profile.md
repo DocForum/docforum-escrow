@@ -84,6 +84,7 @@ public function arrives with a reviewed cost.
 | `get_contribution` | 83,977 | 37,047 |
 | `get_escrow` | 133,493 | 70,697 |
 | `get_escrows` | 3,358,804 | 1,960,260 |
+| `get_statuses` | 6,247,738 | 1,686,785 |
 | `get_pooled` | 81,072 | 36,525 |
 | `get_status` | 69,319 | 32,351 |
 | `get_unique_escrow` | 57,555 | 30,427 |
@@ -197,6 +198,7 @@ callback to the first payee.
 | `release_split_8` | 2,213,647 (0.55%) | 500,618 (1.2%) | 2,612 event bytes; 14 writes / 2,584 write bytes |
 | `rotate_releaser_with_approvals` | 615,616 (0.15%) | 236,316 (0.6%) | Ten-member set, all ten approvals |
 | `get_escrows` | 3,358,804 (0.84%) | 1,960,260 (4.7%) | 26 in-memory ledger entries (6.5% of 400); 37,740-byte return |
+| `get_statuses` | 6,247,738 (1.56%) | 1,686,785 (4.0%) | 130 in-memory ledger entries (32.5% of 400); 3,596-byte return |
 | `create_streamed_escrow` | 690,360 (0.17%) | 249,402 (0.6%) | Cliffed stream fixture |
 | `withdraw` | 605,712 (0.15%) | 221,731 (0.5%) | Full-vesting withdraw fixture |
 | `get_vesting` | 179,023 (0.04%) | 99,335 (0.2%) | Cliffed-stream read fixture |
