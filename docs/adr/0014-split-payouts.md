@@ -30,5 +30,8 @@ release rather than leaving a partial payout.
 - Adding recipient shares to `EscrowData` changes its stored/public shape.
   Existing deployed contracts are immutable; consumers must use a newly
   built and deployed contract and regenerated SDK bindings.
+- The shares are fixed at creation, so `transfer_payee` rejects a split
+  escrow with `SplitPayeeTransferUnsupported`. Moving one recipient's share
+  would need an entry point of its own.
 - This implementation is testnet-only until the independent security
   review in Phase E4 is complete.
