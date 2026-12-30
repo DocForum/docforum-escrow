@@ -43,8 +43,8 @@ pub struct TokenCap {
   orthogonal: the allowlist says *which* tokens may be used, the cap list
   says *how much* one escrow in a token may hold.
 - Duplicate entries for the same token are looked up in order, so the first
-  entry wins. Deployers should not pass duplicates; the deployment script
-  takes the list verbatim and passes it to the constructor.
+  entry wins. `scripts/deploy` rejects duplicates and unquoted amounts
+  before it uploads anything, and records the caps with the deployment.
 - `max_amount` is a positive i128 in the token's base units. A
   zero/negative value is accepted by the constructor and blocks every
   positive deposit for that token (`TokenCapExceeded`), which is a safe

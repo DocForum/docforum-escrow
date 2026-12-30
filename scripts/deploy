@@ -31,7 +31,8 @@
 #                            the deployer account.
 #   --token-caps JSON        Constructor `token_caps`: JSON array of
 #                            `{"token":"C...","max_amount":"1000"}` entries
-#                            (issue #56). Default: `[]` (no token is capped).
+#                            (issue #56). Amounts are quoted, in the token's
+#                            base units. Default: `[]` (no token is capped).
 #   --no-record              Deploy and verify, but write no record.
 #   -h, --help               Show this help.
 #
@@ -213,6 +214,13 @@ if [[ "$allowed_tokens_set" == false ]]; then
   allowed_tokens="$native_token"
 fi
 allowed_json="$(node -e 'const l=process.argv[1].split(",").map(s=>s.trim()).filter(Boolean);console.log(JSON.stringify(l))' "$allowed_tokens")"
+token_caps_json="$(node scripts/token-caps.mjs "$token_caps")" || die "invalid --token-caps."
+node -e '
+const [caps, native] = process.argv.slice(1);
+const cap = JSON.parse(caps).find((c) => c.token === native);
+process.exit(cap && BigInt(cap.max_amount) < 1000000n ? 1 : 0);
+' "$token_caps_json" "$native_token" ||
+  die "the verification escrows hold 1000000 stroops of the native asset; its cap can't be lower."
 
 # --- Upload + deploy -------------------------------------------------------------
 log "Uploading WASM to $network"
@@ -222,7 +230,6 @@ upload_tx="$(tx_of_last)"
   die "uploaded WASM hash $uploaded_hash does not match local $wasm_hash."
 
 [[ -n "$pause_admin" ]] || pause_admin="$(addr deployer)"
-token_caps_json="$(node -e 'const v=JSON.parse(process.argv[1]);if(!Array.isArray(v))throw new Error("token_caps must be a JSON array");console.log(JSON.stringify(v))' "$token_caps")"
 log "Deploying with allowed_tokens=$allowed_json pause_admin=$pause_admin token_caps=$token_caps_json"
 contract_id="$(submit contract deploy --wasm-hash "$wasm_hash" --source deployer "${net_args[@]}" \
   -- --allowed_tokens "$allowed_json" --pause_admin "$pause_admin" --token_caps "$token_caps_json" | tail -n 1)"
@@ -305,18 +312,20 @@ pass reject_non_positive_amount Passed "" "" "Error(Contract, #2) InvalidAmount"
 record_json="$work_dir/record.json"
 node -e '
 const fs = require("fs");
-const [net, pass, rpc, cid, hash, sha, upTx, depTx, allowed, results, txBase, contractBase] = process.argv.slice(1);
+const [net, pass, rpc, cid, hash, sha, upTx, depTx, allowed, results, txBase, contractBase, , caps] = process.argv.slice(1);
 const verification = fs.readFileSync(results, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const record = {
   network: net, networkPassphrase: pass, rpcUrl: rpc, contractId: cid, wasmHash: hash,
   gitSha: sha, deployedAt: new Date().toISOString(),
   uploadTxHash: upTx || null, deployTxHash: depTx,
-  allowedTokens: JSON.parse(allowed), verification,
+  allowedTokens: JSON.parse(allowed),
+  tokenCaps: JSON.parse(caps).map((c) => ({ token: c.token, maxAmount: c.max_amount })),
+  verification,
 };
 if (txBase) record.explorer = { contract: contractBase + cid, tx: txBase };
 fs.writeFileSync(process.argv[13], JSON.stringify(record, null, 2) + "\n");
 ' "$network" "$network_passphrase" "$rpc_url" "$contract_id" "$wasm_hash" "$git_sha" \
-  "$upload_tx" "$deploy_tx" "$allowed_json" "$results" "$explorer_tx" "$explorer_contract" "$record_json"
+  "$upload_tx" "$deploy_tx" "$allowed_json" "$results" "$explorer_tx" "$explorer_contract" "$record_json" "$token_caps_json"
 
 if [[ "$dry_run" == true ]]; then
   log "Dry run: tracked files not changed. Record:"

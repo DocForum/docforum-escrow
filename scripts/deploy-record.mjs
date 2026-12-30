@@ -51,6 +51,10 @@ export function renderDocsSection(r) {
     `| Deploy tx | ${tx(r.deployTxHash)} |`,
     `| Source commit | \`${short}\` (\`${r.gitSha}\`) |`,
     `| Constructor \`allowed_tokens\` | ${r.allowedTokens.length ? r.allowedTokens.map((t) => `\`${t}\``).join(", ") : "empty (any token)"} |`,
+    // Records from before the caps existed (issue #56) have no `tokenCaps`.
+    ...(r.tokenCaps
+      ? [`| Constructor \`token_caps\` | ${r.tokenCaps.length ? r.tokenCaps.map((c) => `\`${c.token}\`: ${c.maxAmount}`).join(", ") : "empty (no token is capped)"} |`]
+      : []),
   ];
   const cases = r.verification.map((v) => {
     const where = v.txHash ? `[transaction](${tx(v.txHash)})` : "rejected in simulation, not submitted";

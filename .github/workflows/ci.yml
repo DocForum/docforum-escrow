@@ -173,6 +173,7 @@ jobs:
       # script's own copy of build-wasm.sh. The indexer's network tests run in
       # the `indexer` job through vitest.
       - run: node --test scripts/verify-deployment.test.mjs
+      - run: node --test scripts/token-caps.test.mjs
       - name: Releaser-account deployment config and read-back tests
         run: |
           node --test scripts/releaser-account-config.test.mjs
