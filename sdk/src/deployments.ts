@@ -39,6 +39,11 @@ export interface DeploymentRecord {
   deployTxHash: string;
   /** Constructor token allowlist (`[]` allows any token). */
   allowedTokens: string[];
+  /**
+   * Constructor per-token escrow caps, in base units (`[]` caps no token).
+   * Missing on records from before the contract had caps.
+   */
+  tokenCaps?: { token: string; maxAmount: string }[];
   verification: DeploymentVerificationCase[];
   explorer?: { contract: string; tx: string };
 }
