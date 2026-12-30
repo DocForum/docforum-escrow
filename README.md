@@ -86,7 +86,7 @@ pause), and threat model T12 for the residual liveness risk.
 For mainnet, pass a Stellar multisig account as `pause_admin` — no contract
 change needed, since `require_auth` honours that account's own signer
 thresholds. **Note:** this changes deployment (the constructor now takes
-both the allowlist and the custodian), so the current testnet deployment
+the allowlist, the custodian and the per-token caps), so the current testnet deployment
 predates it and cannot pause; a redeploy is the follow-up step.
 Pooled escrows — one agreement funded
 by many payers, with per-payer contribution records and pull-based

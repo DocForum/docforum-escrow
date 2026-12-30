@@ -34,6 +34,16 @@ pub struct PayeeShare {
     pub basis_points: u32,
 }
 
+// Deployment-time maximum escrow amount for one token (issue #56). A token
+// with no `TokenCap` entry is uncapped; the constructor fixes the list for the
+// lifetime of the deployment (no setter).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenCap {
+    pub token: Address,
+    pub max_amount: i128,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub struct EscrowData {
@@ -326,6 +336,9 @@ pub enum DataKey {
     // Issue #117: older deployments allowed to call `import_from`. Written at
     // most once; absent means no source is trusted.
     TrustedMigrationSources,
+    // Issue #56: immutable deploy-time per-token escrow amount caps.
+    // Appended so existing entries keep their encoding.
+    TokenCaps,
 }
 
 // Emitted by `pause` (docs/adr/0011). Carries the custodian that flipped

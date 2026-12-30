@@ -233,7 +233,7 @@ import { type ArchivedEntryBehavior, ArchivedEntryError } from "./archived-entri
 import { type BatchCreateItem, type BatchItemResult, type BatchOptions, BatchPartialFailureError, type BatchSettleOperation, MAX_BATCH_SIZE, MAX_SETTLE_OPS } from "./batch.js";
 import { type EscrowClientConfig } from "./client-config.js";
 import { UnsupportedContractVersionError, isSupportedContractVersion } from "./contract-version.js";
-import { type CancelParams, type CreatedEscrow, type CreateEscrowParams, type CreateQuorumEscrowParams, type Escrow, type EscrowStatus, type ExtendRefundAfterParams, type GetRecentEscrowsOptions, MAX_CONDITION_REF_LENGTH, MAX_FEE_BPS, MAX_RELEASERS, type RecentEscrow, type ReleaseOrRefundParams, type SettlementApprovalsParams, TERMINAL_ESCROW_STATUSES, type UniqueCreateEscrowParams, type UniqueCreateEscrowResult } from "./escrow-types.js";
+import { type CancelParams, type CreatedEscrow, type CreateEscrowParams, type CreateQuorumEscrowParams, type Escrow, type EscrowStatus, type ExtendRefundAfterParams, type GetRecentEscrowsOptions, MAX_CONDITION_REF_LENGTH, MAX_FEE_BPS, MAX_RELEASERS, type RecentEscrow, type ReleaseOrRefundParams, type SettlementApprovalsParams, TERMINAL_ESCROW_STATUSES, type TokenCap, type UniqueCreateEscrowParams, type UniqueCreateEscrowResult } from "./escrow-types.js";
 import { type EscrowEvent, type EscrowLifecycleEventType, EventCursorExpiredError, type GetEventsParams, type GetEventsResult, type SubscribeOptions } from "./events.js";
 import { type EstimateCallParams, type FeeBumpOptions, type FeeBumpResult, type FeeEstimate, type GuardResult, MaxFeeExceededError, SponsorshipGuardError, computeFeeEstimate } from "./fees.js";
 import { EMPTY_SPAN_ATTRIBUTES, MISSING_FUNCTION_ERROR, TESTNET_NETWORK_PASSPHRASE, TESTNET_RPC_URL, U32_MAX, U64_MAX, abortReason, assertLedgerWindow, assertPositiveAmount, batchErrorMessage, contractAddressOf, decodeNonLifecycleEvent, isContractError, isRetentionError, lifecycleCallSigner, safeScValToNative, sendErrorName, trancheOf, utf8ByteLength } from "./internal.js";
@@ -966,6 +966,27 @@ export class EscrowClient {
       );
       this.knownAllowedTokens = [...tx.result];
       return tx.result;
+    } catch (error) {
+      throw toEscrowError(error);
+    }
+  }
+
+  /**
+   * Reads the immutable deploy-time per-token amount caps (issue #56). A
+   * token absent from the returned list is uncapped; an empty array means
+   * no token is capped. The caps can never change after deployment, so verify
+   * them once instead of trusting deployment notes.
+   */
+  async getTokenCaps(): Promise<TokenCap[]> {
+    try {
+      const client = this.contractClient();
+      const tx = await tracePhase(
+        this.instrumentation,
+        "simulate",
+        this.spanAttributesIfEnabled("get_token_caps"),
+        () => client.get_token_caps(),
+      );
+      return tx.result.map((cap) => ({ token: cap.token, maxAmount: cap.max_amount }));
     } catch (error) {
       throw toEscrowError(error);
     }

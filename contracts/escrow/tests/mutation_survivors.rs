@@ -53,7 +53,14 @@ fn setup<'a>(allowed: &[&Address]) -> Fixture<'a> {
     for address in allowed {
         allowlist.push_back((*address).clone());
     }
-    let contract_id = env.register(EscrowContract, (allowlist, Address::generate(&env)));
+    let contract_id = env.register(
+        EscrowContract,
+        (
+            allowlist,
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
+    );
     let client = EscrowContractClient::new(&env, &contract_id);
 
     let payer = Address::generate(&env);
@@ -225,9 +232,14 @@ fn create_schedule_enforces_the_token_allowlist() {
     // Re-register with an allowlist that holds only this fixture's token.
     let mut allowlist = Vec::new(&f.env);
     allowlist.push_back(f.token_id.clone());
-    let restricted_id = f
-        .env
-        .register(EscrowContract, (allowlist, Address::generate(&f.env)));
+    let restricted_id = f.env.register(
+        EscrowContract,
+        (
+            allowlist,
+            Address::generate(&f.env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&f.env),
+        ),
+    );
     let restricted = EscrowContractClient::new(&f.env, &restricted_id);
 
     let other_token = f

@@ -129,7 +129,11 @@ fn funded_escrow(env: &Env, amount: i128) -> Fixture<'_> {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
 
@@ -170,7 +174,11 @@ fn funded_stream(env: &Env, amount: i128) -> Fixture<'_> {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let escrow_id = client.create_streamed_escrow(
@@ -251,7 +259,11 @@ fn create_error_path_emits_no_event() {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 
@@ -486,7 +498,11 @@ fn refund_event_destination_is_refund_to_not_payer() {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 
@@ -645,7 +661,11 @@ fn timeout_refund_after_deadline_emits_refunded_event() {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 
@@ -710,7 +730,11 @@ fn release_with_approvals_emits_released_event() {
 
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 
@@ -800,7 +824,11 @@ fn golden_accepted_event() {
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let escrow_id = client.create_escrow_with_acceptance(
@@ -916,7 +944,11 @@ fn pooled_escrow(env: &Env, target: i128) -> PooledFixture<'_> {
     let (token_id, _token, asset) = setup_token(env);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let escrow_id = client.create_pooled_escrow(
@@ -1071,7 +1103,14 @@ fn golden_paused_event() {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
-    let contract_id = env.register(EscrowContract, (Vec::<Address>::new(&env), admin.clone()));
+    let contract_id = env.register(
+        EscrowContract,
+        (
+            Vec::<Address>::new(&env),
+            admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
+    );
     let client = EscrowContractClient::new(&env, &contract_id);
 
     client.pause(&admin);
@@ -1104,7 +1143,14 @@ fn golden_unpaused_event() {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
-    let contract_id = env.register(EscrowContract, (Vec::<Address>::new(&env), admin.clone()));
+    let contract_id = env.register(
+        EscrowContract,
+        (
+            Vec::<Address>::new(&env),
+            admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
+    );
     let client = EscrowContractClient::new(&env, &contract_id);
     client.pause(&admin);
 
@@ -1181,7 +1227,11 @@ fn created_snapshot_carries_every_escrow_data_field() {
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 
@@ -1291,7 +1341,11 @@ fn split_snapshot_publishes_every_payee_share() {
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let shares = vec![
@@ -1344,7 +1398,11 @@ fn allowance_snapshot_publishes_the_spender() {
     token.approve(&payer, &spender, &500, &200);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
 

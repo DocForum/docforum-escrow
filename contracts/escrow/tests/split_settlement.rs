@@ -30,7 +30,11 @@ fn setup(env: &Env) -> Fixture<'_> {
     asset.mint(&payer, &500);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let id = client.create_escrow(
@@ -113,7 +117,11 @@ fn split_settlement_respects_the_release_time_lock() {
     StellarAssetClient::new(&env, &token_id).mint(&payer, &500);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let id = client.create_escrow_release_time(
@@ -155,7 +163,11 @@ fn split_settlement_rejects_pooled_escrows() {
     let releaser = Address::generate(&env);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let id = client.create_pooled_escrow(
@@ -188,7 +200,11 @@ fn setup_with_fee(env: &Env) -> (Fixture<'_>, Address) {
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let id = client.create_escrow(
@@ -259,7 +275,11 @@ fn split_settlement_rejects_multi_payee_escrows() {
     let releaser = Address::generate(&env);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let mut payees = Vec::new(&env);

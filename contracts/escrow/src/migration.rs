@@ -146,6 +146,7 @@ impl EscrowContract {
         if !allowed_tokens.is_empty() && !Self::contains(&allowed_tokens, &data.token) {
             return Err(Error::DisallowedToken);
         }
+        Self::check_token_cap(env, &data.token, data.amount)?;
         if data.amount <= 0
             || data.releasers.is_empty()
             || data.threshold == 0

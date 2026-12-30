@@ -137,6 +137,7 @@ impl EscrowContract {
         if funding_target <= 0 {
             return Err(Error::InvalidAmount);
         }
+        Self::check_token_cap(&env, &token, funding_target)?;
         if funding_deadline <= env.ledger().timestamp() {
             return Err(Error::InvalidFundingDeadline);
         }
@@ -247,6 +248,8 @@ impl EscrowContract {
         if amount > remaining {
             return Err(Error::FundingTargetReached);
         }
+        let funded = data.amount.checked_add(amount).ok_or(Error::Overflow)?;
+        Self::check_token_cap(&env, &data.token, funded)?;
 
         payer.require_auth();
         Self::transfer_in_exact(&env, &data.token, &payer, amount)?;
@@ -264,7 +267,6 @@ impl EscrowContract {
             .amount
             .checked_add(amount)
             .ok_or(Error::Overflow)?;
-        let funded = data.amount.checked_add(amount).ok_or(Error::Overflow)?;
         data.amount = funded;
         env.storage().persistent().set(&key, &contribution);
         Self::write_escrow(&env, escrow_id, &data);

@@ -93,6 +93,7 @@ const RETRY_GUIDANCE = {
   MigrationNotAllowed: "No",
   MigrationInvalidSource: "No",
   SplitPayeeTransferUnsupported: "No",
+  TokenCapExceeded: "No",
 };
 
 function parseEnumEntries(enumBody) {

@@ -38,7 +38,7 @@ dev-deploy:
 	test -f "$(WASM)"; \
 	stellar contract asset deploy --asset native --source-account deployer --network "$(DEV_NETWORK)" --alias native-token >/dev/null; \
 	token_id=$$(stellar contract alias show native-token --network "$(DEV_NETWORK)"); \
-	stellar contract deploy --wasm "$(WASM)" --source-account deployer --network "$(DEV_NETWORK)" --alias escrow -- --allowed_tokens '[]' --pause_admin "$$(stellar keys public-key deployer)" >/dev/null; \
+	stellar contract deploy --wasm "$(WASM)" --source-account deployer --network "$(DEV_NETWORK)" --alias escrow -- --allowed_tokens '[]' --pause_admin "$$(stellar keys public-key deployer)" --token_caps '[]' >/dev/null; \
 	contract_id=$$(stellar contract alias show escrow --network "$(DEV_NETWORK)"); \
 	{ \
 	  printf 'DOCFORUM_LOCAL_RPC_URL=%s\n' "$(DEV_RPC)"; \

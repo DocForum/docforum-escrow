@@ -22,7 +22,11 @@ fn settle_many_accepts_payee_voluntary_refund_and_emits_payee_event() {
     soroban_sdk::token::StellarAssetClient::new(&env, &token_id).mint(&payer, &100);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);
     let escrow_id = client.create_escrow(

@@ -3,8 +3,13 @@
   "functions": [
     {
       "name": "__constructor",
-      "args": "env: Env, allowed_tokens: Vec<Address>, pause_admin: Address",
+      "args": "env: Env, allowed_tokens: Vec<Address>, pause_admin: Address, token_caps: Vec<TokenCap>,",
       "return": ""
+    },
+    {
+      "name": "get_token_caps",
+      "args": "env: Env",
+      "return": "Vec<TokenCap>"
     },
     {
       "name": "get_allowed_tokens",
@@ -580,6 +585,10 @@
     {
       "name": "SplitPayeeTransferUnsupported",
       "code": 4501
+    },
+    {
+      "name": "TokenCapExceeded",
+      "code": 5600
     }
   ]
 }

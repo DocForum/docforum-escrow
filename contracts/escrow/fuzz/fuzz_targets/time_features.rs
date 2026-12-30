@@ -30,7 +30,11 @@ fn run(input: &[u8]) {
     asset.mint(&payer, &START_BALANCE);
     let contract = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &contract);
 
@@ -85,7 +89,9 @@ fn run(input: &[u8]) {
     }
 
     let period = u64::from(input.get(18).copied().unwrap_or(1)).max(1);
-    let periods = u32::from(input.get(19).copied().unwrap_or(1)).max(1).min(16);
+    let periods = u32::from(input.get(19).copied().unwrap_or(1))
+        .max(1)
+        .min(16);
     let period_amount = i128::from(periods).min(amount).max(1);
     if let Ok(Ok(schedule_id)) = client.try_create_schedule(
         &payer,

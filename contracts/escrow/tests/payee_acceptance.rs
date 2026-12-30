@@ -34,7 +34,11 @@ fn setup(env: &Env) -> Fixture<'_> {
     asset.mint(&payer, &500);
     let contract_id = env.register(
         EscrowContract,
-        (soroban_sdk::Vec::<Address>::new(env), pause_admin.clone()),
+        (
+            soroban_sdk::Vec::<Address>::new(env),
+            pause_admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let client = EscrowContractClient::new(env, &contract_id);
     let id = client.create_escrow_with_acceptance(
@@ -105,6 +109,7 @@ fn legacy_creation_keeps_acceptance_opt_out() {
         (
             soroban_sdk::Vec::<Address>::new(&env),
             Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
         ),
     );
     let client = EscrowContractClient::new(&env, &contract_id);

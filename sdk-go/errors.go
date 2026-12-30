@@ -138,6 +138,7 @@ var contractErrorNames = map[uint32]string{
 	11700: "MigrationNotAllowed",
 	11701: "MigrationInvalidSource",
 	4501:  "SplitPayeeTransferUnsupported",
+	5600:  "TokenCapExceeded",
 }
 
 // ContractError is an error returned by the escrow contract. Code matches the
@@ -252,6 +253,7 @@ var (
 	ErrMigrationNotAllowed           = NewContractError(11700)
 	ErrMigrationInvalidSource        = NewContractError(11701)
 	ErrSplitPayeeTransferUnsupported = NewContractError(4501)
+	ErrTokenCapExceeded              = NewContractError(5600)
 )
 
 // IsScheduleTerminal reports whether err is a terminal recurring-schedule

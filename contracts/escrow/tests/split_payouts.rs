@@ -17,7 +17,11 @@ fn setup<'a>(env: &Env) -> (EscrowContractClient<'a>, TokenClient<'a>, Address, 
     asset.mint(&payer, &1_000);
     let contract_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     (
         EscrowContractClient::new(env, &contract_id),

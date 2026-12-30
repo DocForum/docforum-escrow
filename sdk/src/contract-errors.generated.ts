@@ -67,4 +67,5 @@ export const CONTRACT_ERROR_NAMES = {
   11700: "MigrationNotAllowed",
   11701: "MigrationInvalidSource",
   4501: "SplitPayeeTransferUnsupported",
+  5600: "TokenCapExceeded",
 } as const;

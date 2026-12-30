@@ -218,6 +218,9 @@ pub enum Error {
     /// `transfer_payee` was called on a split escrow. Its payout shares are
     /// fixed at creation, so there is no single claim to reassign.
     SplitPayeeTransferUnsupported = 4501,
+    /// A deposit path would leave the escrow above the deploy-time per-token
+    /// maximum amount.
+    TokenCapExceeded = 5600,
 }
 
 /// The stable cross-contract surface for the escrow's core lifecycle.

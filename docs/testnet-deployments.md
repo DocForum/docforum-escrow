@@ -389,7 +389,7 @@ stellar contract deploy \
   --source <alias> \
   --network testnet \
   --alias docforum-escrow \
-  -- --allowed_tokens '["<token-address>"]' --pause_admin <custodian-address>
+  -- --allowed_tokens '["<token-address>"]' --pause_admin <custodian-address> --token_caps '[]'
 ```
 
 Both constructor arguments are required by the current source: the

@@ -34,12 +34,20 @@ fn fixture(env: &Env) -> Fixture<'_> {
     asset.mint(&payer, &1_000);
     let source_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let destination_admin = Address::generate(env);
     let destination_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), destination_admin.clone()),
+        (
+            Vec::<Address>::new(env),
+            destination_admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let destination = EscrowContractClient::new(env, &destination_id);
     destination.configure_migration_sources(
@@ -97,7 +105,11 @@ fn untrusted_import_cannot_mint_an_escrow() {
     env.mock_all_auths();
     let id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let client = EscrowContractClient::new(&env, &id);
     let source = Address::generate(&env);
@@ -282,7 +294,14 @@ fn migration_sources_must_be_a_non_empty_bounded_list() {
     let env = Env::default();
     env.mock_all_auths();
     let admin = Address::generate(&env);
-    let id = env.register(EscrowContract, (Vec::<Address>::new(&env), admin.clone()));
+    let id = env.register(
+        EscrowContract,
+        (
+            Vec::<Address>::new(&env),
+            admin.clone(),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
+    );
     let client = EscrowContractClient::new(&env, &id);
 
     let mut sources = Vec::<Address>::new(&env);
@@ -591,7 +610,11 @@ fn an_import_respects_the_destination_token_allowlist() {
         let admin = Address::generate(&env);
         let id = env.register(
             EscrowContract,
-            (Vec::from_array(&env, [allowed]), admin.clone()),
+            (
+                Vec::from_array(&env, [allowed]),
+                admin.clone(),
+                soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+            ),
         );
         let client = EscrowContractClient::new(&env, &id);
         client.configure_migration_sources(&admin, &Vec::from_array(&env, [f.source_id.clone()]));

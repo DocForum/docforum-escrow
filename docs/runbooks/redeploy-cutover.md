@@ -25,7 +25,7 @@ A cutover has four main stages:
 
 ### Pre-cutover checklist
 - [ ] Contract changes tested and compiled with `wasm32v1-none` target.
-- [ ] `scripts/deploy` target network and constructor arguments (`--allowed-tokens`, `--pause-admin`) agreed upon.
+- [ ] `scripts/deploy` target network and constructor arguments (`--allowed-tokens`, `--pause-admin`, `--token-caps`) agreed upon.
 - [ ] Integrators notified of the target deployment date and cutover schedule.
 
 ---
@@ -39,7 +39,8 @@ Run the deployment script to deploy the new contract WASM:
 scripts/deploy \
   --network testnet \
   --allowed-tokens <TOKEN_ADDRESSES> \
-  --pause-admin <PAUSE_ADMIN_ADDRESS>
+  --pause-admin <PAUSE_ADMIN_ADDRESS> \
+  --token-caps '[]'
 ```
 
 `scripts/deploy` executes deterministic steps:
