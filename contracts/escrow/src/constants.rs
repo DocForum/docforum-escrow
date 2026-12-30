@@ -38,6 +38,17 @@ pub const EVENT_SCHEMA_VERSION: u32 = 2;
 /// `EscrowData` shape; callers should chunk larger dashboards queries.
 pub const MAX_GET_ESCROWS: u32 = 24;
 
+/// Maximum number of escrow statuses returned by one `get_statuses` call
+/// (issue #515). Measured against the read-only simulation budget: 128
+/// distinct `DataKey::Status` reads use 130 of Mainnet's 400 in-memory
+/// footprint entries (32.5%, leaving 67.5% headroom), 6,247,738 CPU
+/// instructions (1.56% of 400M), 1,686,785 memory bytes (4.0% of 40 MiB),
+/// and a 3,596-byte XDR return value (21.9% of the 16,384-byte
+/// events-plus-return limit, 0 event bytes).
+/// `tests/bulk_queries.rs::get_statuses_cap_boundary_and_mainnet_limits`
+/// re-measures it on every `cargo test`.
+pub const MAX_GET_STATUSES: u32 = 128;
+
 /// Maximum number of schedule records returned by one `get_schedules` call.
 /// Measured: 24 maximum-shaped `RecurringSchedule` records serialize to 13,548
 /// bytes, 82.7% of the 16,384-byte events-plus-return transaction limit

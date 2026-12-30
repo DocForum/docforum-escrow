@@ -92,6 +92,8 @@ const RETRY_GUIDANCE = {
   MilestoneTopUpUnsupported: "No",
   MigrationNotAllowed: "No",
   MigrationInvalidSource: "No",
+  SplitPayeeTransferUnsupported: "No",
+  TokenCapExceeded: "No",
 };
 
 function parseEnumEntries(enumBody) {

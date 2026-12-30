@@ -33,7 +33,11 @@ fn fixture(env: &Env) -> Fixture<'_> {
     let payee = PayeeCallbackClient::new(env, &payee_address);
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(env), Address::generate(env)),
+        (
+            Vec::<Address>::new(env),
+            Address::generate(env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(env),
+        ),
     );
     let escrow = EscrowContractClient::new(env, &escrow_id);
     let id = escrow.create_escrow(
@@ -94,7 +98,11 @@ fn release_with_fee_pays_net_amount_to_callback() {
     let payee = PayeeCallbackClient::new(&env, &payee_address);
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let escrow = EscrowContractClient::new(&env, &escrow_id);
     // 100 bps (1%) fee: 300 amount -> 3 fee, 297 to payee.
@@ -160,7 +168,11 @@ fn unknown_escrow_is_rejected() {
     // NOTE: this payee registers NO escrows, so every callback is unknown.
     let escrow_id = env.register(
         EscrowContract,
-        (Vec::<Address>::new(&env), Address::generate(&env)),
+        (
+            Vec::<Address>::new(&env),
+            Address::generate(&env),
+            soroban_sdk::Vec::<docforum_escrow::TokenCap>::new(&env),
+        ),
     );
     let escrow = EscrowContractClient::new(&env, &escrow_id);
     let id = escrow.create_escrow(

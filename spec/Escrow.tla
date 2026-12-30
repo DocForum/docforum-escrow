@@ -204,6 +204,7 @@ TransferPayee(currentPayee, newPayee) ==
   /\ currentPayee = payeeVar
   /\ newPayee \in Actors
   /\ newPayee # payerVar
+  /\ Cardinality(payeeSet) = 1
   /\ payeeVar' = newPayee
   /\ UNCHANGED <<state, ledgerTime, amount, payerVar, releaserSet, threshold, refundAfter, releaseNotBefore, refundToVar, requiresAcceptance, accepted, payeeSet, paidTo, totalFunded, paidPayee, paidRefund, settledSplit>>
 

@@ -136,6 +136,8 @@ func TestContractErrorCodeMapping(t *testing.T) {
 		2104:  "MilestoneTopUpUnsupported",
 		11700: "MigrationNotAllowed",
 		11701: "MigrationInvalidSource",
+		4501:  "SplitPayeeTransferUnsupported",
+		5600:  "TokenCapExceeded",
 	}
 	for code, name := range want {
 		err := NewContractError(code)

@@ -567,7 +567,7 @@ await client.topUp({ escrowId, payer, amount: 500_000n });
 
 const { escrowId: gated } = await client.createEscrow({ ...params, requiresAcceptance: true });
 await client.accept({ escrowId: gated, payee });   // payer can no longer cancel
-await client.transferPayee({ escrowId, currentPayee: payee, newPayee }); // payee rotates wallets; newPayee must not be the payer or the contract id, and on a notifyPayee escrow must implement the callback
+await client.transferPayee({ escrowId, currentPayee: payee, newPayee }); // payee rotates wallets (single-payee escrows only); newPayee must not be the payer or the contract id, and on a notifyPayee escrow must implement the callback
 // before acceptance: await client.cancel({ escrowId: gated, payer });
 ```
 

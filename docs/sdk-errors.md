@@ -81,6 +81,8 @@ state-machine rejections where repeating the same call cannot succeed.
 | 2102 | `InvalidMilestoneIndex` | `ContractError` | Milestone tranche index is out of bounds (issue #21). | No |
 | 2103 | `MilestoneAlreadyReleased` | `ContractError` | The requested milestone tranche was already released (issue #21). | No |
 | 2104 | `MilestoneTopUpUnsupported` | `ContractError` | Milestone escrows have a fixed schedule total; `top_up` is rejected (issue #21). | No |
+| 4501 | `SplitPayeeTransferUnsupported` | `ContractError` | `transfer_payee` was called on a split escrow. Its payout shares are fixed at creation, so there is no single claim to reassign (issue #45). | No |
+| 5600 | `TokenCapExceeded` | `ContractError` | A deposit path would leave the escrow above the deploy-time per-token maximum amount (issue #56, provisional code; maintainers assign the final code). | No |
 | 11700 | `MigrationNotAllowed` | `ContractError` | The escrow can't be migrated: it isn't `Funded`, its terms are invalid, or it is pooled, streamed or milestone-based (issue #117). | No |
 | 11701 | `MigrationInvalidSource` | `ContractError` | This deployment doesn't trust the source contract (issue #117). | No |
 <!-- END GENERATED CONTRACT ERRORS -->
