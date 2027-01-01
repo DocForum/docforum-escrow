@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { contractEvents, eventsMessage, findMissing, findMissingEvents, findUnlistedDocs, message, snakeCase, unlistedMessage } from './check-surface-docs.mjs';
 
 function repo({ block, fragments = {} }) {
@@ -192,12 +193,15 @@ test('a doc covered by a pending README fragment passes', () => {
 });
 
 test('every create_* function in contract-spec.json has a row in docs/guides/creation-matrix.md', () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const spec = JSON.parse(fs.readFileSync(path.join(repoRoot, 'contract-spec.json'), 'utf8'));
   const matrix = fs.readFileSync(path.join(repoRoot, 'docs', 'guides', 'creation-matrix.md'), 'utf8');
   const createFns = spec.functions
     .map((f) => f.name)
     .filter((name) => name.startsWith('create_'));
-  const missing = createFns.filter((name) => !matrix.includes(`\`${name}\``));
+  const matrixRows = matrix.split('\n').map((line) => line.trim());
+  const missing = createFns.filter(
+    (name) => !matrixRows.some((row) => row.startsWith(`| \`${name}\` |`)),
+  );
   assert.deepEqual(missing, []);
 });
