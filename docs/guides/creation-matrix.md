@@ -17,16 +17,23 @@ individual creation options:
 | Entry Point | `fee_recipient` / `fee_bps` | `refund_to` | `notify_payee` | `release_not_before` | Payee acceptance | Releaser quorum (`threshold` > 1) | Unique ref (`unique_ref`) | Batch items | Matching SDK Method |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | `create_escrow` | Yes | Yes | Yes | No | No | No (1-of-1) | No | No | `client.createEscrow(...)` |
+| `create_escrow_from` | Yes | Yes | Yes | No | No | No (1-of-1) | No | No | Contract invocation |
 | `create_escrow_release_time` | Yes | Yes | Yes | Yes | No | No (1-of-1) | No | No | `client.createEscrow({ releaseNotBefore, ... })` |
 | `create_escrow_with_acceptance` | No | Yes | No | No | Yes | No (1-of-1) | No | No | `client.createEscrow({ requiresAcceptance: true, ... })` |
+| `create_escrow_with_attester` | No | Yes | Yes | No | No | No (1-of-1) | No | No | Contract invocation (#75) |
 | `create_escrow_with_releasers` | No | Yes | Yes | No | No | Yes (M-of-N) | No | No | `client.createQuorumEscrow(...)` |
 | `create_escrow_with_uniqueness` | Yes | Yes | Yes | No | No | No (1-of-1) | Yes | No | `client.createEscrow({ uniqueRef: true, ... })` |
 | `create_escrow_with_options` | Yes | Yes | Yes | Yes | Yes | Yes (M-of-N) | No | No | Contract invocation (generated client) |
-| `create_split_escrow` | Yes | Yes | Yes | No | No | No (1-of-1) | No | No | Contract invocation |
-| `create_escrows` | No | No | No | No | No | No (1-of-1) | No | Yes (up to 12) | `client.createEscrows(...)` |
+| `create_split_escrow` | Yes | Yes | Yes | No | No | No (1-of-1) | No | No | Contract invocation (#72) |
+| `create_escrows` | No | No | No | No | No | No (1-of-1) | No | Yes (up to 16, `MAX_BATCH_SIZE`) | `client.createEscrows(...)` |
 | `create_streamed_escrow` | No | No | No | No | No | No (1-of-1) | No | No | `client.createStreamedEscrow(...)` |
+| `create_milestone_escrow` | No | No | No | No | No | No (1-of-1) | No | No | `client.createMilestoneEscrow(...)` |
 | `create_pooled_escrow` | No | No | No | No | No | No (1-of-1) | No | No | `client.createPooledEscrow(...)` |
-| `create_pooled_release_deadline` | No | No | No | No | No | No (1-of-1) | No | No | Contract invocation |
+| `create_pooled_quorum_escrow` | No | No | No | No | No | Yes (M-of-N) | No | No | `client.createPooledQuorumEscrow(...)` |
+| `create_pooled_release_deadline` | No | No | No | No | No | No (1-of-1) | No | No | `client.createPooledEscrow({ releaseDeadline, ... })` |
+| `create_schedule` | No | No | No | No | No | No (1-of-1) | No | No | `client.createSchedule(...)` |
+
+*Note on `create_schedule`:* Each period escrow is created with fixed options — a single releaser, `refund_after` derived from `refund_after_seconds`, no protocol fee, and no callback (`notify_payee = false`).
 
 ---
 
